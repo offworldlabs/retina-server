@@ -25,6 +25,7 @@ from starlette.requests import Request
 from starlette.websockets import WebSocket
 
 from core import sessions
+from core.push import PushToken
 from core.sessions import (
     ABSOLUTE_LIFETIME,
     COOKIE_NAME,
@@ -49,6 +50,7 @@ from core.sessions import (
     set_session_cookie,
 )
 from core.users import JWT_SECRET, RetiredLegacyToken, User, UserSession, async_session_maker, engine
+from services import push_preferences
 from tests.migration_helpers import BACKEND
 
 T0 = datetime(2026, 9, 28, 12, 0, tzinfo=UTC)
@@ -491,6 +493,41 @@ async def test_deactivation_ends_every_session_and_cookie_and_reactivation_reviv
     # Signing in afresh works.
     fresh, _ = await _open(ada, at=later + 2 * MINUTE)
     assert await resolve(fresh, now=later + 2 * MINUTE) is not None
+
+
+async def test_a_push_token_goes_with_its_session_however_the_session_ends():
+    ada = await _account()
+    bob = await _account("bob@example.com")
+    ended_token, ended = await _open(ada)
+    _, revoked = await _open(ada)
+    _, other = await _open(ada)
+    _, kept = await _open(ada)
+    _, bobs = await _open(bob)
+    # Expired a day ago, and not yet swept.
+    _, expired = await _open(ada, at=T0 - IDLE_LIFETIME - timedelta(days=1))
+    for n, row in enumerate((ended, revoked, other, kept, bobs, expired)):
+        assert await push_preferences.register_token(row.user_id, row.id, f"ExpoPushToken[{n}]", "ios")
+
+    async def holding() -> set[str]:
+        return {token.session_id for token in await _stored(PushToken)}
+
+    resolved = await resolve(ended_token, now=T0)
+    assert resolved is not None
+    await end(resolved, now=T0)
+    assert await holding() == {revoked.id, other.id, kept.id, bobs.id, expired.id}
+
+    assert await revoke_session(ada.id, revoked.id) is True
+    assert await holding() == {other.id, kept.id, bobs.id, expired.id}
+
+    # Swept by the next write that prunes.
+    await _open(bob, at=T0 + MINUTE)
+    assert await holding() == {other.id, kept.id, bobs.id}
+
+    assert await revoke_other_sessions(ada.id, kept.id, now=T0 + MINUTE) == 1
+    assert await holding() == {kept.id, bobs.id}
+
+    assert await deactivate_account(ada.id, now=T0 + MINUTE) is not None
+    assert await holding() == {bobs.id}
 
 
 @pytest.mark.parametrize("user_id", [str(uuid.UUID(int=1)), "not-an-id"])
