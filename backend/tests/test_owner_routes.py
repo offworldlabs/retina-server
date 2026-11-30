@@ -1,11 +1,14 @@
 """The owner routes under /api/auth/me: the node list, one node, its edits,
-its release and the owner feed.
+its release, the owner feed, and the push notifications set up through them.
 
 Signed in for real throughout (tests/owner_helpers.py): under the suite's
 anonymous-admin bypass neither a 401 nor somebody else's 404 can be seen.
 """
 
 import asyncio
+import logging
+import os
+import sqlite3
 from datetime import UTC, datetime
 
 import numpy as np
@@ -14,7 +17,9 @@ import pytest
 from sqlalchemy import select, update
 
 from core import state
+from core.auth import create_magic_link
 from core.nodes import Node, NodeConfig, NodeEvent, NodeLabel
+from core.push import NodePushMute, PushToken
 from core.users import async_session_maker
 from services import node_refs, owner_nodes, performance_store, public_location, publication
 from services.node_config import canonical_config
@@ -917,3 +922,108 @@ class TestPerformance:
         for block in (keyed, self._block(client)):
             for held_back in (MINE, "lat", "lon", "position"):
                 assert held_back not in orjson.dumps(block).decode()
+
+
+# ── Push notifications ───────────────────────────────────────────────────────
+
+TOKEN_URL = "/api/auth/me/push-token"
+SETTINGS_URL = "/api/auth/me/notifications"
+
+
+def _app_sign_in(client, email: str) -> tuple[dict[str, str], str]:
+    """Sign `email` in as the app does: its bearer header, and its session's id."""
+    link = asyncio.run(create_magic_link(email))
+    token = client.post("/api/auth/magic-link/consume", json={"token": link, "client": "app"}).json()["session_token"]
+    bearer = {"Authorization": f"Bearer {token}"}
+    [session_id] = [s["id"] for s in client.get("/api/auth/me/sessions", headers=bearer).json() if s["current"]]
+    return bearer, session_id
+
+
+def _stored(*columns) -> list[tuple]:
+    async def _go():
+        async with async_session_maker() as session:
+            return sorted(tuple(row) for row in await session.execute(select(*columns)))
+
+    return asyncio.run(_go())
+
+
+def _tokens() -> list[tuple]:
+    return _stored(PushToken.token, PushToken.user_id, PushToken.session_id, PushToken.platform)
+
+
+class TestPushToken:
+    def test_a_token_is_its_sessions_one_and_moves_to_whoever_registers_it(self, client, real):
+        ada, ada_session = _app_sign_in(client, "ada@example.com")
+        bob, bob_session = _app_sign_in(client, "bob@example.com")
+        ada_id, bob_id = user_id_of("ada@example.com"), user_id_of("bob@example.com")
+        first, second = "ExponentPushToken[ada-phone]", "ExpoPushToken[shared-phone]"
+
+        registered = client.put(TOKEN_URL, json={"token": first, "platform": "ios"}, headers=ada)
+        assert (registered.status_code, registered.content) == (204, b"")
+        assert _tokens() == [(first, ada_id, ada_session, "ios")]
+
+        # A new token for the same session replaces the old one.
+        assert client.put(TOKEN_URL, json={"token": second, "platform": "android"}, headers=ada).status_code == 204
+        assert _tokens() == [(second, ada_id, ada_session, "android")]
+
+        # The device signed in to another account: the token goes with it.
+        assert client.put(TOKEN_URL, json={"token": second, "platform": "ios"}, headers=bob).status_code == 204
+        assert _tokens() == [(second, bob_id, bob_session, "ios")]
+
+        refused = client.put(TOKEN_URL, json={"token": "not-a-push-token", "platform": "ios"}, headers=bob)
+        assert refused.status_code == 422
+        assert _tokens() == [(second, bob_id, bob_session, "ios")]
+
+        for _ in range(2):
+            assert client.delete(TOKEN_URL, headers=bob).status_code == 204
+            assert _tokens() == []
+
+    def test_a_token_the_held_database_cannot_take_is_answered_503_and_never_logged(self, client, real, caplog):
+        caplog.set_level(logging.INFO)
+        ada, _ = _app_sign_in(client, "ada@example.com")
+        token = "ExponentPushToken[held-database-phone]"
+        # Another writer holds the database past busy_timeout.
+        hold = sqlite3.connect(os.environ["RETINA_DB_PATH"], timeout=0, isolation_level=None)
+        hold.execute("BEGIN EXCLUSIVE")
+        try:
+            answer = client.put(TOKEN_URL, json={"token": token, "platform": "ios"}, headers=ada)
+        finally:
+            hold.close()
+        assert (answer.status_code, answer.headers.get("retry-after")) == (503, "5")
+        assert token not in caplog.text
+        assert _tokens() == []
+
+
+class TestNotificationSettings:
+    def test_the_account_turns_each_push_off_and_its_choice_stays(self, client, ada, monkeypatch):
+        monkeypatch.delenv("PUSH_NOTIFICATIONS_ENABLED", raising=False)
+        as_user(client, ada[0])
+
+        assert client.get(SETTINGS_URL).json() == {"node_offline": True, "node_online": True, "push_enabled": False}
+        online_off = {"node_offline": True, "node_online": False, "push_enabled": False}
+        assert client.patch(SETTINGS_URL, json={"node_online": False}).json() == online_off
+        assert client.get(SETTINGS_URL).json() == online_off
+        # The push left out keeps what it was set to.
+        both_off = {"node_offline": False, "node_online": False, "push_enabled": False}
+        assert client.patch(SETTINGS_URL, json={"node_offline": False}).json() == both_off
+
+        monkeypatch.setenv("PUSH_NOTIFICATIONS_ENABLED", "1")
+        assert client.get(SETTINGS_URL).json() == {**both_off, "push_enabled": True}
+
+        assert client.patch(SETTINGS_URL, json={"node_online": True, "sound": "loud"}).status_code == 422
+        assert client.get(SETTINGS_URL).json() == {**both_off, "push_enabled": True}
+
+
+class TestNodeMute:
+    def test_the_owner_mutes_and_unmutes_their_node_and_nobody_elses(self, client, mine):
+        url = f"/api/auth/me/nodes/{MINE}/notifications"
+        assert client.get(url).json() == {"muted": False}
+        assert client.put(url, json={"muted": True}).json() == {"muted": True}
+        assert client.get(url).json() == {"muted": True}
+        assert client.put(url, json={"muted": False}).json() == {"muted": False}
+        assert client.get(url).json() == {"muted": False}
+
+        theirs = f"/api/auth/me/nodes/{THEIRS}/notifications"
+        for r in (client.get(theirs), client.put(theirs, json={"muted": True})):
+            assert (r.status_code, r.json()) == (404, {"detail": "Node not found"})
+        assert _stored(NodePushMute.user_id, NodePushMute.node_id) == []

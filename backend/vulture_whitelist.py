@@ -302,3 +302,9 @@ unused
 # SignedIn documents the sign-in answer for generated client types; the route
 # returns its JSONResponse as built, so nothing reads the field by name.
 session_token
+
+
+# ── routes/owner.py ───────────────────────────────────────────────────────────
+# NotificationSettings.push_enabled is set by keyword in the notification
+# settings route and read only when the response model is serialised.
+push_enabled

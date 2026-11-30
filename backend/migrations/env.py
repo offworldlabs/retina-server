@@ -34,6 +34,7 @@ def _target_metadata():
         mail_outbox,
         mender_mirror,
         nodes,
+        push,
         rate_counters,
     )
     from core.users import Base
