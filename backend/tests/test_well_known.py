@@ -17,9 +17,9 @@ def test_both_files_are_served_from_settings(client, monkeypatch):
     monkeypatch.setenv("MOBILE_ANDROID_CERT_SHA256", f" {FINGERPRINT} ")
     apple, android = client.get(APPLE), client.get(ANDROID)
     assert apple.headers["content-type"] == android.headers["content-type"] == "application/json"
-    assert (
-        apple.text
-        == '{"applinks":{"details":[{"appIDs":["ABCDE12345.retina.fm"],"components":[{"/":"/auth/link/*"}]}]}}'
+    assert apple.text == (
+        '{"applinks":{"details":[{"appIDs":["ABCDE12345.retina.fm"],'
+        '"components":[{"/":"/auth/link/*"},{"/":"/auth/claim/*"},{"/":"/auth/email/*"}]}]}}'
     )
     assert android.json() == [
         {
