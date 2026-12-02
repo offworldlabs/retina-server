@@ -8,16 +8,20 @@ import "./DeleteAccountPage.css";
  * Open to anyone: the app stores link here, and somebody who has already
  * removed the app still needs the way to do it. Every statement follows the
  * deletion itself (backend/services/accounts.py, delete_account, and
- * core/sessions.py, remove_account), so a change to what a deletion removes
- * or keeps is a change to this page too.
+ * core/sessions.py, remove_account) and the copies the registry mirror keeps
+ * on test and staging (services/registry_mirror.py), so a change to what a
+ * deletion removes or keeps is a change to this page too.
  */
 export default function DeleteAccountPage() {
+  // Only the app console routes this page and /account, so its own host is
+  // the site the web steps happen on, on every environment.
+  const host = window.location.host;
   return (
     <>
       <div className="page-header">
         <h1>Delete your RETINA account</h1>
         <p>
-          You can delete your RETINA account yourself, in the RETINA app for iOS and Android or on the web at retina.fm.
+          You can delete your RETINA account yourself, in the RETINA app for iOS and Android or here on the web.
           Deleting it takes effect at once and cannot be undone.
         </p>
       </div>
@@ -47,7 +51,7 @@ export default function DeleteAccountPage() {
         <div className="card">
           <div className="card-header">
             <h3>On the web</h3>
-            <span className="card-note">retina.fm</span>
+            <span className="card-note">{host}</span>
           </div>
           <div className="card-body stack">
             <ol className="deletion-text deletion-list">
@@ -141,14 +145,24 @@ export default function DeleteAccountPage() {
                 and its link keeps working. Opening the link later creates a new, separate account.
               </li>
               <li>
-                Some records name the account by its internal ID, never by your email address: the administrators&rsquo;
-                event log notes that the account was deleted and which nodes it released, each radar you added records
-                that you removed it, and a node records which account it last sent an offline alert to. The event log
-                keeps only a set number of recent entries, so its note is eventually replaced.
+                Some records keep the account&rsquo;s internal ID. A node&rsquo;s history records which account renamed
+                it or switched its location between public and private, each radar you added records that you added it
+                and that you removed it, and a node records which account it last sent an offline alert to.
+              </li>
+              <li>
+                The administrators&rsquo; event log notes, by the account&rsquo;s internal ID, that the account was
+                deleted, which nodes it released and actions administrators took on it. If an administrator granted the
+                account data API access, the entry for that names your email address. The log keeps only a set number
+                of recent entries, so each of these is eventually replaced.
               </li>
               <li>
                 A record of each email we sent you (the address, the subject and whether it was delivered, but not the
                 message itself) is deleted 7 days after it was sent.
+              </li>
+              <li>
+                Our test and staging servers keep a copy of accounts that have signed in or own a node. Deleting your
+                account removes the sign-ins and node ownership copied there at the next sync, but not yet that copy of
+                the account with its email address.
               </li>
               <li>
                 Daily backups of the account database are kept for 30 days, so your account can remain in them for up
