@@ -1,0 +1,23 @@
+/* The account deletion page: the steps in the app and on the web, then what a
+   deletion removes and keeps, each in a card of its own. Every rule reads the
+   tokens, so both themes come with them. */
+
+/* A card's prose and lists, held to a reading measure. An address or a word
+   longer than a phone is wide breaks rather than pushing the page sideways. */
+.deletion-text {
+  max-width: 72ch;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* The names of the buttons and tabs a step points at. */
+.deletion-text strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* A line apart, so each step and each statement reads as its own item. */
+.deletion-list li + li {
+  margin-top: 8px;
+}

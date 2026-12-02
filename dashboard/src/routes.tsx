@@ -27,6 +27,7 @@ const RegisterRadarPage = lazy(() => import("./pages/user/RegisterRadarPage"));
 const RadarPage = lazy(() => import("./pages/user/RadarPage"));
 const AccountPage = lazy(() => import("./pages/user/AccountPage"));
 const ApiAccessPage = lazy(() => import("./pages/user/ApiAccessPage"));
+const DeleteAccountPage = lazy(() => import("./pages/user/DeleteAccountPage"));
 // Leaflet and the map tree are ~400 KB, so they load when the map is first
 // opened rather than on every console page.
 const MapPage = lazy(() => import("./pages/map/MapPage"));
@@ -107,6 +108,8 @@ const userRoutes = (): ConsoleRoute[] => [
   // Reached from the header's account menu rather than the sidebar.
   { path: "/account", title: "Account", element: <AccountPage /> },
   { path: "/api-access", title: "API access", element: <ApiAccessPage /> },
+  // Open to anyone, and reached from the app stores' listings rather than the sidebar.
+  { path: "/delete-account", title: "Delete Account", element: <DeleteAccountPage /> },
 ];
 
 const adminRoutes = (syntheticFleet: boolean): ConsoleRoute[] => [

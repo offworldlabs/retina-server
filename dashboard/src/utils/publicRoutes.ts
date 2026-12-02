@@ -7,13 +7,16 @@
  * data behind it has to be through the publication boundary first.
  *
  * The signed-out sidebar reads this list as well: its entries for these paths
- * are live, and every other entry is greyed out until there is a session.
+ * are live, and every other entry is greyed out until there is a session. The
+ * account deletion page has no entry there: the app stores link to it, for
+ * people who may no longer have the app.
  */
 export const PUBLIC_PATHS: readonly string[] = [
   "/map",
   "/data",
   "/leaderboard",
   "/knowledge",
+  "/delete-account",
 ];
 
 /**
