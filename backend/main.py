@@ -131,6 +131,8 @@ from services import (
     node_activity,
     performance_store,
     publication,
+    push_config,
+    push_watcher,
     registry_mirror,
 )
 from services.alerting import log_destination
@@ -382,6 +384,9 @@ async def lifespan(app: FastAPI):
                 _snapshot_loop,
             ):
                 tasks.append(asyncio.create_task(task_fn()))
+            # Not started at all with PUSH_NOTIFICATIONS_ENABLED off, so nothing is read, written or sent.
+            if push_config.enabled():
+                tasks.append(asyncio.create_task(push_watcher.watch_task()))
             tasks.append(asyncio.create_task(aircraft_flush_task(radar_pipeline)))
             # One owned executor per shard preserves each node's frame ordering
             # while letting different shards process concurrently.

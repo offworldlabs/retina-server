@@ -29,6 +29,7 @@ from core.api_access import ApiKey, Entitlement
 from core.auth import create_magic_link, peek_magic_link
 from core.mail_outbox import MailOutbox
 from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
+from core.push import NodePushMute, NotificationPreference, PushToken
 from core.rate_counters import RateCounter
 from core.sessions import COOKIE_NAME, LEGACY_TOKEN_LIFETIME
 from core.users import (
@@ -41,7 +42,7 @@ from core.users import (
     async_session_maker,
 )
 from routes import admin
-from services import accounts, blah2_poller, claim_links, node_auth, node_claiming
+from services import accounts, blah2_poller, claim_links, node_auth, node_claiming, push_preferences
 from services.node_claim_store import put_challenge, set_claim_address
 from services.node_claiming import ClaimOutcome, complete_claim
 from services.polled_radars import create_polled_radar
@@ -636,6 +637,20 @@ class TestDeleteAccount:
         assert await _account() is None
         assert await get_node_owner(NODES[0]) is None
         assert admin._events[0]["meta"]["by"] == "admin@example.com"
+
+    async def test_the_accounts_push_tokens_choices_and_mutes_go_with_it(self):
+        ada = await users.get_or_create_magic_link_user(ADA)
+        ada_id = str(ada.id)
+        _, app_session = await sessions.open_session(ada, user_agent=None, ip=None, app=True)
+        await own_registered_node(NODES[0], ada_id)
+        assert await push_preferences.register_token(ada_id, app_session.id, "ExpoPushToken[ada]", "android")
+        await push_preferences.change_preferences(ada_id, node_offline=False, node_online=None)
+        assert await push_preferences.set_muted(ada_id, NODES[0], True)
+
+        assert await accounts.delete_account(ada_id, by="admin@example.com") == 1
+
+        for model in (PushToken, NotificationPreference, NodePushMute):
+            assert await _rows(model) == []
 
     async def test_deleting_again_finds_nothing_and_changes_nothing(self):
         ada = await users.get_or_create_magic_link_user(ADA)

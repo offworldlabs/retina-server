@@ -136,14 +136,14 @@ for _name in STORE_ENV_NAMES:
 
 @pytest.fixture(autouse=True)
 def _clean_db():
-    """Truncate auth, node and Mender mirror tables before each test.
+    """Truncate auth, push, node and Mender mirror tables before each test.
 
     asyncio.run() leaves no current event loop behind, so a sync test cannot
     call asyncio.get_event_loop(). Async tests get theirs from pytest-asyncio.
     """
     from sqlalchemy import delete
 
-    # Importing the mirror models also registers their tables for
+    # Importing the mirror and push models also registers their tables for
     # create_db_and_tables below.
     from core.mender_mirror import MenderDevice, MenderSyncState
     from core.nodes import (
@@ -155,6 +155,14 @@ def _clean_db():
         NodeToken,
         PolledRadar,
         PolledRadarEndpointHistory,
+    )
+    from core.push import (
+        NodePushEpisode,
+        NodePushMute,
+        NotificationPreference,
+        PushLease,
+        PushTicket,
+        PushToken,
     )
     from core.users import (
         MagicLink,
@@ -169,6 +177,15 @@ def _clean_db():
         await create_db_and_tables()
         async with async_session_maker() as session:
             await session.execute(delete(MagicLink))
+            # Push rows before the sessions, accounts and nodes they hang off,
+            # and tickets before the tokens they were sent to.
+            await session.execute(delete(PushTicket))
+            await session.execute(delete(PushToken))
+            await session.execute(delete(NotificationPreference))
+            await session.execute(delete(NodePushMute))
+            await session.execute(delete(NodePushEpisode))
+            # A lease left behind would keep the next test's watcher out until it expired.
+            await session.execute(delete(PushLease))
             # Sessions and retired cookies before the accounts they belong to,
             # as the node tables below go before nodes.
             await session.execute(delete(UserSession))

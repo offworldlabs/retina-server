@@ -12,24 +12,36 @@ public one is, and the archive, whose keys are the public archive's
 
 The claims addressed to the caller are about nodes that are not theirs yet, so
 they name those by node_ref too, and say nothing else about them.
+
+The app's push notifications are set up here as well: the device token of the
+app session asking, the account's choice of node pushes, and a mute per node
+(services/push_preferences.py).
 """
 
 import asyncio
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import state
 from core.auth import get_user_nodes, get_user_tenures
 from core.users import User, UserSession, get_async_session, get_current_user
 from routes.auth import _claim_mail_answer, _signed_in_session
-from services import accounts, claim_resend, owner_nodes, owner_views, performance_views
+from services import (
+    accounts,
+    claim_resend,
+    owner_nodes,
+    owner_views,
+    performance_views,
+    push_config,
+    push_preferences,
+)
 from services.archive_access import list_files, owner_scope, read_file
 from services.snr_series import MAX_HOURS, snr_series_async
 from services.tasks.aircraft_flush import owner_bytes
@@ -118,6 +130,43 @@ class NodeEdit(BaseModel):
     #: Whether the node is withheld from every public surface. The default is
     #: never applied: a key left out is not in model_fields_set, and is left alone.
     location_private: bool = False
+
+
+class PushTokenRegistration(BaseModel):
+    """The device the app session asking is to be reached on."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    #: The Expo push token, in Expo's own spelling.
+    token: str = Field(max_length=255, pattern=r"^Expo(nent)?PushToken\[[^\]]+\]$")
+    platform: Literal["ios", "android"]
+
+
+class NotificationChange(BaseModel):
+    """Which node pushes the account wants. A key left out, or null, is left alone."""
+
+    # Strict and closed, as NodeEdit is.
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    node_offline: bool | None = None
+    node_online: bool | None = None
+
+
+class NotificationSettings(BaseModel):
+    """The account's choice of node pushes, and whether this server sends any."""
+
+    node_offline: bool
+    node_online: bool
+    #: False while push notifications are off for the whole deployment.
+    push_enabled: bool
+
+
+class NodeMute(BaseModel):
+    """Whether the owner hears nothing about one node."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    muted: bool
 
 
 @router.patch("/nodes/{node_id}")
@@ -315,3 +364,75 @@ async def my_archive_file(user: SignedIn, key: str):
     """
     scope = owner_scope(await get_user_tenures(user["id"]))
     return await asyncio.to_thread(read_file, scope, key)
+
+
+# ── Push notifications ───────────────────────────────────────────────────────
+#
+# The 204s return nothing rather than a Response of their own, so a cookie the
+# session check exchanged on the way in still reaches the browser.
+
+
+@router.put("/push-token", status_code=204)
+async def register_my_push_token(account: CookieAccount, body: PushTokenRegistration) -> None:
+    """Reach the caller on this device: the session's one token, replacing any
+    it had, and moved here from whichever session had it before.
+
+    It lives as long as the session does, so signing out, a revocation, expiry
+    and deleting the account all take it.
+    """
+    user, session = account
+    try:
+        stored = await push_preferences.register_token(str(user.id), session.id, body.token, body.platform)
+    except push_preferences.TokenNotStored:
+        raise HTTPException(
+            status_code=503, detail="Push notifications are temporarily unavailable", headers={"Retry-After": "5"}
+        ) from None
+    if not stored:
+        # Signed out, or deleted, while the request was on its way.
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+
+@router.delete("/push-token", status_code=204)
+async def unregister_my_push_token(account: CookieAccount) -> None:
+    """Stop reaching the caller on this device. Done already is done."""
+    _, session = account
+    await push_preferences.unregister_token(session.id)
+
+
+def _settings(choice: push_preferences.Preferences) -> NotificationSettings:
+    return NotificationSettings(
+        node_offline=choice.node_offline, node_online=choice.node_online, push_enabled=push_config.enabled()
+    )
+
+
+@router.get("/notifications", response_model=NotificationSettings)
+async def my_notifications(account: CookieAccount) -> NotificationSettings:
+    """Which node pushes the caller gets: both, until they choose."""
+    user, _ = account
+    return _settings(await push_preferences.preferences(str(user.id)))
+
+
+@router.patch("/notifications", response_model=NotificationSettings)
+async def change_my_notifications(account: CookieAccount, body: NotificationChange) -> NotificationSettings:
+    """Turn either node push on or off, and answer the choice as it now stands."""
+    user, _ = account
+    choice = await push_preferences.change_preferences(
+        str(user.id), node_offline=body.node_offline, node_online=body.node_online
+    )
+    return _settings(choice)
+
+
+@router.get("/nodes/{node_id}/notifications", response_model=NodeMute)
+async def my_node_notifications(owned: Owned) -> NodeMute:
+    """Whether the caller has muted the node."""
+    return NodeMute(muted=await push_preferences.muted(owned.user["id"], owned.node_id))
+
+
+@router.put("/nodes/{node_id}/notifications", response_model=NodeMute)
+async def mute_my_node(owned: Owned, body: NodeMute) -> NodeMute:
+    """Mute the node for the caller, or unmute it, and answer whether it is muted now.
+
+    A mute is the caller's, and stays with them rather than the node: whoever
+    owns it next is told as their own choices say.
+    """
+    return NodeMute(muted=await push_preferences.set_muted(owned.user["id"], owned.node_id, body.muted))

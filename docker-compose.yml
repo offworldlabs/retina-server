@@ -112,6 +112,10 @@ services:
       # The account that holds retina.fm, named in the send endpoint's path.
       # An identifier, not a credential: the token alone authorises a send.
       - CLOUDFLARE_ACCOUNT_ID=05ded1830623d1c9a3f0c60140d87e27
+      # Push notifications to node owners. Read from the repo-root .env, which
+      # each deploy installs from deploy/env.<environment>.example, so an
+      # environment turns it on in that file; unset means off.
+      - PUSH_NOTIFICATIONS_ENABLED=${PUSH_NOTIFICATIONS_ENABLED:-0}
     # bash, not sh: start.sh's supervisor uses `wait -n`, a bash builtin that
     # dash rejects ("Illegal option -n"), which crash-loops the server. The
     # script's shebang already says bash; naming it here keeps that true even if
