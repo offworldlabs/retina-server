@@ -116,6 +116,15 @@ services:
       # each deploy installs from deploy/env.<environment>.example, so an
       # environment turns it on in that file; unset means off.
       - PUSH_NOTIFICATIONS_ENABLED=${PUSH_NOTIFICATIONS_ENABLED:-0}
+      # Push alerts to app users about anomalous objects near them. Read from
+      # the repo-root .env like the push switch; unset means off. Active only
+      # with PUSH_NOTIFICATIONS_ENABLED=1.
+      - ANOMALY_ALERTS_ENABLED=${ANOMALY_ALERTS_ENABLED:-0}
+      # Pinned off. The backend loads backend/.env and `environment` wins over
+      # it, so a stray line there can never let the synthetic fleet's
+      # anomalies alert real users from a Docker deploy. The switch is for a
+      # bare local run.
+      - ANOMALY_ALERTS_INCLUDE_SYNTHETIC=0
     # bash, not sh: start.sh's supervisor uses `wait -n`, a bash builtin that
     # dash rejects ("Illegal option -n"), which crash-loops the server. The
     # script's shebang already says bash; naming it here keeps that true even if

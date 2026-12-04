@@ -359,6 +359,13 @@ are in [`arc-display.md`](arc-display.md).
   job (`scripts/node_performance.py --daily`) in a child process under `nice`,
   then reloads `services/performance_store.py`, the in-memory map the routes
   read (see the runbook, "Node performance").
+- **`services/anomaly_alert_watcher.py`** — the anomaly-alert watcher. Every
+  `ANOMALY_ALERT_SCAN_INTERVAL_S` it matches predicted anomalous objects against
+  opted-in app users' live locations and sends the push through
+  `services/push_sender.py`. One process runs a pass at a time, the holder of
+  the `anomaly-alerts` lease in `push_leases`. It starts only when alerts are
+  active; otherwise startup deletes the stored live locations and alert rows.
+  It never logs coordinates.
 - **`services/mail_outbox.py`** — outbound mail. Sign-in and node-claim links
   are queued in the `mail_outbox` table and sent by a worker inside the app,
   with backoff and retry; `services/mail_events.py` pulls hard bounces and
@@ -405,6 +412,8 @@ gitignored `backend/.env`; unset = the safe default):
 | `KNOWN_LANE_MODE` | `off/shadow/binding` | `binding` | `binding` (production: `shadow`) | identity-first known-target claiming: per-frame detections bound to live ADS-B hexes (`state.known_claims`) leave the dark pool before the tracker/association ever see them |
 | `ADSB_FALLBACK_ENABLED` | unset/`1` | unset | `1` | adsb-service polled for claim candidates where real nodes send no ADS-B of their own (`services/tasks/adsb_fallback.py`) |
 | `PUSH_NOTIFICATIONS_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | a push to the owner's phone when a node goes offline and one when it comes back, sent through Expo (`services/push_config.py`); in Docker it comes from the repo-root `.env` through `docker-compose.yml`. Tuned by `EXPO_PUSH_URL`, `EXPO_PUSH_RECEIPTS_URL`, `EXPO_ACCESS_TOKEN` (never logged), `PUSH_RECEIPT_DELAY_S` (`900`) and `PUSH_OFFLINE_COOLDOWN_S` (`3600`), all in `backend/.env.example` |
+| `ANOMALY_ALERTS_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | a push to an opted-in app user when an anomalous object is predicted to be visible near them (`services/anomaly_alert_config.py`); in Docker it comes from the repo-root `.env` through `docker-compose.yml`; active only with `PUSH_NOTIFICATIONS_ENABLED`. Knobs in `backend/.env.example` |
+| `ANOMALY_ALERTS_INCLUDE_SYNTHETIC` | unset/`1` | unset | unset (pinned `0` in `docker-compose.yml`, absent from the deploy examples) | local test runs only: lets the synthetic fleet's anomalies alert |
 | `NODE_TRACKS_MODE` | `off/live` | `off` | `live` | a node that sends its own tracks (node API 1.6.0) is tracked on them in place of the server's tracker; set in `docker-compose.yml`, so every environment runs `live` |
 | `TRACK_SMOOTHER` | `kf/ewma/off` | `kf` | `kf` | display smoothing for multinode tracks (`ewma` is the rollback) |
 | `REPUTATION_PENALTY_SCALE` | float ≥ 0 | `0` | `0` | multiplier on every node-reputation penalty; `0` means no node can be blocked, `1` is the historical behaviour (temporary — see [`runbook.md`](runbook.md)) |
