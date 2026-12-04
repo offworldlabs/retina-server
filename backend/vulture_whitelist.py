@@ -308,3 +308,16 @@ session_token
 # NotificationSettings.push_enabled is set by keyword in the notification
 # settings route and read only when the response model is serialised.
 push_enabled
+
+
+# ── core/anomaly_alerts.py ────────────────────────────────────────────────────
+# AnomalyAlert.first_range_m is written with the rest of the first sighting
+# (time, azimuth, elevation, range) when the alert row is claimed; only the
+# angles are read back, for the push text.
+_.first_range_m
+
+
+# ── routes/anomaly_alerts.py ──────────────────────────────────────────────────
+# AnomalyAlertSettings.available is set by keyword and read only when the
+# response is serialised.
+available

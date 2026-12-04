@@ -194,8 +194,12 @@ async def _messages(notes: Sequence[PushNote], now: datetime) -> list[tuple[int,
                 "body": note.body,
                 "data": note.data,
                 "sound": "default",
-                "channelId": "node-status",
+                "channelId": note.channel_id,
                 "priority": "high",
+                # Expo's ttl: "the number of seconds for which the message may be kept around for
+                # redelivery if it hasn't been delivered yet"; left out, each provider keeps it 4 weeks
+                # (https://docs.expo.dev/push-notifications/sending-notifications/).
+                **({} if note.ttl is None else {"ttl": note.ttl}),
             },
         )
         for index, note in enumerate(notes)

@@ -26,7 +26,7 @@ import sys
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from core import nodes, push  # noqa: F401  registers their tables on Base.metadata
+from core import anomaly_alerts, nodes, push  # noqa: F401  registers their tables on Base.metadata
 from core.users import DATABASE_URL, Base
 
 

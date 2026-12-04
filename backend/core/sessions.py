@@ -45,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from core.anomaly_alerts import delete_account_alert_data
 from core.auth import INTENT_SIGNIN, _hash_token
 from core.nodes import NodeClaim
 from core.users import (
@@ -703,6 +704,7 @@ async def deactivate_account(user_id: str | uuid.UUID, *, now: datetime | None =
                 return None
             user.is_active = False
             await db.execute(delete(UserSession).where(UserSession.user_id == str(account_id)))
+            await delete_account_alert_data(db, str(account_id))
             await _retire_every_legacy_token(db, str(account_id), now)
     _wake_watches(account_id)
     return user

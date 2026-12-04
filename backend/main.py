@@ -96,6 +96,7 @@ from routes.admin_infrastructure import router as admin_infrastructure_router
 from routes.admin_polled_radars import router as admin_polled_radars_router
 from routes.adsb_archive import router as adsb_archive_router
 from routes.analytics import router as analytics_router
+from routes.anomaly_alerts import router as anomaly_alerts_router
 from routes.api_keys import router as api_keys_router
 from routes.archive import router as archive_router
 from routes.auth import router as auth_router
@@ -124,6 +125,8 @@ from routes.test import router as test_router
 from routes.tracks_archive import router as tracks_archive_router
 from routes.well_known import router as well_known_router
 from services import (
+    anomaly_alert_config,
+    anomaly_alert_watcher,
     blah2_poller,
     detection_mirror,
     mail_events,
@@ -387,6 +390,11 @@ async def lifespan(app: FastAPI):
             # Not started at all with PUSH_NOTIFICATIONS_ENABLED off, so nothing is read, written or sent.
             if push_config.enabled():
                 tasks.append(asyncio.create_task(push_watcher.watch_task()))
+            # Not started unless alerts are active; otherwise no account's live location or alert is kept.
+            if anomaly_alert_config.active():
+                tasks.append(asyncio.create_task(anomaly_alert_watcher.watch_task()))
+            else:
+                await anomaly_alert_watcher.purge_inactive()
             tasks.append(asyncio.create_task(aircraft_flush_task(radar_pipeline)))
             # One owned executor per shard preserves each node's frame ordering
             # while letting different shards process concurrently.
@@ -602,6 +610,7 @@ for router in (
     api_keys_router,
     account_router,
     owner_router,
+    anomaly_alerts_router,
     admin_router,
     admin_access_router,
     admin_infrastructure_router,

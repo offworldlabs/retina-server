@@ -140,6 +140,29 @@ async def test_messages_go_100_a_request_and_a_device_expo_no_longer_knows_is_de
     assert await _stored(PushTicket.token) == alive
 
 
+async def test_an_alert_goes_on_its_own_android_channel_and_expires_after_its_ttl(expo):
+    owner = await get_or_create_magic_link_user("owner@example.com")
+    [token] = await _devices(owner, 1)
+    data = {"type": "anomaly_alert", "alert_id": "a1b2c3d4e5f60718"}
+    alert = PushNote(
+        str(owner.id), "Anomalous object nearby", "Look NE now", data, channel_id="anomaly-alerts", ttl=120
+    )
+
+    assert await push_sender.deliver([alert], now=T0) == [Delivery.ACCEPTED]
+    assert expo.sent(0) == [
+        {
+            "to": token,
+            "title": "Anomalous object nearby",
+            "body": "Look NE now",
+            "data": data,
+            "sound": "default",
+            "channelId": "anomaly-alerts",
+            "priority": "high",
+            "ttl": 120,
+        }
+    ]
+
+
 async def test_rate_limits_and_server_errors_are_retried_with_backoff_and_a_refusal_is_not(expo):
     owner = await get_or_create_magic_link_user("owner@example.com")
     await _devices(owner, 1)
