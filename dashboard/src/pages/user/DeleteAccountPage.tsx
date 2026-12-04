@@ -1,0 +1,177 @@
+import { Link } from "react-router-dom";
+import "./DeleteAccountPage.css";
+
+/**
+ * How to delete a RETINA account, in the app or on the web, and what a
+ * deletion removes and keeps.
+ *
+ * Open to anyone: the app stores link here, and somebody who has already
+ * removed the app still needs the way to do it. Every statement follows the
+ * deletion itself (backend/services/accounts.py, delete_account, and
+ * core/sessions.py, remove_account) and the copies the registry mirror keeps
+ * on test and staging (services/registry_mirror.py), so a change to what a
+ * deletion removes or keeps is a change to this page too.
+ */
+export default function DeleteAccountPage() {
+  // Only the app console routes this page and /account, so its own host is
+  // the site the web steps happen on, on every environment.
+  const host = window.location.host;
+  return (
+    <>
+      <div className="page-header">
+        <h1>Delete your RETINA account</h1>
+        <p>
+          You can delete your RETINA account yourself, in the RETINA app for iOS and Android or here on the web.
+          Deleting it takes effect at once and cannot be undone.
+        </p>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <h3>In the RETINA app</h3>
+            <span className="card-note">iOS and Android</span>
+          </div>
+          <div className="card-body stack">
+            <ol className="deletion-text deletion-list">
+              <li>Open the RETINA app and sign in, if you are not signed in already.</li>
+              <li>
+                Go to the <strong>Account</strong> tab.
+              </li>
+              <li>
+                Under <strong>Delete account</strong>, type your email address to confirm.
+              </li>
+              <li>
+                Tap <strong>Delete account</strong>, then <strong>Yes, delete my account</strong>.
+              </li>
+            </ol>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <h3>On the web</h3>
+            <span className="card-note">{host}</span>
+          </div>
+          <div className="card-body stack">
+            <ol className="deletion-text deletion-list">
+              <li>
+                Open your <Link to="/account">Account page</Link>. If you are not signed in, enter your email address
+                and we will email you a sign-in link that brings you back to it.
+              </li>
+              <li>
+                Under <strong>Delete account</strong>, type your email address to confirm.
+              </li>
+              <li>
+                Select <strong>Delete account</strong>, then <strong>Yes, delete my account</strong>.
+              </li>
+            </ol>
+            <p className="deletion-text">You do not need the app to delete your account.</p>
+            <div className="btn-row">
+              <Link className="btn btn-primary" to="/account">
+                Go to your Account page
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <h3>When you delete it</h3>
+        </div>
+        <div className="card-body stack">
+          <ul className="deletion-text deletion-list">
+            <li>Your account is deleted immediately. There is no waiting period, and it cannot be undone.</li>
+            <li>You are signed out everywhere: in every browser and on every device with the app.</li>
+            <li>We do not send a confirmation email.</li>
+            <li>If you sign in again later with the same email address, you start a new, empty account.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <h3>What is deleted</h3>
+          </div>
+          <div className="card-body stack">
+            <ul className="deletion-text deletion-list">
+              <li>Your account, with your email address and display name.</li>
+              <li>
+                Every sign-in on the account, in browsers and in the app, along with the device type and approximate
+                network recorded for each.
+              </li>
+              <li>
+                Your ownership of every node. Each node is released so that anyone can claim it, just as if you had
+                released it yourself, and the email address it was claimed with is cleared.
+              </li>
+              <li>
+                Radars you added by their address are removed from the network. We stop polling them and delete their
+                address, any stored password and their contact details.
+              </li>
+              <li>Your data API keys and any API access the account had.</li>
+              <li>
+                The push notification registrations of your devices, your notification settings and the nodes you
+                muted.
+              </li>
+              <li>Sign-in links and email change links you have not used yet. They stop working.</li>
+              <li>
+                Old email addresses you changed away from. Claim links for those addresses stop working, and claim
+                emails for them that have not been sent yet are cancelled.
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <h3>What is kept</h3>
+          </div>
+          <div className="card-body stack">
+            <ul className="deletion-text deletion-list">
+              <li>
+                Your nodes stay on the network with the data they have recorded. A released node stays registered for
+                its next owner to claim, and that owner sees only what it records after they claim it. A radar you
+                added stays on record as retired.
+              </li>
+              <li>
+                Contact details entered on a node itself during its setup belong to the node, not to your account. They
+                stay with the node until it is set up again or retired.
+              </li>
+              <li>A name you gave one of your nodes stays stored with it, shown to nobody, until its next owner names it.</li>
+              <li>
+                If a node asked you by email to claim it, that request belongs to the node, so it keeps your address
+                and its link keeps working. Opening the link later creates a new, separate account.
+              </li>
+              <li>
+                Some records keep the account&rsquo;s internal ID. A node&rsquo;s history records which account renamed
+                it or switched its location between public and private, each radar you added records that you added it
+                and that you removed it, and a node records which account it last sent an offline alert to.
+              </li>
+              <li>
+                The administrators&rsquo; event log notes, by the account&rsquo;s internal ID, that the account was
+                deleted, which nodes it released and actions administrators took on it. If an administrator granted the
+                account data API access, the entry for that names your email address. The log keeps only a set number
+                of recent entries, so each of these is eventually replaced.
+              </li>
+              <li>
+                A record of each email we sent you (the address, the subject and whether it was delivered, but not the
+                message itself) is deleted 7 days after it was sent.
+              </li>
+              <li>
+                Our test and staging servers keep a copy of accounts that have signed in or own a node. Deleting your
+                account removes the sign-ins and node ownership copied there at the next sync, but not yet that copy of
+                the account with its email address.
+              </li>
+              <li>
+                Daily backups of the account database are kept for 30 days, so your account can remain in them for up
+                to 30 days after you delete it.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
