@@ -125,6 +125,10 @@ services:
       # anomalies alert real users from a Docker deploy. The switch is for a
       # bare local run.
       - ANOMALY_ALERTS_INCLUDE_SYNTHETIC=0
+      # Aircraft overhead for the app's sky view; exactly `1` turns it on. Read
+      # from the repo-root .env, so it is switched on in that environment's
+      # deploy/env.*.example; off in all of them.
+      - SKY_AIRCRAFT_ENABLED=${SKY_AIRCRAFT_ENABLED:-0}
     # bash, not sh: start.sh's supervisor uses `wait -n`, a bash builtin that
     # dash rejects ("Illegal option -n"), which crash-loops the server. The
     # script's shebang already says bash; naming it here keeps that true even if
