@@ -812,11 +812,73 @@ ADSB_BACKOFF_S = 300  # Rate-limit backoff (s)
 # region once per cycle.  A fix waits on average half this long before a frame
 # claims against it, and calibration refuses one older than CAL_MAX_ADSB_AGE_S.
 ADSB_FALLBACK_INTERVAL_S = 5.0
+# One process-wide budget for adsb-service requests (services/adsb_budget.py).
+# The droplet allows 2 requests a second, burst 10, per address, and the fleet's
+# own client shares that address.  The fallback poller peaks at 8 requests per
+# 5 s cycle (1.6 a second), and 2.0 minus the fleet's 0.2 leaves 1.8, so the
+# bucket refills 1.7 a second and holds 6, which sits under the limit.
+# The poller keeps its pace and queues for a token as before.  The aircraft
+# lookups draw only on what the bucket holds above ADSB_BUDGET_SKY_RESERVE
+# tokens, and never queue, so under a poller busy with many regions the sky is
+# refused and answers stale or unavailable.
+# A poller caller whose token is more than MAX_WAIT_S away is refused rather
+# than held, and a 429 closes the gate for its Retry-After, capped at
+# PENALTY_MAX_S.
+ADSB_BUDGET_RATE_PER_S = 1.7
+ADSB_BUDGET_BURST = 6
+ADSB_BUDGET_MAX_WAIT_S = 2.0
+ADSB_BUDGET_PENALTY_MAX_S = 60.0
+ADSB_BUDGET_SKY_RESERVE = 3
 # How much newer an adsb-service fix must be than a node's own for the same hex
 # before claiming takes it instead.  Past this the node's fix can never pass
 # calibration's age limit where the fallback's still can; inside it the node's
 # own evidence is kept.
 ADSB_NODE_FIX_PRECEDENCE_S = CAL_MAX_ADSB_AGE_S
+
+
+_warned_bounded_env: set[str] = set()
+
+
+def parse_bounded_float_env(name: str, default: float, low: float, high: float) -> float:
+    """The environment variable ``name`` as a number in [low, high], else ``default``.
+
+    A set but unusable value (not a number, NaN, infinite, out of range) warns by
+    name and range only: the value itself is never quoted.  It warns once per
+    name, as callers read it on every request.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not low <= value <= high:  # False for NaN too
+        if name not in _warned_bounded_env:
+            _warned_bounded_env.add(name)
+            logging.warning("%s must be a number from %g to %g, using %g", name, low, high, default)
+        return default
+    return value
+
+
+# ── Aircraft above a point's horizon (services/sky_aircraft.py) ──────────────
+# Answered from a per-cell cache refreshed on demand: a cell is fetched at most
+# every REFRESH_S however many users ask, a fetch that fails serves the last
+# answer up to STALE_MAX_S, and at most SKY_MAX_CELLS cells are held.  The
+# SKY_AIRCRAFT_RANGE_KM, _REFRESH_S and _STALE_MAX_S settings are read when a
+# request comes in (services/sky_aircraft.py), not here: main.py loads
+# backend/.env after this module is imported.
+SKY_MAX_CELLS = 128
+# A signed-in account can post any place, and every cell not yet cached costs
+# one upstream request.  This caps how fast cells enter the cache, for all
+# accounts together; a few accounts asking for many new places can delay other
+# users' first request in a new place.  A cold cell over the cap is answered
+# unavailable and not cached, and a cached cell is not affected.
+SKY_COLD_CELL_RATE_PER_S = 0.5
+SKY_COLD_CELL_BURST = 3
+# httpx's timeouts are per read, so a body that trickles never times out; this
+# bounds the whole fetch of one cell.
+SKY_FETCH_DEADLINE_S = 10.0
 
 # ── Node reputation penalties ────────────────────────────────────────────────
 # Multiplier applied to EVERY reputation penalty in retina-analytics
