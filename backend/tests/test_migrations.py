@@ -177,7 +177,7 @@ def _create_all(db_path: Path) -> subprocess.CompletedProcess:
         [
             sys.executable,
             "-c",
-            "import asyncio; import core.api_access, core.mail_outbox, core.mender_mirror, core.nodes, core.push, core.rate_counters;  # noqa: F401  registers the tables\n"
+            "import asyncio; import core.anomaly_alerts, core.api_access, core.mail_outbox, core.mender_mirror, core.nodes, core.push, core.rate_counters;  # noqa: F401  registers the tables\n"
             "from core.users import create_db_and_tables; "
             "asyncio.run(create_db_and_tables())",
         ],

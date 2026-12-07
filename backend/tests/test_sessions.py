@@ -25,6 +25,7 @@ from starlette.requests import Request
 from starlette.websockets import WebSocket
 
 from core import sessions
+from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
 from core.push import PushToken
 from core.sessions import (
     ABSOLUTE_LIFETIME,
@@ -528,6 +529,75 @@ async def test_a_push_token_goes_with_its_session_however_the_session_ends():
 
     assert await deactivate_account(ada.id, now=T0 + MINUTE) is not None
     assert await holding() == {bobs.id}
+
+
+async def test_a_live_location_goes_with_its_session_however_the_session_ends():
+    ada = await _account()
+    bob = await _account("bob@example.com")
+    ended_token, ended = await _open(ada)
+    _, revoked = await _open(ada)
+    _, other = await _open(ada)
+    _, kept = await _open(ada)
+    _, bobs = await _open(bob)
+    # Expired a day ago, and not yet swept.
+    _, expired = await _open(ada, at=T0 - IDLE_LIFETIME - timedelta(days=1))
+
+    async def store(*rows) -> None:
+        async with async_session_maker() as db:
+            async with db.begin():
+                for row in rows:
+                    await db.merge(row)
+
+    async def locate(session: UserSession) -> None:
+        """The account's one location, now sent from `session`."""
+        fix = {"lat": -30.0, "lon": -140.0, "accuracy_m": 10.0, "observed_at": T0, "received_at": T0}
+        await store(AnomalyAlertLocation(user_id=session.user_id, session_id=session.id, **fix))
+
+    async def located() -> set[str]:
+        return {location.session_id for location in await _stored(AnomalyAlertLocation)}
+
+    await locate(bobs)
+    await locate(ended)
+    resolved = await resolve(ended_token, now=T0)
+    assert resolved is not None
+    await end(resolved, now=T0)
+    assert await located() == {bobs.id}
+
+    await locate(revoked)
+    assert await revoke_session(ada.id, revoked.id) is True
+    assert await located() == {bobs.id}
+
+    await locate(expired)
+    # Swept by the next write that prunes.
+    await _open(bob, at=T0 + MINUTE)
+    assert await located() == {bobs.id}
+
+    await locate(other)
+    assert await revoke_other_sessions(ada.id, kept.id, now=T0 + MINUTE) == 1
+    assert await located() == {bobs.id}
+    await locate(kept)
+    assert await revoke_other_sessions(ada.id, kept.id, now=T0 + MINUTE) == 0
+    assert await located() == {kept.id, bobs.id}
+
+    # Deactivation keeps the account row, so no cascade from it takes these.
+    fixed = {"enabled": True, "mode": "fixed", "fixed_lat": -30.0, "fixed_lon": -140.0, "updated_at": T0}
+    sent = {
+        "object_id": "ab12cd",
+        "status": "sent",
+        "episode_started_at": T0,
+        "created_at": T0,
+        "first_t": T0,
+        "last_t": T0,
+    }
+    prediction = {"first_az_deg": 45.0, "first_el_deg": 30.0, "first_range_m": 5000.0, "path_json": "[]"}
+    for n, user_id in enumerate((kept.user_id, bobs.user_id)):
+        await store(
+            AnomalyAlertSetting(user_id=user_id, **fixed),
+            AnomalyAlert(id=f"alert-{n}", user_id=user_id, **sent, **prediction),
+        )
+    assert await deactivate_account(ada.id, now=T0 + MINUTE) is not None
+    for model in (AnomalyAlertSetting, AnomalyAlertLocation, AnomalyAlert):
+        assert [row.user_id for row in await _stored(model)] == [bobs.user_id]
 
 
 @pytest.mark.parametrize("user_id", [str(uuid.UUID(int=1)), "not-an-id"])

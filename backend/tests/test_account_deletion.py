@@ -25,6 +25,7 @@ from sqlalchemy import delete, event, select
 
 from config.constants import EVENT_LOG_MAX
 from core import sessions, users
+from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
 from core.api_access import ApiKey, Entitlement
 from core.auth import create_magic_link, peek_magic_link
 from core.mail_outbox import MailOutbox
@@ -650,6 +651,33 @@ class TestDeleteAccount:
         assert await accounts.delete_account(ada_id, by="admin@example.com") == 1
 
         for model in (PushToken, NotificationPreference, NodePushMute):
+            assert await _rows(model) == []
+
+    async def test_the_accounts_alert_settings_location_and_alerts_go_with_it(self):
+        ada = await users.get_or_create_magic_link_user(ADA)
+        ada_id = str(ada.id)
+        _, app_session = await sessions.open_session(ada, user_agent=None, ip=None, app=True)
+        now = datetime.now(UTC)
+        fixed = {"enabled": True, "mode": "fixed", "fixed_lat": -30.0, "fixed_lon": -140.0, "updated_at": now}
+        fix = {"lat": -30.0, "lon": -140.0, "accuracy_m": 10.0, "observed_at": now, "received_at": now}
+        sent = {
+            "object_id": "ab12cd",
+            "status": "sent",
+            "episode_started_at": now,
+            "created_at": now,
+            "first_t": now,
+            "last_t": now,
+        }
+        prediction = {"first_az_deg": 45.0, "first_el_deg": 30.0, "first_range_m": 5000.0, "path_json": "[]"}
+        async with async_session_maker() as db:
+            async with db.begin():
+                db.add(AnomalyAlertSetting(user_id=ada_id, **fixed))
+                db.add(AnomalyAlertLocation(user_id=ada_id, session_id=app_session.id, **fix))
+                db.add(AnomalyAlert(id="alert-ada", user_id=ada_id, **sent, **prediction))
+
+        assert await accounts.delete_account(ada_id, by="admin@example.com") == 0
+
+        for model in (AnomalyAlertSetting, AnomalyAlertLocation, AnomalyAlert):
             assert await _rows(model) == []
 
     async def test_deleting_again_finds_nothing_and_changes_nothing(self):

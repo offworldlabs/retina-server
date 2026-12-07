@@ -11,6 +11,8 @@ Implementation choices worth flagging:
   - SQLite's online backup API produces a self-consistent snapshot without
     copying live WAL/SHM files. Plain `cp` of users.db can miss committed WAL
     data or capture an inconsistent file while writes are in flight.
+  - The snapshot is scrubbed before it leaves the host (_scrub_copy): no
+    account's live location, alerts or fixed alert location goes off-host.
   - We upload to the object store under `backups/users-db/YYYY-MM-DD.db`. One key per day
     means re-running the task on the same day is idempotent (overwrites,
     same key) and the prefix lists chronologically.
@@ -62,6 +64,50 @@ def _today_key() -> str:
     return f"{_BACKUP_PREFIX}{datetime.now(timezone.utc).date().isoformat()}.db"
 
 
+def _scrub_copy(path: Path) -> None:
+    """Take every account's whereabouts out of the backup copy at `path`.
+
+    The copy leaves the host, so it keeps an account's alert choice (mode and
+    max_distance_km) but never where the account is: live locations and alerts
+    go, fixed coordinates are nulled and alerts are off. A table an older
+    users.db lacks is skipped. Raises sqlite3.Error if any step fails.
+    """
+    from sqlalchemy import delete, update
+    from sqlalchemy.dialects import sqlite
+
+    from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
+
+    scrubs = {
+        AnomalyAlertLocation.__tablename__: delete(AnomalyAlertLocation),
+        AnomalyAlert.__tablename__: delete(AnomalyAlert),
+        AnomalyAlertSetting.__tablename__: update(AnomalyAlertSetting).values(
+            enabled=False, fixed_lat=None, fixed_lon=None
+        ),
+    }
+    dialect = sqlite.dialect()
+    conn = sqlite3.connect(str(path))
+    try:
+        # The online backup copies the source's header, WAL mode included. A WAL
+        # copy holds these writes in its -wal file until close checkpoints them,
+        # and a checkpoint that cannot run fails silently; in rollback-journal
+        # mode they are in the file the upload sends. SQLite answers a refused
+        # change with the mode it kept.
+        (mode,) = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        if mode != "delete":
+            raise sqlite3.OperationalError("the backup copy kept its journal mode")
+        # Deleted and rewritten rows are zeroed, not left in the page's free space.
+        conn.execute("PRAGMA secure_delete=ON")
+        present = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table, statement in scrubs.items():
+            if table in present:
+                conn.execute(str(statement.compile(dialect=dialect, compile_kwargs={"literal_binds": True})))
+        conn.commit()
+        # Rewrites the whole file, so no freed page keeps the old bytes either.
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
 def run_users_db_backup() -> dict:
     """Synchronous — designed to be run inside a thread executor.
 
@@ -104,6 +150,14 @@ def run_users_db_backup() -> dict:
                 dst.close()
         finally:
             src.close()
+
+        # The copy, never the live users.db: no location leaves the host.
+        try:
+            _scrub_copy(tmp_path)
+        except sqlite3.Error as exc:
+            stats["skipped"] = "scrub-failed"
+            logger.warning("users_backup: could not scrub the copy (%s), not uploading it", type(exc).__name__)
+            return stats
 
         key = _today_key()
         if not upload_file(key, str(tmp_path), content_type="application/x-sqlite3"):

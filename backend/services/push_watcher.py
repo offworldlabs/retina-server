@@ -161,7 +161,7 @@ async def evaluate_once(now: datetime, *, started_at: datetime, holder: str, sen
         # Before anything is decided: a row still "sending" would close with
         # no push when its node is heard, though the owner was told.
         await _record(list(_unsettled.values()))
-    if not await _take_lease(now, holder):
+    if not await take_lease(_LEASE_NAME, now, holder):
         return False
     silent = _observe(now)
     claimed = await _claim(now, silent) if silent else []
@@ -206,8 +206,8 @@ async def watch_task() -> None:
             logger.exception("Push watcher pass failed")
 
 
-async def _take_lease(now: datetime, holder: str) -> bool:
-    """Take or renew the lease for `holder`, and say whether it has it.
+async def take_lease(name: str, now: datetime, holder: str) -> bool:
+    """Take or renew the push_leases row `name` for `holder`, and say whether it has it.
 
     One statement, so two processes cannot both find it free: the row is
     written when it is missing, has run out, or is this holder's already.
@@ -216,7 +216,7 @@ async def _take_lease(now: datetime, holder: str) -> bool:
     async with async_session_maker() as session:
         written = await session.execute(
             sqlite_insert(PushLease)
-            .values(name=_LEASE_NAME, holder=holder, expires_at=until)
+            .values(name=name, holder=holder, expires_at=until)
             .on_conflict_do_update(
                 index_elements=[PushLease.name],
                 set_={"holder": holder, "expires_at": until},
