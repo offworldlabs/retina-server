@@ -262,6 +262,102 @@ fix for a hex stand unless the polled one is more than
 processor's auto-tagging read every region's through the same snapshot where
 `ADSB_SEED_MODE` switches them on. The feed and `fresh_adsb` never see it.
 
+### Sky aircraft for the app
+
+`POST /api/auth/me/sky/aircraft` takes `{"lat", "lon"}` as JSON from a signed-in
+app account (a cookie or bearer session, as the other `/api/auth/me/*` routes).
+It is a POST so the account's position never lands in a URL, an nginx access log
+or a proxy log. A bad body gets a 422 whose detail names the field, never the value.
+
+The answer is always 200 for a valid request:
+`{"available", "stale", "age_s", "range_km", "aircraft"}`. Each aircraft carries
+`hex`, `callsign`, `registration`, `type`, `lat`, `lon`, `altitude_m` (barometric
+altitude, feet times 0.3048), `ground_speed_ms` (knots times 0.514444),
+`track_deg`, `vertical_rate_ms` (feet per minute times 0.00508, null when the
+source row has none), `position_age_s` (age at answer time), `azimuth_deg` (0 to
+360 from true north, clockwise), `elevation_deg` and `range_m` (slant). The list
+holds only aircraft above the horizon (`elevation_deg >= 0`) and within
+`SKY_AIRCRAFT_RANGE_KM`, nearest first by `range_m`. With the flag off, or with
+no data inside the stale bound, the answer is `available: false`,
+`stale: false`, `age_s: null`, an empty list and the range setting: one code path
+in the app. `registration`, `type` and `vertical_rate_ms` are null where the
+source row lacks them. `ground_speed_ms` is null where the row has no usable
+speed (absent, or outside 0 to 2000 knots) and `track_deg` where it has no
+usable heading (absent, or outside 0 to 360 degrees); each is judged on its
+own, so a row with only one of them reports that one.
+
+Requests snap to a 50 km cell. One cached answer per cell is filtered for each
+request, and the upstream query is the cell centre with a radius that covers the
+cell plus the range setting (capped at 250 nm). A cell older than
+`SKY_AIRCRAFT_REFRESH_S` is fetched on demand: concurrent requests for it wait on
+one fetch (single flight), and no background task runs in any mode. A fetch has
+an overall deadline of 10 s (`SKY_FETCH_DEADLINE_S`). At most 128 cells are kept
+(least recently used out first). An entry past the stale bound is dropped when
+its own cell is asked again and whenever any other cell is stored.
+
+A signed-in account can post any place, and each new 50 km cell costs one
+upstream request. So a cell with no cache entry yet also spends one token from a
+small cold-cell budget of 0.5 a second, burst 3. A new cell the budget refuses
+answers unavailable at once, with no upstream request and no cache entry. A cell
+that has an entry never spends it. The cap is global, one pool for all accounts.
+Its limit: a few accounts asking for many new places can use it up and delay
+other users' first request in a new place until it refills. A cell that is
+already cached and the poller are not affected. A new cell is also asked of the
+upstream budget below before it spends a token: when that budget would refuse
+it, the request answers unavailable and the cold-cell budget keeps its token.
+
+adsb-service allows 2 requests a second per address. `AdsbServiceClient` holds
+one process-wide limit (1.7 a second sustained, burst 6) and a penalty gate: a
+429 refuses every caller until its `Retry-After` has passed (capped at 60 s).
+The fallback poller, which is unchanged, and the sky cache both go through that
+client, so they share it. The poller keeps its pace and queues on the bucket as
+before. The sky draws only on the tokens the bucket holds above a reserve of 3
+and never queues, so it gets what the poller leaves: with a poller busy over
+many regions the sky is refused and answers stale or unavailable. The synthetic
+fleet runs its own client in another process; it is not metered by this limit,
+and the headroom below 2 a second is for it. When a refresh fails (429, timeout,
+5xx, bad JSON) the cell is not retried before its next refresh time, and its
+last rows are served with `stale: true` while they are within
+`SKY_AIRCRAFT_STALE_MAX_S`, then the answer is unavailable.
+
+The position is read from the request body only: never stored, never logged,
+never in a cache key finer than the cell. A refresh logs one DEBUG line with the
+number of aircraft and of cells cached, and a refused new cell one DEBUG line
+with the cells cached. A failed refresh logs one WARNING with the exception
+class and the number of cells cached; a refresh refused by the local budget or
+by a 429 logs that line at DEBUG instead. Nothing above DEBUG is logged per
+request. The cache is shared by every account in a cell, so `age_s` and a jump
+in `position_age_s` show that someone in the same 50 km cell asked in the last
+few seconds; they carry no identity and no position finer than the cell.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_AIRCRAFT_ENABLED` | off | exactly `1` turns it on |
+| `SKY_AIRCRAFT_RANGE_KM` | 100 | 10 to 300 |
+| `SKY_AIRCRAFT_REFRESH_S` | 5 | 2 to 30 |
+| `SKY_AIRCRAFT_STALE_MAX_S` | 60 | 10 to 300 |
+| `SKY_AIRCRAFT_RATE_PER_MIN` | 60 per account | 6 to 600 |
+| `ADSB_SERVICE_URL` | the real adsb-service | an http or https URL |
+
+A bad value falls back to the default with a warning that names the variable
+and not its value. The flag is `SKY_AIRCRAFT_ENABLED=0` in `docker-compose.yml`
+and in every `deploy/env.*.example`. It is turned on through the repo-root `.env`
+that the deploy copies from `deploy/env.*.example`: the `environment:` entry in
+`docker-compose.yml` takes precedence over `backend/.env`, so a
+`SKY_AIRCRAFT_ENABLED` in `backend/.env` has no effect in a container (it works
+in a local venv run). The range, refresh and stale settings are read when a
+request comes in, after `backend/.env` has been loaded; editing that file still
+needs a restart, and a container needs its env file changed and a restart. Over
+`SKY_AIRCRAFT_RATE_PER_MIN` an account gets a 429 with `Retry-After`; it is not
+counted while the flag is off. nginx serves the route from its own
+`location /api/auth/me/sky` on the `api` zone (30r/s burst 60), since a
+carrier-NAT address shared by many phones polling every few seconds would trip
+the `session` zone (5r/s burst 20) first.
+
+The look is computed with the observer at height 0 m, the barometric altitude
+taken as the WGS84 ellipsoid height (geoid and pressure offsets are ignored) and
+no atmospheric refraction.
+
 ---
 
 ## 6. Aircraft JSON Builder (`build_combined_aircraft_json`)

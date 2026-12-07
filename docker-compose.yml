@@ -112,6 +112,10 @@ services:
       # The account that holds retina.fm, named in the send endpoint's path.
       # An identifier, not a credential: the token alone authorises a send.
       - CLOUDFLARE_ACCOUNT_ID=05ded1830623d1c9a3f0c60140d87e27
+      # Aircraft overhead for the app's sky view; exactly `1` turns it on. Read
+      # from the repo-root .env, so it is switched on in that environment's
+      # deploy/env.*.example; off in all of them.
+      - SKY_AIRCRAFT_ENABLED=${SKY_AIRCRAFT_ENABLED:-0}
     # bash, not sh: start.sh's supervisor uses `wait -n`, a bash builtin that
     # dash rejects ("Illegal option -n"), which crash-loops the server. The
     # script's shebang already says bash; naming it here keeps that true even if
