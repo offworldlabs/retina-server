@@ -937,6 +937,7 @@ async def system_metrics(_user=Depends(require_admin)):
             # reject increments both, so the aggregate stays comparable while
             # this line shows how much of it is dark.
             "displacement_dark": state.solver_fail_displacement_dark,
+            "coarse_node": state.solver_fail_coarse_node,
         },
         "solver_pool_timeouts": state.solver_pool_timeouts,
         "solver_queue_depth": state.solver_queue.qsize(),
