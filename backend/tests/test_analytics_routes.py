@@ -334,10 +334,12 @@ def test_a_key_is_shown_no_synthetic_node_nor_the_simulation(client):
     assert len(client.get("/api/radar/association/overlaps").json()["overlaps"]) == 2
     overlaps = client.get("/api/radar/association/overlaps", headers=key).json()
     assert overlaps == {"overlaps": [zone], "registered_nodes": ["test-real-1", "test-real-2"]}
-    assert client.get("/api/radar/anomalies").json()["summary"]["total_events"] == 1
+    # The simulation's event and both fleets' feed flags (services/anomaly_events.py).
+    assert client.get("/api/radar/anomalies").json()["summary"]["total_events"] == 3
     anomalies = client.get("/api/radar/anomalies", headers=key).json()
-    summary = {"active_count": 1, "total_events": 0, "unique_hexes": 0, "most_common_type": "supersonic"}
-    assert (anomalies["summary"], anomalies["by_type"], anomalies["recent_events"]) == (summary, {"supersonic": 1}, [])
+    summary = {"active_count": 1, "total_events": 1, "unique_hexes": 1, "most_common_type": "supersonic"}
+    assert (anomalies["summary"], anomalies["by_type"]) == (summary, {"supersonic": 2})
+    assert [(ev["hex"], ev["fleet"]) for ev in anomalies["recent_events"]] == [("REAL01", "real")]
     assert client.get("/api/radar/accuracy").json()["n_samples"] == 3
     stats = {"n_samples": 1, "mean_km": 0.5, "median_km": 0.5, "p95_km": 0.5, "max_km": 0.5}
     expected = {**stats, "by_source": {"solver_adsb_seed": stats}, "velocity": {}}
