@@ -1206,6 +1206,9 @@ solver_fail_displacement: int = 0
 # grid point rather than an ADS-B fix; this counter is how that cap's effect is
 # read live, against the aggregate.
 solver_fail_displacement_dark: int = 0
+# Dark solves withheld because a coarse-resolution node (fs below 2 MHz) was
+# carried by fewer than COARSE_NODE_MIN_FINE_NODES fine nodes (services/tasks/solver.py).
+solver_fail_coarse_node: int = 0
 
 # Position-jump detections (teleporting emits).  Observability only: jumps are
 # solver mis-association noise, not target behaviour, so they no longer mark
