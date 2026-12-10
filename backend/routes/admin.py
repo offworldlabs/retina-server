@@ -495,6 +495,37 @@ async def admin_record_fleet_history(
     return {"date": day["date"], "nodes": len(day["nodes"])}
 
 
+@router.post("/fleet-history/import")
+async def admin_import_fleet_history(request: Request, _admin=Depends(require_admin)):
+    """Lay a history kept elsewhere under the one on file: days the server has no record of are added, and what it
+    recorded itself is kept. For bringing in the days from before the server kept its own. The body is a history as
+    GET /fleet-history gives one."""
+    try:
+        result = fleet_data.import_history(await request.json())
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet history file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet history file is unreadable") from error
+    log_event("fleet", "Fleet history imported", "info", result)
+    return result
+
+
+@router.post("/fleet-issues/import")
+async def admin_import_fleet_issues(request: Request, _admin=Depends(require_admin)):
+    """Bring in issues kept elsewhere, with their rules, levels and categories: an issue already on file is left as
+    it is, and the rest are added. The body is what GET /fleet-issues gives."""
+    try:
+        result = fleet_data.import_issues(await request.json())
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet issues file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet issues file is unreadable") from error
+    log_event("fleet", "Fleet issues imported", "info", result)
+    return result
+
+
 @router.get("/fleet-issues")
 async def admin_fleet_issues(_admin=Depends(require_admin)):
     """What went wrong on each node and the follow-up to it, as the fleet check recorded it."""

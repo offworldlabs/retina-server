@@ -60,7 +60,8 @@ const COLUMNS: readonly ExportColumn[] = [
     (days) => `Errors (${span(days)})`,
     (r, days, now) => (days === 1 ? r.errors24h : errorsIn(r, days, now).length),
   ],
-  ["Issues", "Latest Error", (r) => r.lastError],
+  // The newest error in the sheet's own span, as the count and the list are.
+  ["Issues", "Latest Error", (r, days, now) => errorsIn(r, days, now).slice(-1)[0]?.message ?? null],
   // Every error behind the count, newest first, a line each with its time.
   // Excel holds 32,767 characters in a cell; a list past that is cut short.
   [

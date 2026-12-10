@@ -18,6 +18,7 @@ import { usePolling } from "../../hooks/usePolling";
 import { seriesColour, useChartTheme } from "../../utils/chartTheme";
 import { DASH } from "../../utils/format";
 import { RETIRED, buildRows, type FleetDataRow, type FleetDataSources } from "./fleetData/fleetData";
+import { ImportFile } from "./fleetData/ImportFile";
 import { loadFleetData } from "./fleetData/load";
 import {
   FIGURES,
@@ -473,6 +474,8 @@ export default function FleetAnalyticsPage() {
   // otherwise does it every hour, and the page reads everything again.
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState<string | null>(null);
+  // What the last import of a history file came to.
+  const [imported, setImported] = useState<string | null>(null);
   const refresh = async () => {
     setRefreshing(true);
     setRefreshFailed(null);
@@ -569,8 +572,26 @@ export default function FleetAnalyticsPage() {
         >
           {refreshing ? "Refreshing…" : "Refresh"}
         </button>
+        <ImportFile
+          label="Import history"
+          className="fleet-analytics-check"
+          send={async (document) => {
+            const { days_added, days_merged } = await api.adminImportFleetHistory(document);
+            return `History imported: ${days_added} days added, ${days_merged} already recorded.`;
+          }}
+          onDone={(outcome) => {
+            setImported(outcome);
+            setRefreshFailed(null);
+            polled.refresh();
+          }}
+          onFailed={(reason) => {
+            setImported(null);
+            setRefreshFailed(reason);
+          }}
+        />
       </div>
       {refreshFailed && <Notice tone="error">{refreshFailed}</Notice>}
+      {imported && <Notice>{imported}</Notice>}
 
       {!nothingLoaded(polled) && data && view === "uptime" && data.history && (
         <Uptime history={data.history} rows={inService} window={window} issues={data.issues} />

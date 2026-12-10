@@ -523,6 +523,12 @@ export const api = {
   // Records the fleet as it stands now under today's date, without waiting
   // for the daily record.
   adminRecordFleetHistory: () => request("/api/admin/fleet-history/record", { method: "POST" }),
+  // Lays a history kept elsewhere under the server's: its own days are kept.
+  adminImportFleetHistory: (document: unknown): Promise<{ days_added: number; days_merged: number }> =>
+    request("/api/admin/fleet-history/import", { method: "POST", body: JSON.stringify(document) }),
+  // Adds issues kept elsewhere; one already on the server is left as it is.
+  adminImportFleetIssues: (document: unknown): Promise<{ added: number; already_there: number; replaced: number }> =>
+    request("/api/admin/fleet-issues/import", { method: "POST", body: JSON.stringify(document) }),
   // What went wrong on each node and the follow-up to it.
   adminFleetIssues: () => request("/api/admin/fleet-issues"),
   // Sets the follow-up note, severity, status or known mark on one issue.

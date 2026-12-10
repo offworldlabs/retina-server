@@ -7,6 +7,7 @@ import { FetchNotice, Notice, nothingLoaded } from "../../components/Notice";
 import { usePolling } from "../../hooks/usePolling";
 import { DASH } from "../../utils/format";
 import { buildRows, type FleetDataSources } from "./fleetData/fleetData";
+import { ImportFile } from "./fleetData/ImportFile";
 import { loadFleetData } from "./fleetData/load";
 import {
   SEVERITIES,
@@ -65,9 +66,13 @@ interface Loaded {
   rules: IssueRule[];
   levels: SeverityLevel[];
   categories: IssueCategory[];
+  /** When this load was asked for (performance.now()): what was saved before
+   *  then is in it. */
+  askedAt: number;
 }
 
 async function load(): Promise<Loaded> {
+  const askedAt = performance.now();
   const [sources, issues] = await Promise.allSettled([loadFleetData(), api.adminFleetIssues() as Promise<FleetIssues>]);
   if (sources.status === "rejected") throw sources.reason;
   const recorded = issues.status === "fulfilled" ? issues.value?.issues : null;
@@ -79,6 +84,7 @@ async function load(): Promise<Loaded> {
     rules: list(read?.rules),
     levels: list(read?.levels),
     categories: list(read?.categories),
+    askedAt,
   };
 }
 
@@ -136,7 +142,18 @@ function FollowUp({ issue, onSave }: { issue: FleetIssue; onSave: (text: string)
  *  day of the uptime grid can link straight to its node and day:
  *  /fleet-issues?node=<id>&day=YYYY-MM-DD. */
 export default function FleetIssuesPage() {
-  const polled = usePolling<Loaded>(load, POLL_MS);
+  // What was set here, laid over the list until a load asked for after the
+  // save has come back: from then on the row is the server's again. A load
+  // already on its way when the save landed may not have it, so it is kept.
+  const [edits, setEdits] = useState<Record<string, { issue: FleetIssue; savedAt: number }>>({});
+  const polled = usePolling<Loaded>(load, POLL_MS, "", (loaded) =>
+    setEdits((now) => {
+      const kept = Object.entries(now).filter(([, edit]) => edit.savedAt >= loaded.askedAt);
+      return kept.length === Object.keys(now).length ? now : Object.fromEntries(kept);
+    }),
+  );
+  // The issues with a save on its way, whose controls wait for it.
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
   const [params, setParams] = useSearchParams();
   const nodeId = params.get("node");
   const day = params.get("day");
@@ -155,9 +172,9 @@ export default function FleetIssuesPage() {
     );
 
   const { data } = polled;
-  // What was set here since the last load, laid over it until the next one.
-  const [edits, setEdits] = useState<Record<string, FleetIssue>>({});
   const [failed, setFailed] = useState<string | null>(null);
+  // What the last import of an issues file came to.
+  const [imported, setImported] = useState<string | null>(null);
   // The worst first, until a header is clicked.
   const [sort, setSort] = useState<Sort | null>({ key: "severity", dir: "asc" });
   const [showRetired, setShowRetired] = useState(false);
@@ -176,11 +193,18 @@ export default function FleetIssuesPage() {
 
   const save = async (issue: FleetIssue, fields: IssueEdit) => {
     setFailed(null);
+    setSaving((now) => new Set(now).add(issue.id));
     try {
       const saved = (await api.adminUpdateFleetIssue(issue.id, fields)) as { issue: FleetIssue };
-      setEdits((now) => ({ ...now, [issue.id]: saved.issue }));
+      setEdits((now) => ({ ...now, [issue.id]: { issue: saved.issue, savedAt: performance.now() } }));
     } catch (error) {
       setFailed(error instanceof Error ? error.message : "Could not save the change.");
+    } finally {
+      setSaving((now) => {
+        const next = new Set(now);
+        next.delete(issue.id);
+        return next;
+      });
     }
   };
   const named = useMemo(
@@ -191,7 +215,7 @@ export default function FleetIssuesPage() {
     // A retired node's issues are left out unless asked for, by the switch
     // or by picking the node itself.
     const current = (data?.issues ?? [])
-      .map((issue) => edits[issue.id] ?? issue)
+      .map((issue) => edits[issue.id]?.issue ?? issue)
       .filter((issue) => showRetired || issue.node_id === nodeId || !named.get(issue.node_id)?.retired);
     const kept = filterIssues(current, { nodeId, day, status, severity: severity?.toLowerCase() ?? null });
     const of = (id: string) => {
@@ -218,6 +242,7 @@ export default function FleetIssuesPage() {
       <FetchNotice polled={polled} what="the fleet" />
       {data && !data.issues && <Notice onRetry={polled.refresh}>Could not load the fleet&rsquo;s issues.</Notice>}
       {failed && <Notice tone="error">{failed}</Notice>}
+      {imported && <Notice>{imported}</Notice>}
 
       <div className="toolbar fleet-issues-toolbar">
         <select
@@ -285,6 +310,23 @@ export default function FleetIssuesPage() {
               issues
             </span>
           )}
+          <ImportFile
+            label="Import issues"
+            className="fleet-issues-check"
+            send={async (document) => {
+              const { added, already_there } = await api.adminImportFleetIssues(document);
+              return `Issues imported: ${added} added, ${already_there} already here.`;
+            }}
+            onDone={(outcome) => {
+              setImported(outcome);
+              setFailed(null);
+              polled.refresh();
+            }}
+            onFailed={(reason) => {
+              setImported(null);
+              setFailed(reason);
+            }}
+          />
           <button type="button" className="fleet-issues-check" onClick={() => setShowRules(true)} disabled={!data}>
             Issue categories
           </button>
@@ -450,6 +492,7 @@ export default function FleetIssuesPage() {
                           aria-label={`Severity of ${issue.issue}`}
                           value={issue.severity ?? ""}
                           onChange={(e) => void save(issue, { severity: e.target.value })}
+                          disabled={saving.has(issue.id)}
                         >
                           {!issue.severity && <option value="">{DASH}</option>}
                           {SEVERITIES.map((s) => (
@@ -466,6 +509,7 @@ export default function FleetIssuesPage() {
                           aria-label={`Status of ${issue.issue}`}
                           value={issue.status ?? ""}
                           onChange={(e) => void save(issue, { status: e.target.value })}
+                          disabled={saving.has(issue.id)}
                         >
                           {!issue.status && <option value="">{DASH}</option>}
                           {SETTABLE.map((s) => (
@@ -483,6 +527,7 @@ export default function FleetIssuesPage() {
                           aria-label={`Known reason for ${issue.issue}`}
                           title="Understood and not ours to chase. The node's days under it show grey on the uptime grid."
                           onClick={() => void save(issue, { known: !issue.known })}
+                          disabled={saving.has(issue.id)}
                         >
                           {issue.known ? "✓" : ""}
                         </button>
