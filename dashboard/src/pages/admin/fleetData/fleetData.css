@@ -1,0 +1,635 @@
+/* The admin Fleet Data page: the fleet check-in workbook's Fleet Status sheet
+   as a table. Every rule reads the tokens, so both themes come with them. */
+
+/* The "?" beside a column's name. */
+.fleet-data-help {
+  width: 13px;
+  height: 13px;
+  margin-left: 3px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: none;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 11px;
+  text-align: center;
+  color: var(--text-secondary);
+  cursor: help;
+  vertical-align: 1px;
+}
+
+.fleet-data-help:hover,
+.fleet-data-help:focus-visible {
+  border-color: var(--text-primary);
+  color: var(--text-primary);
+}
+
+/* What it opens, over the page: the table's frame would clip it. */
+.fleet-data-pop {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+  box-shadow: 0 8px 24px var(--shadow);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.fleet-data-pop strong {
+  color: var(--text-primary);
+}
+
+.fleet-data-pop p {
+  margin: 4px 0 0;
+}
+
+.fleet-data-pop dl {
+  margin: 8px 0 0;
+}
+
+.fleet-data-pop dl > div {
+  margin-top: 4px;
+}
+
+.fleet-data-pop dt {
+  display: inline;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.fleet-data-pop dt::after {
+  content: ": ";
+}
+
+.fleet-data-pop dd {
+  display: inline;
+  margin: 0;
+}
+
+.fleet-data-pop .fleet-data-pop-source {
+  margin-top: 8px;
+  font-style: italic;
+}
+
+/* A header in two lines, as its cells are: the name of the first line in the
+   header's ink, the name of the second in the quieter one under it. */
+.fleet-data-sort {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: bottom;
+  text-align: inherit;
+}
+
+.fleet-data-left .fleet-data-sort {
+  align-items: flex-start;
+}
+
+.fleet-data-card thead tr:last-child th .fleet-data-sort > span:first-child {
+  color: var(--text-primary);
+}
+
+.fleet-data-th-sub {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* The title on the left and the counts in a panel of their own on the
+   right, so neither takes a line of the table's height. */
+.fleet-data-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: -8px 0 8px;
+}
+
+/* The title with the search and the switches under it, giving way to the
+   panel: they wrap, it does not drop below. */
+.fleet-data-lead {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  justify-content: space-between;
+  align-self: stretch;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fleet-data-top .page-header {
+  margin-bottom: 0;
+}
+
+.fleet-data-summary {
+  flex: 0 0 auto;
+}
+
+/* The search, the two filters and the group switches on one line where the
+   window allows. */
+.fleet-data-toolbar {
+  gap: 8px;
+  margin-bottom: 0;
+}
+
+.fleet-data-toolbar .input {
+  width: 132px;
+  min-width: 0;
+  height: 30px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 13px;
+}
+
+/* The download, in the middle of what is left of the first line. */
+.fleet-data-download {
+  margin: 0 auto;
+}
+
+/* Ends the first line: the group switches start the second. */
+.fleet-data-break {
+  flex-basis: 100%;
+  height: 0;
+}
+
+/* Read out, not drawn. */
+.fleet-data-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The counts, and under them what is done with the whole sheet. */
+.fleet-data-aside {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* Deleting the node, apart from the fields and under a rule: it is not one
+   of them. */
+.fleet-data-danger {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.fleet-data-danger p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.fleet-data-danger-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Three counts across, two down. */
+.fleet-data-summary {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 2px 18px;
+  margin: 0;
+  padding: 6px 12px;
+}
+
+.fleet-data-tally {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.fleet-data-tally dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.fleet-data-tally dd.success {
+  color: var(--success);
+}
+
+.fleet-data-tally dd.warning {
+  color: var(--warning);
+}
+
+.fleet-data-tally dd.error {
+  color: var(--error);
+}
+
+.fleet-data-tally dt {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+/* The column groups, each a switch for its columns. */
+.fleet-data-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fleet-data-group {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.fleet-data-group.on {
+  background: var(--accent-light);
+  color: var(--text-primary);
+}
+
+/* The sheet is wider and longer than the screen, so it scrolls both ways
+   inside its own frame, which is kept to the window: both scroll bars are
+   always in reach, and the page itself does not have to move to find one.
+   Nothing in it wraps: a row is one line or two, as in the workbook. */
+.fleet-data-card .table-wrapper {
+  overflow: auto;
+  /* Until the page has measured what is left of the window. */
+  max-height: 70vh;
+}
+
+/* Separate borders, because a collapsed border does not travel with a cell
+   that sticks. */
+.fleet-data-card table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+/* Tight: the sheet has some thirty columns, and every pixel between two of
+   them is one fewer on screen. */
+.fleet-data-card th,
+.fleet-data-card td:not(.table-note) {
+  padding: 3px 6px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.fleet-data-card td:not(.table-note) {
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.fleet-data-card thead tr:last-child th {
+  font-size: 10px;
+}
+
+/* A header of several words takes two lines rather than widen its column
+   past what the values under it need. */
+.fleet-data-card thead tr:last-child th {
+  max-width: 92px;
+  white-space: normal;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  vertical-align: bottom;
+}
+
+/* The rule between one group and the next, from the group's name down
+   through every row. */
+.fleet-data-card th.fleet-data-start,
+.fleet-data-card td.fleet-data-start {
+  border-left: 1px solid var(--border-strong, var(--text-muted));
+}
+
+/* An address or a list of them, kept to a width with the rest on hover. */
+.fleet-data-clip {
+  display: inline-block;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.fleet-data-card th.fleet-data-left,
+.fleet-data-card td.fleet-data-left {
+  text-align: left;
+}
+
+/* Both header rows stay at the top while the rows scroll under them. The
+   group row is 22px high, so the column row sits that far down. */
+.fleet-data-card thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-card);
+}
+
+.fleet-data-card .fleet-data-group-row th {
+  height: 22px;
+  box-sizing: border-box;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.fleet-data-card thead tr:last-child th {
+  top: 22px;
+}
+
+/* The group over its columns, with a rule between one group and the next. */
+.fleet-data-card .fleet-data-group-row th {
+  border-left: 1px solid var(--border-strong, var(--text-muted));
+  color: var(--text-primary);
+}
+
+.fleet-data-card .fleet-data-group-row th:first-child {
+  border-left: 0;
+}
+
+/* A header is a button that sorts on its column, in the header's own type. */
+.fleet-data-sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.fleet-data-sort:hover,
+th[aria-sort] .fleet-data-sort {
+  color: var(--text-primary);
+}
+
+/* Edit, the node and its owner stay on the left while the rest scrolls
+   under them. Each has a set width, so the next one knows where to start:
+   Edit 48px, the node 122px, the owner and system 140px. */
+.fleet-data-card thead tr:last-child th:nth-child(-n + 3),
+.fleet-data-card tbody td:nth-child(-n + 3):not(.table-note) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  background: var(--bg-card);
+}
+
+/* Where the two meet, the header is on top. */
+.fleet-data-card thead tr:last-child th:nth-child(-n + 3) {
+  z-index: 3;
+}
+
+.fleet-data-card thead tr:last-child th:first-child,
+.fleet-data-card tbody td.fleet-data-edit {
+  width: 48px;
+  min-width: 48px;
+  max-width: 48px;
+  padding-right: 0;
+}
+
+.fleet-data-card thead tr:last-child th:nth-child(2),
+.fleet-data-card tbody td:nth-child(2):not(.table-note) {
+  left: 48px;
+  width: 122px;
+  min-width: 122px;
+  max-width: 122px;
+}
+
+.fleet-data-card thead tr:last-child th:nth-child(3),
+.fleet-data-card tbody td:nth-child(3):not(.table-note) {
+  left: 170px;
+  width: 140px;
+  min-width: 140px;
+  max-width: 140px;
+  border-right: 1px solid var(--border-strong, var(--text-muted));
+}
+
+/* A long owner or name ends in an ellipsis; the cell's title has all of it. */
+.fleet-data-card tbody td:nth-child(3) .fleet-data-who > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fleet-data-card tbody tr:hover td:nth-child(-n + 3):not(.table-note) {
+  background: var(--bg-card-hover);
+}
+
+/* Read out, not drawn: the Edit column's header. */
+.fleet-data-card .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.fleet-data-who {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.fleet-data-who > :first-child {
+  color: var(--text-primary);
+}
+
+.fleet-data-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* A cell waiting on Mender, or on something not built yet, reads fainter
+   than one the server answered with a dash. */
+.fleet-data-card td[data-source] {
+  color: var(--text-muted);
+}
+
+/* The Edit button, small enough for its column. */
+.fleet-data-card .fleet-data-edit .btn {
+  padding: 1px 7px;
+  font-size: 11.5px;
+}
+
+/* The pinned header cells keep one line: their widths are set. */
+.fleet-data-card thead tr:last-child th:nth-child(-n + 2) {
+  max-width: none;
+  white-space: nowrap;
+}
+
+.fleet-data-card .badge {
+  padding-top: 1px;
+  padding-bottom: 1px;
+  font-size: 11px;
+}
+
+/* The last thing on the page: the pane's own padding is gap enough under it. */
+.card.fleet-data-card {
+  margin-bottom: 0;
+}
+
+/* A header's name and its "?" side by side, the "?" on the name's last line. */
+.fleet-data-th {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+}
+
+.fleet-data-left .fleet-data-th {
+  justify-content: flex-start;
+}
+
+.fleet-data-th .fleet-data-help {
+  flex: 0 0 auto;
+  margin: 0 0 1px;
+}
+
+/* Miles and feet, or metric: two halves of one switch, at the end of the
+   first line. */
+.fleet-data-units {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.fleet-data-unit {
+  padding: 3px 9px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.fleet-data-unit.on {
+  background: var(--accent-light);
+  color: var(--text-primary);
+}
+
+/* The download sits in the middle of the line, so the units switch after it
+   takes no margin of its own. */
+.fleet-data-download + .fleet-data-units {
+  margin-left: 0;
+}
+
+/* The edit form's shorter fields, two to a line. */
+.fleet-data-pairs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+
+/* A severity, coloured as on the Fleet Issues page: red, a deep orange,
+   yellow, and grey for Info. */
+.fleet-data-severity {
+  display: inline-block;
+  min-width: 10px;
+  padding: 0 5px;
+  border: 1px solid var(--border-light);
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.fleet-data-severity[data-severity="High"] {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.fleet-data-severity[data-severity="Medium"] {
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--error));
+  color: color-mix(in srgb, var(--warning) 55%, var(--error));
+}
+
+.fleet-data-severity[data-severity="Low"] {
+  border-color: color-mix(in srgb, var(--warning), yellow);
+  color: color-mix(in srgb, var(--warning), yellow);
+}
+
+/* A node's open issues: a chip a severity, side by side. */
+.fleet-data-issues {
+  display: inline-flex;
+  gap: 3px;
+  text-decoration: none;
+}
+
+/* An error count, which opens the errors. */
+.fleet-data-errors {
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* The errors themselves: unlike the other pop-ups this one is entered, to
+   scroll it and to save it. */
+.fleet-data-pop.fleet-data-errors-pop {
+  pointer-events: auto;
+}
+
+.fleet-data-errors-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.fleet-data-errors-list {
+  max-height: 200px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.fleet-data-errors-list li {
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.fleet-data-errors-list time {
+  display: block;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* What the Excel file covers, beside the button that makes it. */
+.fleet-data-toolbar .input.fleet-data-span {
+  width: auto;
+}
+
+/* The "?" on the summary, in its top right corner. */
+.fleet-data-aside {
+  position: relative;
+}
+
+.fleet-data-summary-help {
+  position: absolute;
+  top: 1px;
+  right: 4px;
+  z-index: 1;
+}

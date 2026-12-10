@@ -1,0 +1,396 @@
+/* The admin Fleet Analytics page: the fleet's uptime as a grid of days, and
+   any of its figures drawn against time or against another. Every rule reads
+   the tokens, so both themes come with them. */
+
+/* Read out, not drawn: the bar above already names the page. */
+.fleet-analytics-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.fleet-analytics-toolbar {
+  gap: 8px 12px;
+  margin: -8px 0 10px;
+}
+
+.fleet-analytics-toolbar .input {
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 13px;
+}
+
+.fleet-analytics-toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Something that is on or off: lit when on. */
+.fleet-analytics-check {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* Refresh, at the toolbar's right end. */
+.fleet-analytics-record {
+  margin-left: auto;
+}
+
+.fleet-analytics-record:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.fleet-analytics-check.on {
+  background: var(--accent-light);
+  color: var(--text-primary);
+}
+
+/* The two views, as two halves of one switch. */
+.fleet-analytics-views {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.fleet-analytics-view {
+  padding: 4px 14px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.fleet-analytics-view.on {
+  background: var(--accent-light);
+  color: var(--text-primary);
+}
+
+.card.fleet-analytics-card {
+  margin-bottom: 0;
+  padding: 10px 12px;
+}
+
+.fleet-analytics-card > .fleet-analytics-toolbar {
+  margin: 0 0 8px;
+}
+
+.fleet-analytics-chart {
+  height: min(60vh, 520px);
+  min-height: 280px;
+}
+
+.fleet-analytics-tip {
+  padding: 6px 10px;
+}
+
+/* ── The uptime grid ─────────────────────────────────────────────────────── */
+
+.fleet-analytics-card .table-wrapper {
+  overflow: auto;
+  max-height: calc(100vh - 200px);
+}
+
+.fleet-uptime {
+  width: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.fleet-uptime th,
+.fleet-uptime td:not(.fleet-uptime-cell) {
+  border: 0;
+}
+
+.fleet-uptime th,
+.fleet-uptime td {
+  padding: 0;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: center;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+
+/* The header stays at the top and the node at the left while the days
+   scroll under them. */
+.fleet-uptime thead th {
+  position: sticky;
+  z-index: 2;
+  background: var(--bg-card);
+}
+
+.fleet-uptime thead tr:nth-child(1) th {
+  top: 0;
+  height: 14px;
+}
+
+.fleet-uptime thead tr:nth-child(2) th {
+  top: 15px;
+  height: 14px;
+}
+
+.fleet-uptime thead tr:nth-child(3) th {
+  top: 30px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+
+.fleet-uptime .fleet-uptime-node {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 118px;
+  min-width: 118px;
+  max-width: 118px;
+  padding: 1px 8px 1px 0;
+  overflow: hidden;
+  background: var(--bg-card);
+  font-size: 12px;
+  line-height: 1.2;
+  text-align: left;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+
+.fleet-uptime thead .fleet-uptime-node,
+.fleet-uptime thead .fleet-uptime-type,
+.fleet-uptime thead .fleet-uptime-up {
+  top: 0;
+  z-index: 3;
+  vertical-align: bottom;
+}
+
+.fleet-uptime-sub {
+  display: block;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+
+.fleet-uptime .fleet-uptime-type {
+  position: sticky;
+  left: 118px;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+  padding-right: 6px;
+  background: var(--bg-card);
+  font-size: 11px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.fleet-uptime .fleet-uptime-up {
+  position: sticky;
+  left: 190px;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 50px;
+  min-width: 50px;
+  max-width: 50px;
+  padding-right: 8px;
+  background: var(--bg-card);
+  font-size: 12px;
+  text-align: right;
+  color: var(--text-secondary);
+}
+
+.fleet-uptime .fleet-uptime-day {
+  font-size: 10px;
+}
+
+.fleet-uptime-month {
+  overflow: visible;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+/* A release, from its day to the day before the next, with a rule down its
+   first day. */
+.fleet-uptime .fleet-uptime-release {
+  max-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: clip;
+}
+
+.fleet-uptime .fleet-uptime-release.on {
+  padding-left: 3px;
+  border-left: 2px solid var(--accent, var(--text-primary));
+  color: var(--text-primary);
+}
+
+/* A day: a square with a hair of the card showing round it, drawn as its own
+   border so the columns that stay put have no gaps to show through. */
+.fleet-uptime-cell {
+  box-sizing: border-box;
+  width: 16px;
+  min-width: 16px;
+  height: 23px;
+  border: 1px solid var(--bg-card);
+  border-radius: 3px;
+  background: var(--bg-card-hover);
+  background-clip: padding-box;
+}
+
+/* A day opens its issues. */
+.fleet-uptime tbody .fleet-uptime-cell {
+  cursor: pointer;
+}
+
+.fleet-uptime-cell.ok {
+  background: var(--success);
+}
+
+/* Up with an issue open, by the worst that is not known, in the colours the
+   Fleet Issues page gives the severities: yellow for Low, orange for Medium,
+   red for High. A day only the record marks is Medium. */
+.fleet-uptime-cell.low {
+  background: color-mix(in srgb, var(--warning), yellow);
+}
+
+.fleet-uptime-cell.issue,
+.fleet-uptime-cell.medium {
+  background: color-mix(in srgb, var(--warning) 55%, var(--error));
+}
+
+.fleet-uptime-cell.high {
+  background: var(--error);
+}
+
+/* Down: red and orange in stripes, the hatch of a day with no data, since why
+   it is down is not known; and so it is not taken for a day up with a High
+   issue. */
+.fleet-uptime-cell.down {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--error) 0 3px,
+    color-mix(in srgb, var(--warning) 55%, var(--error)) 3px 6px
+  );
+  background-clip: padding-box;
+}
+
+/* Offline for a reason that was followed up and expected: grey, and plainly
+   lighter than a day nothing was recorded for. */
+.fleet-uptime-cell.expected {
+  background: var(--text-muted);
+}
+
+/* In service with nothing known of the day: grey too, hatched so it does not
+   read as a day that was followed up. */
+.fleet-uptime-cell.unknown {
+  background: repeating-linear-gradient(135deg, var(--text-muted) 0 2px, var(--bg-card-hover) 2px 5px);
+  background-clip: padding-box;
+}
+
+.fleet-uptime-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.fleet-uptime-legend .fleet-uptime-cell {
+  display: inline-block;
+  height: 12px;
+  margin-left: 10px;
+}
+
+.fleet-uptime-hint {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.fleet-uptime-legend .fleet-uptime-cell:first-child {
+  margin-left: 0;
+}
+
+/* The row under the pointer is ruled off above and below, across the columns
+   that stay put as well, and keeps its colours: a day's state is what the
+   row is there to show. */
+.fleet-uptime tbody tr:hover > * {
+  box-shadow:
+    inset 0 2px 0 var(--text-primary),
+    inset 0 -2px 0 var(--text-primary);
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-type,
+.fleet-uptime tbody tr:hover td.fleet-uptime-up {
+  background: var(--bg-card);
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell {
+  background-color: var(--bg-card-hover);
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.ok {
+  background-color: var(--success);
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.low {
+  background-color: color-mix(in srgb, var(--warning), yellow);
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.issue,
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.medium {
+  background-color: color-mix(in srgb, var(--warning) 55%, var(--error));
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.high {
+  background-color: var(--error);
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.down {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--error) 0 3px,
+    color-mix(in srgb, var(--warning) 55%, var(--error)) 3px 6px
+  );
+  background-clip: padding-box;
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.unknown {
+  background: repeating-linear-gradient(135deg, var(--text-muted) 0 2px, var(--bg-card-hover) 2px 5px);
+  background-clip: padding-box;
+}
+
+.fleet-uptime tbody tr:hover td.fleet-uptime-cell.expected {
+  background-color: var(--text-muted);
+}
+
+/* The day under the pointer, ringed. */
+.fleet-uptime tbody td.fleet-uptime-cell:hover {
+  position: relative;
+  z-index: 1;
+  border-color: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--text-primary);
+}
