@@ -299,6 +299,20 @@ describe("the Excel sheet", () => {
     expect(fleetSheet(held, NOW).rows[0]![at("Errors (24 h)")]).toBe(1);
   });
 
+  it("gives the latest error of the span the sheet covers", () => {
+    const old = { at: new Date((now - 3 * 86400) * 1000).toISOString(), message: "older" };
+    // A node whose only error was three days ago.
+    const quiet = rows.map((r, i) => (i === 0 ? { ...r, errors: [], errors24h: 0, lastError: null, errorsHeld: [old] } : r));
+    const week = fleetSheet(quiet, NOW, 7);
+    expect(week.rows[0]![week.headers.indexOf("Latest Error")]).toBe("older");
+    expect(week.rows[0]![week.headers.indexOf("All Errors (7 d)")]).toContain("older");
+    expect(fleetSheet(quiet, NOW).rows[0]![at("Latest Error")]).toBeNull();
+    // With one today as well, both sheets give today's.
+    const held = rows.map((r, i) => (i === 0 ? { ...r, errorsHeld: [old, ...r.errors] } : r));
+    expect(fleetSheet(held, NOW, 7).rows[0]![at("Latest Error")]).toBe("POST unreachable");
+    expect(fleetSheet(held, NOW).rows[0]![at("Latest Error")]).toBe("POST unreachable");
+  });
+
   it("has Mender's device and device type, and the inventory's time apart from the OS's", () => {
     for (const header of ["OS Updated (UTC)", "Inventory Updated (UTC)", "Device", "Device Type"]) {
       expect(at(header)).toBeGreaterThan(-1);
@@ -490,26 +504,41 @@ describe("the Fleet Data page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
     await vi.waitFor(() => expect(vi.mocked(api.adminFleet)).toHaveBeenCalledTimes(2));
+    // Only what was changed: the rest is left as the server has it now.
     expect(vi.mocked(api.adminUpdateFleetData)).toHaveBeenCalledExactlyOnceWith("ret1111", {
       system_name: "Birchwood C",
-      owner: "Ada",
-      contact: "N/A",
       type: "Customer",
-      note: "On the barn roof",
-      connection: "Wi-Fi",
-      ram_gb: "4",
-      est_power_w: "7.5",
-      country: "United States",
-      state: "Vermont",
-      city: "Burlington",
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("sends a field cleared, and one put back as it was not at all", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("City"), { target: { value: "" } });
+    fireEvent.change(within(dialog).getByLabelText("Owner"), { target: { value: "Grace" } });
+    fireEvent.change(within(dialog).getByLabelText("Owner"), { target: { value: "Ada" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => expect(vi.mocked(api.adminUpdateFleetData)).toHaveBeenCalledExactlyOnceWith("ret1111", { city: "" }));
+  });
+
+  it("saves nothing and closes when nothing was changed", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(api.adminUpdateFleetData)).not.toHaveBeenCalled();
+    expect(vi.mocked(api.adminFleet)).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the form open and says why when a save is refused", async () => {
     vi.mocked(api.adminUpdateFleetData).mockRejectedValue(new Error("type must be one of Field Test, Customer, Lab, TBD"));
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText("Owner"), { target: { value: "Grace" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
 
     expect((await within(screen.getByRole("dialog")).findByRole("alert")).textContent).toContain("Not saved: type must be");

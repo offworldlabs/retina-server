@@ -144,14 +144,11 @@ def update_node(node_id: str, fields: dict[str, str | None], updated_by: str | N
 HISTORY_FILE_NAME = "fleet_history.json"
 
 
-def _read_history() -> dict[str, Any]:
-    path = runtime_path(HISTORY_FILE_NAME)
-    if not path.exists():
-        return {"releases": [], "days": [], "first_online": {}}
+def _checked_history(document: Any) -> dict[str, Any]:
+    """`document` as a history, or FleetDataUnreadable where it is not one."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
         releases, days = document["releases"], document["days"]
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (KeyError, TypeError) as error:
         raise FleetDataUnreadable(str(error)) from error
     if not isinstance(releases, list) or not isinstance(days, list):
         raise FleetDataUnreadable("releases and days are not lists")
@@ -161,6 +158,17 @@ def _read_history() -> dict[str, Any]:
     if not isinstance(first_online, dict):
         raise FleetDataUnreadable("first_online is not a mapping")
     return {"releases": releases, "days": days, "first_online": first_online}
+
+
+def _read_history() -> dict[str, Any]:
+    path = runtime_path(HISTORY_FILE_NAME)
+    if not path.exists():
+        return {"releases": [], "days": [], "first_online": {}}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise FleetDataUnreadable(str(error)) from error
+    return _checked_history(document)
 
 
 def history() -> dict[str, Any]:
@@ -194,6 +202,59 @@ def record_day(date: str, nodes: dict[str, dict[str, Any]], recorded_at: str | N
             day["recorded_at"] = recorded_at
         write_runtime_file(runtime_path(HISTORY_FILE_NAME), json.dumps(document, separators=(",", ":"), sort_keys=True))
         return day
+
+
+def import_history(document: Any) -> dict[str, int]:
+    """Lay a history kept elsewhere under the one on file, and return how many
+    days were added and how many were already there.
+
+    For bringing in the days from before the server kept its own record. A day
+    the file does not have is added whole. On a day it does have, what the
+    server recorded stays and the upload only fills in nodes and figures the
+    day lacks. Releases are added where the file has none of that date and
+    label, and a node's first day online where the file has none for it.
+
+    Raises ValueError for a document that is not a history, with nothing
+    written, and FleetDataUnreadable rather than write over a file it cannot
+    read.
+    """
+    try:
+        upload = _checked_history(document)
+    except FleetDataUnreadable as error:
+        raise ValueError(str(error)) from error
+    for day in upload["days"]:
+        if not isinstance(day["date"], str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day["date"]):
+            raise ValueError("a day's date is not YYYY-MM-DD")
+        if not all(isinstance(entry, dict) for entry in day["nodes"].values()):
+            raise ValueError("a node's entry is not a mapping")
+    with _lock:
+        kept = _read_history()
+        days = {str(day["date"]): day for day in kept["days"]}
+        added = merged = 0
+        for day in upload["days"]:
+            mine = days.get(day["date"])
+            if mine is None:
+                days[day["date"]] = {**day, "nodes": dict(day["nodes"])}
+                added += 1
+                continue
+            merged += 1
+            for node_id, entry in day["nodes"].items():
+                mine["nodes"][node_id] = {**entry, **mine["nodes"].get(node_id, {})}
+        releases = list(kept["releases"])
+        seen = {(r.get("date"), r.get("label")) for r in releases if isinstance(r, dict)}
+        releases += [
+            r for r in upload["releases"] if isinstance(r, dict) and (r.get("date"), r.get("label")) not in seen
+        ]
+        releases.sort(key=lambda r: str(r.get("date")) if isinstance(r, dict) else "")
+        result = {
+            "releases": releases,
+            "days": [days[date] for date in sorted(days)],
+            "first_online": {**upload["first_online"], **kept["first_online"]},
+        }
+        path = runtime_path(HISTORY_FILE_NAME)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_runtime_file(path, json.dumps(result, separators=(",", ":"), sort_keys=True))
+        return {"days_added": added, "days_merged": merged}
 
 
 def recorded_dates() -> set[str]:
@@ -415,3 +476,59 @@ def apply_findings(
             path.parent.mkdir(parents=True, exist_ok=True)
             write_runtime_file(path, json.dumps(document, indent=2, sort_keys=True))
         return changed
+
+
+def import_issues(document: Any) -> dict[str, int]:
+    """Bring issues kept elsewhere into the file, with the lists that go with
+    them, and return how many were added, already there, and replaced.
+
+    For bringing in the fleet check's issues from before the server checked
+    its own. An uploaded issue whose id is on file is left as the file has it,
+    edits and all. One that is not is added. Where an added issue is open and
+    the daily check has itself opened one of the same kind on the same node,
+    the check's is taken out: the uploaded one is the same trouble with its
+    history. The rules, levels and categories on file are replaced by the
+    upload's where it brings any.
+
+    Raises ValueError for a document that is not a set of issues, with nothing
+    written, and FleetDataUnreadable rather than write over a file it cannot
+    read.
+    """
+    if not isinstance(document, dict) or not isinstance(document.get("issues"), list):
+        raise ValueError("issues is not a list")
+    for name in ISSUE_LISTS:
+        entries = document.get(name, [])
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError(f"{name} is not a list of entries")
+    for issue in document["issues"]:
+        if not all(isinstance(issue.get(key), str) and issue[key] for key in ("id", "node_id", "issue")):
+            raise ValueError("an issue has no id, node_id or issue")
+        if issue.get("severity") not in (None, *SEVERITIES):
+            raise ValueError(f"severity must be one of {', '.join(SEVERITIES)}")
+        if issue.get("status") not in (None, *STATUSES):
+            raise ValueError(f"status must be one of {', '.join(STATUSES)}")
+    with _lock:
+        kept = _read_issues()
+        ids = {issue.get("id") for issue in kept["issues"]}
+        new = [issue for issue in document["issues"] if issue["id"] not in ids]
+        opened = {(issue["node_id"], _kind(issue)) for issue in new if issue.get("status") == "Open"}
+        stay = [
+            issue
+            for issue in kept["issues"]
+            if not (
+                issue.get("source") == "server"
+                and issue.get("status") == "Open"
+                and (str(issue.get("node_id")), _kind(issue)) in opened
+            )
+        ]
+        result = {"issues": stay + new}
+        for name in ISSUE_LISTS[1:]:
+            result[name] = document.get(name) or kept[name]
+        path = runtime_path(ISSUES_FILE_NAME)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_runtime_file(path, json.dumps(result, indent=2, sort_keys=True))
+        return {
+            "added": len(new),
+            "already_there": len(document["issues"]) - len(new),
+            "replaced": len(kept["issues"]) - len(stay),
+        }

@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import { api } from "../../../api/client";
 import { Dialog } from "../../../components/Dialog";
 import { Notice } from "../../../components/Notice";
-import { RETIRED, type FleetDataRow, type NotesPatch } from "./fleetData";
+import { NOTE_FIELDS, RETIRED, type FleetDataRow, type NotesPatch } from "./fleetData";
 
 interface Props {
   /** The node being edited. Its node_id is what the entry is kept under. */
@@ -24,7 +24,8 @@ export function EditNodeDialog({
   onClose,
   onSaved,
 }: Props) {
-  const [fields, setFields] = useState<NotesPatch>({
+  // What the form opened with, to tell afterwards which fields were changed.
+  const [opened] = useState<NotesPatch>(() => ({
     system_name: row.systemName ?? "",
     owner: row.owner ?? "",
     contact: row.contact ?? "",
@@ -36,19 +37,29 @@ export function EditNodeDialog({
     country: row.country ?? "",
     state: row.region ?? "",
     city: row.city ?? "",
-  });
+  }));
+  const [fields, setFields] = useState<NotesPatch>(opened);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const id = useId();
   const set = (name: keyof NotesPatch) => (value: string) =>
     setFields((was) => ({ ...was, [name]: value }));
 
+  // Only the fields changed here are sent, so a field someone else set while
+  // the form was open is not put back to what it was when the form opened.
   async function save() {
     if (busy) return;
+    const changed = Object.fromEntries(
+      NOTE_FIELDS.filter((name) => fields[name] !== opened[name]).map((name) => [name, fields[name]]),
+    );
+    if (Object.keys(changed).length === 0) {
+      onClose();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await api.adminUpdateFleetData(row.nodeId, fields);
+      await api.adminUpdateFleetData(row.nodeId, changed);
       onSaved();
     } catch (e) {
       setError(`Not saved: ${e instanceof Error ? e.message : String(e)}`);

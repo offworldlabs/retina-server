@@ -13,6 +13,7 @@ vi.mock("../api/client", () => ({
     adminFleetHistory: vi.fn(),
     adminFleetIssues: vi.fn(),
     adminRecordFleetHistory: vi.fn(),
+    adminImportFleetHistory: vi.fn(),
   },
 }));
 
@@ -424,9 +425,43 @@ describe("the Fleet Analytics page", () => {
 
   it("only reads until asked to refresh", async () => {
     await open();
-    const { adminRecordFleetHistory, ...reads } = api;
+    const { adminRecordFleetHistory, adminImportFleetHistory, ...reads } = api;
     for (const call of Object.values(reads)) expect(vi.mocked(call)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(adminRecordFleetHistory)).not.toHaveBeenCalled();
+    expect(vi.mocked(adminImportFleetHistory)).not.toHaveBeenCalled();
+  });
+
+  describe("importing a history file", () => {
+    const choose = (content: string) =>
+      fireEvent.change(screen.getByLabelText("Import history: choose a file"), {
+        target: { files: [new File([content], "history.json", { type: "application/json" })] },
+      });
+
+    it("sends the file's history, says what came of it and reads the history again", async () => {
+      vi.mocked(api.adminImportFleetHistory).mockResolvedValue({ days_added: 129, days_merged: 1 });
+      await open();
+      choose('{"releases":[],"days":[]}');
+
+      expect(await screen.findByText("History imported: 129 days added, 1 already recorded.")).toBeTruthy();
+      expect(api.adminImportFleetHistory).toHaveBeenCalledExactlyOnceWith({ releases: [], days: [] });
+      await vi.waitFor(() => expect(vi.mocked(api.adminFleetHistory)).toHaveBeenCalledTimes(2));
+    });
+
+    it("says so for a file that is not JSON, and sends nothing", async () => {
+      await open();
+      choose("not json");
+
+      expect(await screen.findByText("Not imported: history.json is not a JSON file")).toBeTruthy();
+      expect(api.adminImportFleetHistory).not.toHaveBeenCalled();
+    });
+
+    it("says why when the server refuses it", async () => {
+      vi.mocked(api.adminImportFleetHistory).mockRejectedValue(new Error("a day's date is not YYYY-MM-DD"));
+      await open();
+      choose("{}");
+
+      expect(await screen.findByText("Not imported: a day's date is not YYYY-MM-DD")).toBeTruthy();
+    });
   });
 
   it("keeps to the nodes of the type chosen", async () => {

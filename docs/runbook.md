@@ -1969,6 +1969,16 @@ page) writes the day in progress now, as the hourly run does. Each day carries
 load of the admin Fleet Data page does, and rewrites the one file: a few hundred
 bytes per node per day.
 
+**Bringing in an older record.** `POST /api/admin/fleet-history/import` (the
+Import history button on Fleet Analytics) lays a history kept elsewhere under
+the file's: days the server has no record of are added, and on a day it has,
+its own figures stay and the upload only fills in what the day lacks.
+`POST /api/admin/fleet-issues/import` (Import issues, on Fleet Issues) adds
+issues by id and leaves one already on file as it is, edits and all; where an
+added open issue is the same trouble as one the daily check opened, the
+check's is taken out. Both take a JSON file in the shape their GET gives, can
+be sent again without harm, and refuse a file that is not in that shape.
+
 **The issue check.** When a day is closed its issues are checked first
 (`backend/services/fleet_issue_rules.py`), and the result written to
 `data/runtime/fleet_issues.json`, which the Fleet Issues page shows:

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,7 @@ vi.mock("../api/client", () => ({
     adminFleetData: vi.fn(),
     adminFleetIssues: vi.fn(),
     adminUpdateFleetIssue: vi.fn(),
+    adminImportFleetIssues: vi.fn(),
   },
 }));
 
@@ -257,6 +258,93 @@ describe("the Fleet Issues page", () => {
     const mark = await screen.findByRole("button", { name: "Known reason for Tracker: no data", pressed: true });
     fireEvent.click(mark);
     expect(api.adminUpdateFleetIssue).toHaveBeenLastCalledWith("d", { known: false });
+  });
+
+  it("holds an issue's controls while its save is on its way, so a second press is not a second save", async () => {
+    let land: (value: unknown) => void = () => {};
+    vi.mocked(api.adminUpdateFleetIssue).mockReturnValue(new Promise((resolve) => (land = resolve)));
+    open();
+    const mark = await screen.findByRole("button", { name: "Known reason for Tracker: no data" });
+    fireEvent.click(mark);
+    fireEvent.click(mark);
+    expect(api.adminUpdateFleetIssue).toHaveBeenCalledOnce();
+    expect((mark as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Severity of Tracker: no data") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Status of Tracker: no data") as HTMLSelectElement).disabled).toBe(true);
+
+    await act(async () => land({ issue: { ...ISSUES[3]!, known: true } }));
+    const marked = await screen.findByRole("button", { name: "Known reason for Tracker: no data", pressed: true });
+    expect((marked as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  describe("after a row is edited", () => {
+    const severity = () => (screen.getByLabelText("Severity of Tracker: no data") as HTMLSelectElement).value;
+    const edit = async () => {
+      vi.mocked(api.adminUpdateFleetIssue).mockResolvedValue({ issue: { ...ISSUES[3]!, severity: "Low" } });
+      open();
+      fireEvent.change(await screen.findByLabelText("Severity of Tracker: no data"), { target: { value: "Low" } });
+      await waitFor(() => expect(severity()).toBe("Low"));
+    };
+    const withSeverity = (value: string) => ({ issues: ISSUES.map((i) => (i.id === "d" ? { ...i, severity: value } : i)) });
+
+    beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }));
+    afterEach(() => vi.useRealTimers());
+
+    it("follows the server again from the next load", async () => {
+      await edit();
+      vi.mocked(api.adminFleetIssues).mockResolvedValue(withSeverity("High"));
+      await act(() => vi.advanceTimersByTimeAsync(300_000));
+
+      await waitFor(() => expect(severity()).toBe("High"));
+    });
+
+    it("keeps the edit over a load that was asked for before it was saved", async () => {
+      vi.mocked(api.adminUpdateFleetIssue).mockResolvedValue({ issue: { ...ISSUES[3]!, severity: "Low" } });
+      open();
+      const select = await screen.findByLabelText("Severity of Tracker: no data");
+      let land: (value: unknown) => void = () => {};
+      vi.mocked(api.adminFleetIssues).mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+      await act(() => vi.advanceTimersByTimeAsync(300_000));
+      fireEvent.change(select, { target: { value: "Low" } });
+      await waitFor(() => expect(severity()).toBe("Low"));
+
+      await act(async () => land({ issues: ISSUES }));
+
+      expect(severity()).toBe("Low");
+      vi.mocked(api.adminFleetIssues).mockResolvedValue(withSeverity("High"));
+      await act(() => vi.advanceTimersByTimeAsync(300_000));
+      await waitFor(() => expect(severity()).toBe("High"));
+    });
+  });
+
+  describe("importing an issues file", () => {
+    const choose = (content: string) =>
+      fireEvent.change(screen.getByLabelText("Import issues: choose a file"), {
+        target: { files: [new File([content], "issues.json", { type: "application/json" })] },
+      });
+
+    it("sends the file's issues, says what came of it and reads the issues again", async () => {
+      vi.mocked(api.adminImportFleetIssues).mockResolvedValue({ added: 222, already_there: 0, replaced: 3 });
+      open();
+      await screen.findByText("Tracker: no data");
+      choose('{"issues":[]}');
+
+      expect(await screen.findByText("Issues imported: 222 added, 0 already here.")).toBeTruthy();
+      expect(api.adminImportFleetIssues).toHaveBeenCalledExactlyOnceWith({ issues: [] });
+      await waitFor(() => expect(vi.mocked(api.adminFleetIssues)).toHaveBeenCalledTimes(2));
+    });
+
+    it("says why when it is refused, and when the file is not JSON", async () => {
+      vi.mocked(api.adminImportFleetIssues).mockRejectedValue(new Error("issues is not a list"));
+      open();
+      await screen.findByText("Tracker: no data");
+      choose("{}");
+      expect(await screen.findByText("Not imported: issues is not a list")).toBeTruthy();
+
+      choose("nope");
+      expect(await screen.findByText("Not imported: issues.json is not a JSON file")).toBeTruthy();
+      expect(api.adminImportFleetIssues).toHaveBeenCalledOnce();
+    });
   });
 
   it("saves a follow-up written in place", async () => {
