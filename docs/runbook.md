@@ -445,8 +445,8 @@ refuses registration and raises `mender_unreachable`.
 `shadow`, and go at step 7 below.
 
 A device the server could not store cleanly is kept with an issue (the
-`snapshot_issue` column), for example a `node_id` that two devices claim. The
-Fleet page marks the row `not usable` and shows the issue, and registration
+`snapshot_issue` column), for example a `node_id` that two devices claim.
+`GET /api/admin/fleet` carries the issue on the row, and registration
 refuses that `node_id` alone, logging `mender mirror refuses <node_id> as
 ambiguous: ...` at WARNING, with the ids quoted. The rest of the push is
 applied. The 200 reply counts these as `rejected`. A device's issue is logged as
@@ -506,9 +506,9 @@ Prod and staging, in order. Steps 1 to 6 are reversible.
    # On the central host
    journalctl -u mender-auto-accept.service --since '5 min ago'
    ```
-   Then open the admin console's Fleet page. The header line should show a last
-   snapshot seconds old from `mender-auto-accept@<host>` with the device count,
-   and no stale banner.
+   Then read the mirror's state (`adm /api/admin/fleet`, as below). `mirror`
+   should show `last_snapshot_at` seconds old, `source` as
+   `mender-auto-accept@<host>`, the `device_count`, and `stale` false.
 4. Shadow. On prod and staging set `MENDER_SOURCE=shadow` and run
    `docker compose up -d server`. Read what it finds:
    ```bash
@@ -642,8 +642,8 @@ sender pushes nothing and the mirror goes stale. If the host is fine, check the 
 ```bash
 docker compose logs server | grep -i mender | tail -20
 ```
-Registration recovers on the next accepted push, within 30 s. The Fleet page
-shows the same reason under its banner.
+Registration recovers on the next accepted push, within 30 s. `GET
+/api/admin/fleet` gives the same reason, as `mirror.stale_reason`.
 
 **Check, unknown value:** fix `MENDER_SOURCE` in `backend/.env` and run
 `docker compose up -d server`.
@@ -1938,6 +1938,62 @@ the leaderboard shows no status: no node is ranked, so it keeps today's order
 and numbers with every new field null.
 
 ---
+
+## Fleet history
+
+**What it is.** One entry per node per UTC day in `data/runtime/fleet_history.json`,
+which the admin console's Fleet Analytics page draws its uptime grid and its
+graphs from. `fleet_history_task` (`backend/services/tasks/fleet_history.py`)
+writes the day in progress again every hour, and the day that just ended for the
+last time a minute past each midnight UTC, from the fleet rows, the nodes' last reports, the published analytics and the open fleet issues.
+It reads what the admin routes read and writes that one file: no node, registry
+or database row is changed.
+
+**What a day says.** `state` is `down` for a node the server did not hear from in
+those 24 hours and `ok` for one it did; `availability24h` is how much of the day
+it was up. The running totals are kept with what they grew by that day
+(`tracks_day`, `detections_day`).
+
+**When it misses a day.** A boot within six hours after midnight records the day
+that ended if it has no record. Later than that the day is left out, since the
+rolling 24 hours no longer stand for it, and the page shows it as having no data.
+An hour that fails is made up by the next. A failed write of the day that ended
+is retried three times, fifteen minutes apart, with the reason in
+the server log (`docker compose logs server | grep -i "fleet history"`).
+
+**By hand.** `POST /api/admin/fleet-history/record` (the Refresh button on the
+page) writes the day in progress now, as the hourly run does. Each day carries
+`recorded_at`, when it was last written.
+
+**What it costs.** One run reads the fleet rows and the node reports once, as a
+load of the admin Fleet Data page does, and rewrites the one file: a few hundred
+bytes per node per day.
+
+**The issue check.** When a day is closed its issues are checked first
+(`backend/services/fleet_issue_rules.py`), and the result written to
+`data/runtime/fleet_issues.json`, which the Fleet Issues page shows:
+
+- *Offline* (the server has not heard from the node for 48 hours) and *Check-in
+  overdue* (26 to 48 hours).
+- *OS version differs from fleet*, *retina-node version differs* and *Dev build*,
+  from the versions the nodes report. Not judged while fewer than three nodes
+  report a version.
+- *Tracker: no data* and *Tracker: no tracks*, for a node up at least half the
+  day whose detections or tracks did not grow.
+
+A finding with an open issue keeps that issue going; one without opens a new
+one; an open issue judged clear is closed that day. An issue of any other kind
+(a failed deployment, a tunnel down), and one that could not be judged that
+day, is left as it is. Severity: Medium, Info for a version behind while the
+node is offline and for a node under 14 days old, Low at most for a `Lab`
+node, then whatever the file's `rules` say for the node (`nodes` with
+`severity` or `max_severity`, `known`, and `issues` to keep it to some kinds).
+A severity set by hand on the page is not rated again, and the follow-up and
+the known mark are never touched. A check that fails is logged and the day is
+recorded without it.
+
+**Off.** `FLEET_HISTORY_ENABLED=0`; the issue check alone with
+`FLEET_ISSUES_ENABLED=0`.
 
 ## API access
 

@@ -54,8 +54,10 @@ const SystemMetricsPage = lazy(() => import("./pages/admin/SystemMetricsPage"));
 const InfrastructurePage = lazy(() => import("./pages/admin/InfrastructurePage"));
 const MlatVerificationPage = lazy(() => import("./pages/admin/MlatVerificationPage"));
 const ApiDocsPage = lazy(() => import("./pages/admin/ApiDocsPage"));
-const FleetPage = lazy(() => import("./pages/admin/FleetPage"));
 const FleetPerformancePage = lazy(() => import("./pages/admin/FleetPerformancePage"));
+const FleetDataPage = lazy(() => import("./pages/admin/FleetDataPage"));
+const FleetAnalyticsPage = lazy(() => import("./pages/admin/FleetAnalyticsPage"));
+const FleetIssuesPage = lazy(() => import("./pages/admin/FleetIssuesPage"));
 
 /** A page, and what the header calls it. */
 export interface PageRoute {
@@ -114,7 +116,9 @@ const adminRoutes = (syntheticFleet: boolean): ConsoleRoute[] => [
   { path: "/nodes", title: "Node Management", element: <NodeManagementPage /> },
   // A pattern of its own, because the first segment alone would name the list.
   { path: "/nodes/:nodeId", title: "Node Detail", element: <NodeDetailPage /> },
-  { path: "/fleet", title: "Fleet", element: <FleetPage /> },
+  { path: "/fleet-data", title: "Fleet Data", element: <FleetDataPage /> },
+  { path: "/fleet-analytics", title: "Fleet Analytics", element: <FleetAnalyticsPage /> },
+  { path: "/fleet-issues", title: "Fleet Issues", element: <FleetIssuesPage /> },
   { path: "/performance", title: "Fleet Performance", element: <FleetPerformancePage /> },
   { path: "/analytics", title: "Analytics", element: <AnalyticsPage /> },
   { path: "/mlat", title: "MLAT Verification", element: <MlatVerificationPage /> },

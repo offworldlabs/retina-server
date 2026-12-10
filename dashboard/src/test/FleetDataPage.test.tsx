@@ -1,0 +1,756 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api/client", () => ({
+  api: {
+    adminFleet: vi.fn(),
+    adminNodeReports: vi.fn(),
+    nodes: vi.fn(),
+    analytics: vi.fn(),
+    adminFleetPerformance: vi.fn(),
+    adminFleetData: vi.fn(),
+    adminFleetIssues: vi.fn(),
+    adminUpdateFleetData: vi.fn(),
+  },
+}));
+
+import { api } from "../api/client";
+import FleetDataPage from "../pages/admin/FleetDataPage";
+import { consoleRoutes } from "../routes";
+import {
+  buildRows,
+  errorsText,
+  polygonAreaSqMi,
+  summarise,
+  type FleetDataSources,
+} from "../pages/admin/fleetData/fleetData";
+import { fleetFileName, fleetSheet } from "../pages/admin/fleetData/exportSheet";
+import { columnName, workbook, zip } from "../pages/admin/fleetData/xlsx";
+import type { AdminFleet, AdminFleetRow } from "../types";
+
+const NOW = new Date("2026-12-07T12:00:00Z");
+const now = NOW.getTime() / 1000;
+const DAY = 86_400;
+
+const BLANK: AdminFleetRow = {
+  node_id: null,
+  presence: "registry_only",
+  node_ref: null,
+  status: "active",
+  first_seen_at: null,
+  last_seen_at: null,
+  claim_email: null,
+  claim_verified: null,
+  contact_email: null,
+  email_state: "none",
+  mender_device_id: null,
+  auth_status: null,
+  device_type: null,
+  artifact_name: null,
+  inventory_updated_at: null,
+  present: null,
+  never_registered: false,
+  snapshot_issue: null,
+};
+
+const UP: AdminFleetRow = {
+  ...BLANK,
+  node_id: "ret1111",
+  node_ref: "nde1111",
+  first_seen_at: now - 100 * DAY,
+  last_seen_at: now - 30,
+  claim_email: "ada@example.com",
+  email_state: "claimed_verified",
+};
+const DOWN: AdminFleetRow = { ...BLANK, node_id: "ret2222", node_ref: "nde2222", first_seen_at: now - 3 * DAY, last_seen_at: now - 9 * DAY };
+const RETIRED: AdminFleetRow = { ...BLANK, node_id: "ret3333", node_ref: "nde3333", status: "retired" };
+
+const FLEET: AdminFleet = {
+  mirror: {
+    last_snapshot_at: null,
+    age_s: null,
+    max_age_s: 300,
+    stale: true,
+    stale_reason: "no snapshot yet",
+    generated_at: null,
+    source: null,
+    device_count: null,
+    mender_source: "api",
+  },
+  counts: { both: 0, registry_only: 3, mender_only: 0 },
+  rows: [UP, DOWN, RETIRED],
+};
+
+const SOURCES: FleetDataSources = {
+  fleet: FLEET,
+  reports: [
+    {
+      node_id: "ret1111",
+      state: "streaming",
+      uptime_s: 5 * DAY,
+      config_version: 16,
+      health: { cpu_pct: 40.4, temp_c: 50.1, disk_free_mb: 15_600 },
+      versions: { owl_os: "", retina_node: "", blah2_image: "v0.9.0", retina_tracker: "v0.7.0" },
+      errors: [
+        { at: new Date((now - 2 * DAY) * 1000).toISOString(), message: "old" },
+        { at: new Date((now - 3600) * 1000).toISOString(), message: "POST unreachable" },
+      ],
+    },
+  ],
+  nodes: {
+    nde1111: { status: "active", frequency: 213_000_000, location: { rx_lat: 42.2385, rx_lon: -72.6912, rx_alt_ft: 318.2 } },
+    nde2222: { status: "disconnected", frequency: 539_000_000 },
+  },
+  analytics: {
+    nde1111: {
+      metrics: { availability_24h: 0.9931, availability_7d: 0.6455, total_tracks: 776_777, total_detections: 37_019_438, avg_snr: 8.04 },
+      empirical_coverage: { polygon: [[0, 0], [0, 1], [1, 1], [1, 0]] },
+    },
+  },
+  performance: [
+    {
+      node_id: "ret1111",
+      rank: 8,
+      rank_status: null,
+      system_constant_db: null,
+      system_constant_sigma_db: null,
+      system_constant_bound: null,
+      threshold_db: null,
+      pd_ceiling: null,
+      tag_delay_residual_mad_us: null,
+      delay_residual_source: null,
+      opportunities: null,
+      detections: null,
+      window: null,
+      tower: { callsign: "WGBY-TV", eirp_dbm: null, status: null },
+    },
+  ],
+  notes: {
+    nodes: {
+      ret1111: {
+        system_name: "Birchwood B",
+        owner: "Ada",
+        contact: "N/A",
+        type: "Field Test",
+        note: "On the barn roof",
+        connection: "Wi-Fi",
+        ram_gb: "4",
+        est_power_w: "7.5",
+        country: "United States",
+        state: "Vermont",
+        city: "Burlington",
+      },
+      ret2222: { type: "Lab" },
+    },
+    types: ["Field Test", "Customer", "Lab", "TBD"],
+  },
+  failed: [],
+};
+
+// Three open on the first node and one closed, which is not counted.
+const ISSUES = [
+  { id: "a", node_id: "ret1111", issue: "Tracker: needs tuning", severity: "Low", status: "Open" },
+  { id: "b", node_id: "ret1111", issue: "No name tag", severity: "Low", status: "Open" },
+  { id: "c", node_id: "ret1111", issue: "Offline", severity: "Medium", status: "Open" },
+  { id: "d", node_id: "ret1111", issue: "Dev build", severity: "High", status: "Closed" },
+];
+
+describe("the Fleet Data rows", () => {
+  const rows = buildRows(SOURCES, now);
+  const [up, down, retired] = rows;
+
+  it("has one row per node of the fleet read, in its order", () => {
+    expect(rows.map((r) => r.nodeId)).toEqual(["ret1111", "ret2222", "ret3333"]);
+  });
+
+  it("reads the server status off the node list, and the registry for a retired node", () => {
+    expect(up!.serverStatus).toBe("Online");
+    expect(down!.serverStatus).toBe("Offline");
+    expect(retired!.serverStatus).toBe("Retired");
+  });
+
+  it("falls back to how lately a node was seen when the node list could not be read", () => {
+    const [seen, stale] = buildRows({ ...SOURCES, nodes: null }, now);
+    expect(seen!.serverStatus).toBe("Online");
+    expect(stale!.serverStatus).toBe("Offline");
+  });
+
+  it("joins the heartbeat by node_id and the analytics by node_ref", () => {
+    expect(up).toMatchObject({
+      account: "ada@example.com",
+      daysSinceFirstOnline: 100,
+      state: "streaming",
+      blah2: "v0.9.0",
+      tracker: "v0.7.0",
+      configVersion: 16,
+      tracks: 776_777,
+      availability24h: 0.9931,
+      frequencyHz: 213_000_000,
+      station: "WGBY-TV",
+      rank: 8,
+      latitude: 42.2385,
+    });
+  });
+
+  it("carries what an operator wrote down, and nothing for a node with no entry", () => {
+    expect(up).toMatchObject({ systemName: "Birchwood B", owner: "Ada", contact: "N/A", type: "Field Test", note: "On the barn roof" });
+    expect(down).toMatchObject({ systemName: null, owner: null, type: "Lab" });
+    expect(retired).toMatchObject({ systemName: null, type: null });
+  });
+
+  it("leaves the hand-kept fields unknown when they could not be read", () => {
+    const [row] = buildRows({ ...SOURCES, notes: null }, now);
+    expect(row).toMatchObject({ systemName: null, type: null, account: "ada@example.com" });
+  });
+
+  it("carries what the node is and where it sits, the numbers as numbers", () => {
+    expect(up).toMatchObject({ connection: "Wi-Fi", ramGb: 4, powerW: 7.5, country: "United States", region: "Vermont", city: "Burlington" });
+    expect(down).toMatchObject({ connection: null, ramGb: null, powerW: null, country: null });
+  });
+
+  it("averages the running totals over the days since the node first came online", () => {
+    // 100 days online.
+    expect(up!.tracksPerDay).toBeCloseTo(7767.77, 2);
+    expect(up!.detectionsPerDay).toBeCloseTo(370194.38, 2);
+    expect(down!.tracksPerDay).toBeNull();
+  });
+
+  it("counts only the last day's errors, and keeps the latest", () => {
+    expect(up!.errors24h).toBe(1);
+    expect(up!.lastError).toBe("POST unreachable");
+  });
+
+  it("leaves a node no source spoke of unknown, never zero", () => {
+    expect(down).toMatchObject({ state: null, tracks: null, errors24h: null, cpuPct: null, areaSqMi: null });
+  });
+
+  it("takes an empty version from the heartbeat as not reported, and Mender's artifact in its place", () => {
+    expect(up!.osVersion).toBeNull();
+    const withMender = { ...FLEET, rows: [{ ...UP, artifact_name: "owl-os-pi5-v0.20.0", auth_status: "accepted" }] };
+    const [row] = buildRows({ ...SOURCES, fleet: withMender }, now);
+    expect(row!.osVersion).toBe("owl-os-pi5-v0.20.0");
+    expect(row!.menderStatus).toBe("accepted");
+  });
+
+  it("counts each node's open issues by severity, and names the worst", () => {
+    const [first, second] = buildRows({ ...SOURCES, issues: ISSUES }, now);
+    expect(first!.openIssues).toEqual({ High: 0, Medium: 1, Low: 2, Info: 0 });
+    expect(first!.worstSeverity).toBe("Medium");
+    expect(second!.openIssues).toEqual({ High: 0, Medium: 0, Low: 0, Info: 0 });
+    expect(second!.worstSeverity).toBeNull();
+    expect(rows[0]!.openIssues).toBeNull();
+  });
+
+  it("gives an external system, which sends no report, the state external", () => {
+    const notes = { ...SOURCES.notes!, nodes: { ...SOURCES.notes!.nodes, ret2222: { type: "External" } } };
+    const external = buildRows({ ...SOURCES, notes }, now).find((r) => r.nodeId === "ret2222")!;
+    expect(external.state).toBe("external");
+    // A node that reports keeps its own word, whatever its type.
+    expect(rows[0]!.state).not.toBe("external");
+  });
+
+  it("counts the header tiles", () => {
+    // The retired third node is in none of them.
+    expect(summarise(rows)).toEqual({ devices: 2, online: 1, offline: 1, field: 1, lab: 1, newThisWeek: 1, withErrors: 1 });
+  });
+});
+
+describe("where the page is served", () => {
+  const paths = (isAdmin: boolean) => consoleRoutes(isAdmin, { syntheticFleet: false }).map((r) => r.path);
+
+  it("is on the admin console, behind its sign-in", () => {
+    expect(paths(true)).toContain("/fleet-data");
+  });
+
+  it("is not on the public node dashboard", () => {
+    expect(paths(false)).not.toContain("/fleet-data");
+  });
+});
+
+describe("the Excel sheet", () => {
+  const rows = buildRows(SOURCES, now);
+  const sheet = fleetSheet(rows, NOW);
+  const at = (header: string) => sheet.headers.indexOf(header);
+
+  it("has a column a field, owner and system name apart", () => {
+    expect(sheet.headers.slice(0, 4)).toEqual(["Node ID", "Owner", "System Name", "Server ID"]);
+    expect(sheet.rows[0]!.slice(0, 4)).toEqual(["ret1111", "Ada", "Birchwood B", "nde1111"]);
+    expect(sheet.frozenColumns).toBe(3);
+  });
+
+  it("carries every error behind a node's count, its time first", () => {
+    const listed = sheet.rows[0]![at("All Errors (24 h)")] as string;
+    expect(listed).toBe(`${rows[0]!.errors[0]!.at.slice(0, 19).replace("T", " ")} UTC  POST unreachable`);
+    expect(sheet.rows[1]![at("All Errors (24 h)")]).toBeNull();
+  });
+
+  it("covers a week of errors when asked, and says so in its headers and its name", () => {
+    const old = { at: new Date((now - 3 * 86400) * 1000).toISOString(), message: "older" };
+    const held = rows.map((r, i) => (i === 0 ? { ...r, errorsHeld: [old, ...r.errors] } : r));
+    const week = fleetSheet(held, NOW, 7);
+    const col = (header: string) => week.headers.indexOf(header);
+    expect(col("Errors (24 h)")).toBe(-1);
+    expect(week.rows[0]![col("Errors (7 d)")]).toBe(2);
+    expect((week.rows[0]![col("All Errors (7 d)")] as string).split("\n")).toHaveLength(2);
+    expect(week.title).toContain("errors over the last 7 days");
+    expect(fleetFileName(NOW, 7)).toMatch(/_7d\.xlsx$/);
+    // Today's keeps to the last 24 hours.
+    expect(fleetSheet(held, NOW).rows[0]![at("Errors (24 h)")]).toBe(1);
+  });
+
+  it("has Mender's device and device type, and the inventory's time apart from the OS's", () => {
+    for (const header of ["OS Updated (UTC)", "Inventory Updated (UTC)", "Device", "Device Type"]) {
+      expect(at(header)).toBeGreaterThan(-1);
+    }
+    expect(at("Inventory Updated (UTC)")).toBe(at("OS Updated (UTC)") + 1);
+  });
+
+  it("groups its columns as the page does, across every one of them", () => {
+    expect(sheet.groups.map((g) => g.name)).toEqual(["System", "Connectivity", "Issues", "Node Settings", "Tracker", "Software", "Location"]);
+    expect(sheet.groups.reduce((sum, g) => sum + g.span, 0)).toBe(sheet.headers.length);
+    for (const row of sheet.rows) expect(row).toHaveLength(sheet.headers.length);
+  });
+
+  it("writes numbers as numbers and moments as UTC text", () => {
+    const [up, down] = sheet.rows;
+    expect(up![at("% Online (24 h)")]).toBe(99.3);
+    expect(up![at("MHz")]).toBe(213);
+    expect(up![at("Disk Free (GB)")]).toBe(15.2);
+    expect(up![at("Last Seen (UTC)")]).toBe("2026-12-07 11:59");
+    expect(down![at("Tracks (all time)")]).toBeNull();
+  });
+
+  it("says when it was taken, in its title and its file name", () => {
+    expect(sheet.title).toBe("Offworld fleet data, snapshot taken 2026-12-07 12:00 UTC, 3 nodes");
+    expect(fleetFileName(NOW)).toBe("fleet_data_2026-12-07_1200.xlsx");
+  });
+
+  it("names columns as Excel does", () => {
+    expect([0, 25, 26, 27, 701, 702].map(columnName)).toEqual(["A", "Z", "AA", "AB", "ZZ", "AAA"]);
+  });
+
+  it("is a zip of the parts a workbook needs, each stored whole", () => {
+    const bytes = workbook(sheet);
+    const text = new TextDecoder().decode(bytes);
+    expect(Array.from(bytes.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    for (const part of ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/styles.xml", "xl/worksheets/sheet1.xml"]) {
+      expect(text).toContain(part);
+    }
+    expect(text).toContain("<t xml:space=\"preserve\">Birchwood B</t>");
+    expect(text).toContain('<pane xSplit="3" ySplit="3" topLeftCell="D4"');
+  });
+
+  it("escapes what XML would read as markup", () => {
+    const text = new TextDecoder().decode(
+      workbook({ name: "S", title: "a < b & c", groups: [{ name: "G", span: 1 }], headers: ["H"], rows: [['"x"\u0001']], frozenColumns: 1 }),
+    );
+    expect(text).toContain("a &lt; b &amp; c");
+    expect(text).toContain("&quot;x&quot;</t>");
+  });
+
+  it("checksums each file as zip readers expect", () => {
+    // The CRC-32 of "123456789" is the check value every implementation quotes.
+    const bytes = zip([{ name: "a", data: new TextEncoder().encode("123456789") }]);
+    expect(new DataView(bytes.buffer).getUint32(14, true)).toBe(0xcbf43926);
+  });
+});
+
+describe("the coverage area", () => {
+  it("is the polygon's area in square miles", () => {
+    // One degree by one degree at the equator: about 111.2 km a side.
+    const area = polygonAreaSqMi([[0, 0], [0, 1], [1, 1], [1, 0]]);
+    expect(area).toBeGreaterThan(4_770);
+    expect(area).toBeLessThan(4_780);
+  });
+
+  it("is unknown for fewer than three corners", () => {
+    expect(polygonAreaSqMi([[0, 0], [0, 1]])).toBeNull();
+    expect(polygonAreaSqMi(null)).toBeNull();
+  });
+});
+
+describe("the Fleet Data page", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+    vi.mocked(api.adminFleet).mockResolvedValue(FLEET);
+    vi.mocked(api.adminNodeReports).mockResolvedValue(SOURCES.reports);
+    vi.mocked(api.nodes).mockResolvedValue({ nodes: SOURCES.nodes });
+    vi.mocked(api.analytics).mockResolvedValue({ nodes: SOURCES.analytics });
+    vi.mocked(api.adminFleetPerformance).mockResolvedValue({ nodes: SOURCES.performance! });
+    vi.mocked(api.adminFleetData).mockResolvedValue(SOURCES.notes);
+    vi.mocked(api.adminFleetIssues).mockResolvedValue({ issues: ISSUES });
+    vi.mocked(api.adminUpdateFleetData).mockResolvedValue({ node_id: "ret1111", entry: {} });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  const open = async (listed = true) => {
+    render(
+      <MemoryRouter>
+        <FleetDataPage />
+      </MemoryRouter>,
+    );
+    if (listed) await screen.findByText("ret1111");
+  };
+
+  const bodyRows = () => screen.getAllByRole("row").filter((row) => within(row).queryAllByRole("cell").length > 0);
+
+  it("lists every node under the workbook's column groups", async () => {
+    await open();
+    expect(bodyRows()).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Retired nodes" }));
+    expect(bodyRows()).toHaveLength(3);
+    for (const group of ["System", "Connectivity", "Issues", "Node Settings", "Tracker", "Software", "Location"]) {
+      expect(screen.getByRole("columnheader", { name: group })).toBeTruthy();
+    }
+    expect(screen.getByText("WGBY-TV")).toBeTruthy();
+  });
+
+  it("only reads until something is saved: one request per source, and no write", async () => {
+    await open();
+    const { adminUpdateFleetData, ...reads } = api;
+    for (const call of Object.values(reads)) expect(vi.mocked(call)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(adminUpdateFleetData)).not.toHaveBeenCalled();
+  });
+
+  it("shows the names, owners and types kept by hand", async () => {
+    await open();
+    const row = screen.getByText("ret1111").closest("tr")!;
+    expect(within(row).getByText("Birchwood B")).toBeTruthy();
+    expect(within(row).getByText("Ada")).toBeTruthy();
+    expect(within(row).getByText("Field Test")).toBeTruthy();
+    expect(screen.getByText("1 / 1")).toBeTruthy();
+  });
+
+  it("opens a node's errors from their count, newest first, and saves them as text", async () => {
+    await open();
+    const row = screen.getByText("ret1111").closest("tr")!;
+    fireEvent.mouseEnter(within(row).getByRole("button", { name: /1 errors on ret1111/ }));
+    const list = within(screen.getByRole("dialog", { name: /Errors on ret1111/ }));
+    expect(list.getByText("POST unreachable")).toBeTruthy();
+    expect(list.getByRole("button", { name: "Save .txt" })).toBeTruthy();
+  });
+
+  it("writes the errors out a line each, the time first", () => {
+    const rows = buildRows(SOURCES, now);
+    const text = errorsText(rows[0]!, new Date("2026-12-08T14:00:00Z"));
+    expect(text.split("\n")[0]).toBe("Errors in the last 24 hours: ret1111 (Ada, Birchwood B)");
+    expect(text).toContain("Saved 2026-12-08T14:00:00.000Z");
+    expect(text).toContain(`${rows[0]!.errors[0]!.at}\tPOST unreachable`);
+  });
+
+  it("explains the summary's counts from the ? in its corner", async () => {
+    await open();
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "About Fleet summary" }));
+    const tip = within(screen.getByRole("tooltip"));
+    expect(tip.getByText("Every system in service. Retired ones are left out.")).toBeTruthy();
+    expect(tip.getByText("Every node on the radar server's list, retired ones included.")).toBeTruthy();
+  });
+
+  it("totals the server's list, and Mender's once there is a snapshot of it", async () => {
+    await open();
+    const total = (label: string) => screen.getByText(label).closest("div")!.querySelector("dd")!.textContent;
+    expect(total("Server total")).toBe(String(FLEET.counts.both + FLEET.counts.registry_only));
+    expect(total("Mender total")).toBe(
+      FLEET.mirror.last_snapshot_at == null ? "\u2014" : String(FLEET.counts.both + FLEET.counts.mender_only),
+    );
+  });
+
+  it("shows each node's open issues as a count a severity, and its worst", async () => {
+    await open();
+    const link = screen.getByRole("link", { name: "Open issues for ret1111: 1 Medium, 2 Low" });
+    expect(link.getAttribute("href")).toBe("/fleet-issues?node=ret1111");
+    expect(Array.from(link.querySelectorAll("[data-severity]"), (chip) => chip.getAttribute("data-severity"))).toEqual(["Medium", "Low"]);
+    const row = screen.getByText("ret1111").closest("tr")!;
+    expect(within(row).getByText("Medium").getAttribute("data-severity")).toBe("Medium");
+  });
+
+  it("filters by type, and finds the nodes with none", async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "Lab" } });
+    expect(bodyRows()).toHaveLength(1);
+    expect(screen.getByText("ret2222")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retired nodes" }));
+    fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "none" } });
+    expect(bodyRows()).toHaveLength(1);
+    expect(screen.getByText("ret3333")).toBeTruthy();
+  });
+
+  it("saves an edit to that node alone, then reads the fleet again", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    const dialog = screen.getByRole("dialog");
+    expect((within(dialog).getByLabelText("Owner") as HTMLInputElement).value).toBe("Ada");
+    fireEvent.change(within(dialog).getByLabelText("System name"), { target: { value: "Birchwood C" } });
+    fireEvent.change(within(dialog).getByLabelText("Type"), { target: { value: "Customer" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => expect(vi.mocked(api.adminFleet)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.adminUpdateFleetData)).toHaveBeenCalledExactlyOnceWith("ret1111", {
+      system_name: "Birchwood C",
+      owner: "Ada",
+      contact: "N/A",
+      type: "Customer",
+      note: "On the barn roof",
+      connection: "Wi-Fi",
+      ram_gb: "4",
+      est_power_w: "7.5",
+      country: "United States",
+      state: "Vermont",
+      city: "Burlington",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the form open and says why when a save is refused", async () => {
+    vi.mocked(api.adminUpdateFleetData).mockRejectedValue(new Error("type must be one of Field Test, Customer, Lab, TBD"));
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+
+    expect((await within(screen.getByRole("dialog")).findByRole("alert")).textContent).toContain("Not saved: type must be");
+  });
+
+  describe("retiring a node", () => {
+    const retire = async () => {
+      await open();
+      fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+      const dialog = screen.getByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Retire node" }));
+      return dialog;
+    };
+
+    it("gives it the type Retired and nothing else, then reads the fleet again", async () => {
+      vi.mocked(api.adminUpdateFleetData).mockResolvedValue({});
+      await retire();
+
+      await vi.waitFor(() => expect(vi.mocked(api.adminFleet)).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(api.adminUpdateFleetData)).toHaveBeenCalledExactlyOnceWith("ret1111", { type: "Retired" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("says why when it is not saved", async () => {
+      vi.mocked(api.adminUpdateFleetData).mockRejectedValue(new Error("type must be one of"));
+      const dialog = await retire();
+      expect((await within(dialog).findByRole("alert")).textContent).toContain("Not retired: type must be one of");
+    });
+  });
+
+  describe("a retired node", () => {
+    beforeEach(() => {
+      vi.mocked(api.adminFleetData).mockResolvedValue({
+        ...SOURCES.notes!,
+        nodes: { ...SOURCES.notes!.nodes, ret1111: { ...SOURCES.notes!.nodes.ret1111, type: "Retired" } },
+      });
+    });
+
+    it("is left out of the list and the counts until asked for", async () => {
+      await open(false);
+      await screen.findByRole("button", { name: "Retired nodes" });
+      expect(screen.queryByText("Birchwood B")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Retired nodes" }));
+      expect(screen.getByText("Birchwood B")).toBeTruthy();
+    });
+
+    it("is offered no second retirement", async () => {
+      await open(false);
+      fireEvent.click(await screen.findByRole("button", { name: "Retired nodes" }));
+      fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+      const dialog = screen.getByRole("dialog");
+      expect(within(dialog).queryByRole("button", { name: "Retire node" })).toBeNull();
+      expect(within(dialog).getByText(/Give it another type/)).toBeTruthy();
+    });
+  });
+
+  it("downloads the rows on screen as an Excel file", async () => {
+    const blobs: Blob[] = [];
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: (b: Blob) => (blobs.push(b), "blob:x"), revokeObjectURL: () => {} }));
+    const clicked: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this.download);
+    });
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Download Excel" }));
+
+    expect(clicked).toEqual(["fleet_data_2026-12-07_1200.xlsx"]);
+    expect(blobs[0]!.type).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(blobs[0]!.size).toBeGreaterThan(1000);
+    click.mockRestore();
+  });
+
+  it("offers no Edit when the hand-kept details could not be read", async () => {
+    vi.mocked(api.adminFleetData).mockRejectedValue(new Error("boom"));
+    await open();
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("the hand-kept details");
+  });
+
+  it("hides a group's columns when its switch is turned off", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Location" }));
+    expect(screen.queryByRole("columnheader", { name: /Latitude/ })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Location" })).toBeNull();
+  });
+
+  it("keeps the node and its owner when their own group is turned off", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    expect(screen.queryByRole("columnheader", { name: /Contact/ })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: /Owner\s*System Name/ })).toBeTruthy();
+    expect(screen.getByText("ret1111")).toBeTruthy();
+    expect(screen.getByText("Birchwood B")).toBeTruthy();
+  });
+
+  it("sets the claiming account under the contact, in one cell", async () => {
+    await open();
+    const cell = screen.getByText("N/A").closest("td")!;
+    expect(within(cell).getByText("ada@example.com")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: /Contact Email\/Discord\s*Account/ })).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: /^Account/ })).toBeNull();
+  });
+
+  it("puts the Edit column under the first group, with no header cell of its own", async () => {
+    await open();
+    const system = screen.getByRole("columnheader", { name: "System" }) as HTMLTableCellElement;
+    // Edit, the node, owner and name, contact and account, type.
+    expect(system.colSpan).toBe(5);
+    expect(system.parentElement!.firstElementChild).toBe(system);
+  });
+
+  it("puts the connectivity columns in the order they are read", async () => {
+    await open();
+    const names = screen.getAllByRole("columnheader").map((th) => th.textContent ?? "");
+    const at = (label: string) => names.findIndex((name) => name.startsWith(label));
+    const order = ["Mender Status", "Server Status", "Cloudflare Status", "Node State", "First Online"].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order.every((i) => i >= 0)).toBe(true);
+  });
+
+  it("colours what a node says it is doing", async () => {
+    await open();
+    expect(screen.getByText("streaming").className).toBe("badge online");
+  });
+
+  describe("the units switch", () => {
+    afterEach(() => window.localStorage.clear());
+
+    it("starts in miles and feet, as the workbook reads", async () => {
+      await open();
+      expect(screen.getByRole("button", { name: "Imperial" }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByRole("columnheader", { name: /^Altitude \(ft\)/ })).toBeTruthy();
+      // 318.2 ft, 50.1 °C.
+      const row = screen.getByText("ret1111").closest("tr")!;
+      expect(within(row).getByText("318")).toBeTruthy();
+      expect(within(row).getByText("122")).toBeTruthy();
+    });
+
+    it("turns the areas, heights and temperatures metric, and remembers it", async () => {
+      await open();
+      fireEvent.click(screen.getByRole("button", { name: "Metric" }));
+      expect(screen.getByRole("columnheader", { name: /^Altitude \(m\)/ })).toBeTruthy();
+      expect(screen.getByRole("columnheader", { name: /^Coverage Seen \(all time, km²\)/ })).toBeTruthy();
+      const row = screen.getByText("ret1111").closest("tr")!;
+      expect(within(row).getByText("97")).toBeTruthy();
+      expect(within(row).getByText("50")).toBeTruthy();
+      expect(window.localStorage.getItem("fleet-data-units")).toBe("metric");
+    });
+  });
+
+  it("sets the last 24 hours of tracker figures first, then the daily averages, then the totals", async () => {
+    await open();
+    const names = screen.getAllByRole("columnheader").map((th) => th.textContent ?? "");
+    const at = (label: string) => names.findIndex((name) => name.startsWith(label));
+    const order = ["Tracks (24 h)", "Detections (24 h)", "Coverage (24 h", "Furthest Track (24 h", "Furthest Detection (24 h", "Tracks / Day", "Detections / Day", "Tracks (all time)", "Detections (all time)", "Coverage Seen (all time"].map(at);
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  describe("a column's explanation", () => {
+    it("opens from the ? beside its name and says what each state means", async () => {
+      await open();
+      const help = screen.getByRole("button", { name: "About Node State" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.mouseEnter(help);
+      const panel = screen.getByRole("tooltip");
+      for (const state of ["starting", "streaming", "stalled", "paused", "error", "stopping"]) {
+        expect(within(panel).getByText(state)).toBeTruthy();
+      }
+      fireEvent.mouseLeave(help);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("opens on focus too, and closes on Escape", async () => {
+      await open();
+      const help = screen.getByRole("button", { name: "About Server Status" });
+      fireEvent.focus(help);
+      expect(within(screen.getByRole("tooltip")).getByText("Offline")).toBeTruthy();
+      fireEvent.keyDown(help, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("says where a column that is not the server's comes from", async () => {
+      await open();
+      fireEvent.mouseEnter(screen.getByRole("button", { name: "About Mender Status" }));
+      expect(screen.getByRole("tooltip").textContent).toContain("Blank until the Mender snapshot reaches the server");
+      fireEvent.mouseLeave(screen.getByRole("button", { name: "About Mender Status" }));
+      fireEvent.mouseEnter(screen.getByRole("button", { name: "About Owner / System Name" }));
+      expect(screen.getByRole("tooltip").textContent).toContain("Kept by hand");
+    });
+
+    it("is there for every column", async () => {
+      await open();
+      const headers = screen.getAllByRole("columnheader").filter((th) => within(th).queryByRole("button", { name: /^About / }));
+      // Every column header but the Edit column's and the seven group names.
+      expect(headers).toHaveLength(screen.getAllByRole("columnheader").length - 8);
+    });
+  });
+
+  it("sets the system's name under its owner, in one cell", async () => {
+    await open();
+    const cell = screen.getByText("Birchwood B").closest("td")!;
+    expect(within(cell).getByText("Ada")).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: /^System Name/ })).toBeNull();
+  });
+
+  it("filters by server status and by search", async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText("Filter by server status"), { target: { value: "Offline" } });
+    expect(bodyRows()).toHaveLength(1);
+    expect(screen.getByText("ret2222")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Filter by server status"), { target: { value: "all" } });
+    fireEvent.change(screen.getByLabelText("Search the fleet data"), { target: { value: "ada@" } });
+    expect(bodyRows()).toHaveLength(1);
+  });
+
+  it("sorts on a header, unknown values last both ways", async () => {
+    await open();
+    const ids = () => bodyRows().map((row) => within(row).getAllByRole("cell")[1]!.textContent!.slice(0, 7));
+    const header = screen.getByRole("button", { name: /^Tracks \(all time\)/ });
+    fireEvent.click(header);
+    expect(ids()[0]).toBe("ret1111");
+    fireEvent.click(header);
+    expect(ids()[0]).toBe("ret1111");
+  });
+
+  it("carries on with blank columns when a source other than the fleet fails", async () => {
+    vi.mocked(api.analytics).mockRejectedValue(new Error("boom"));
+    await open();
+    expect(screen.getByRole("alert").textContent).toContain("Could not load analytics");
+    expect(bodyRows()).toHaveLength(2);
+  });
+
+  it("says so, and shows no table, when the fleet itself cannot be read", async () => {
+    vi.mocked(api.adminFleet).mockRejectedValue(new Error("down"));
+    render(
+      <MemoryRouter>
+        <FleetDataPage />
+      </MemoryRouter>,
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load the fleet");
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});

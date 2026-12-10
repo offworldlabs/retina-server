@@ -17,7 +17,7 @@ _admin_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_na
 import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,7 +44,7 @@ from core.users import (
     require_admin,
     user_to_dict,
 )
-from services import account_email, performance_views
+from services import account_email, fleet_data, fleet_history, performance_views
 from services.fleet import build_fleet
 from services.node_claim_store import claim_status, read_owner, set_owner
 from services.node_config import carrier_hz
@@ -435,6 +435,118 @@ async def admin_fleet_node_performance(node_id: str, _admin=Depends(require_admi
     if block is None:
         raise HTTPException(404, "No performance file for this node")
     return block
+
+
+class FleetDataUpdate(BaseModel):
+    """The fields to set on a node. One left out is left as it is; an empty
+    one is cleared."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    system_name: str | None = None
+    owner: str | None = None
+    contact: str | None = None
+    type: str | None = None
+    note: str | None = None
+    connection: str | None = None
+    ram_gb: str | None = None
+    est_power_w: str | None = None
+    country: str | None = None
+    state: str | None = None
+    city: str | None = None
+
+
+@router.get("/fleet-data")
+async def admin_fleet_data(_admin=Depends(require_admin)):
+    """What operators have written down about each node, keyed by node_id, with the types a node may be."""
+    try:
+        nodes = fleet_data.all_nodes()
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet data file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet data file is unreadable") from error
+    return {"nodes": nodes, "types": list(fleet_data.NODE_TYPES)}
+
+
+@router.get("/fleet-history")
+async def admin_fleet_history(_admin=Depends(require_admin)):
+    """The fleet day by day: each node's state and figures, and the releases that went out, oldest first."""
+    try:
+        return fleet_data.history()
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet history file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet history file is unreadable") from error
+
+
+@router.post("/fleet-history/record")
+async def admin_record_fleet_history(
+    session: AsyncSession = Depends(get_async_session),
+    _admin=Depends(require_admin),
+):
+    """Bring today's record up to date: the fleet as it stands now, under today's UTC date.
+
+    The hourly task does the same on its own; this is the page's Refresh, for not waiting out the hour.
+    """
+    now = datetime.now(timezone.utc)
+    try:
+        day = await fleet_history.record(session, now, now.date().isoformat())
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet history file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet history file is unreadable") from error
+    return {"date": day["date"], "nodes": len(day["nodes"])}
+
+
+@router.get("/fleet-issues")
+async def admin_fleet_issues(_admin=Depends(require_admin)):
+    """What went wrong on each node and the follow-up to it, as the fleet check recorded it."""
+    try:
+        return fleet_data.issues()
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet issues file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet issues file is unreadable") from error
+
+
+class FleetIssueUpdate(BaseModel):
+    """What to set on an issue. One left out is left as it is; an empty
+    follow-up is cleared."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    follow_up: str | None = None
+    severity: str | None = None
+    status: str | None = None
+    known: bool | None = None
+
+
+@router.put("/fleet-issues/{issue_id}")
+async def admin_update_fleet_issue(issue_id: str, body: FleetIssueUpdate, admin=Depends(require_admin)):
+    """Set the follow-up, severity, status or known mark on one issue. Touches the fleet issues file and nothing else."""
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        issue = fleet_data.update_issue(issue_id, fields, admin.get("email"))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except LookupError as error:
+        raise HTTPException(404, "No such issue") from error
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet issues file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet issues file is unreadable") from error
+    log_event("fleet", f"Fleet issue edited: {issue_id}", "info", {"issue_id": issue_id, "fields": sorted(fields)})
+    return {"issue": issue}
+
+
+@router.put("/fleet-data/{node_id}")
+async def admin_update_fleet_data(node_id: str, body: FleetDataUpdate, admin=Depends(require_admin)):
+    """Set the fields sent on one node's entry. Touches the fleet data file and nothing else."""
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        entry = fleet_data.update_node(node_id, fields, admin.get("email"))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet data file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet data file is unreadable") from error
+    log_event("fleet", f"Fleet data edited for {node_id}", "info", {"node_id": node_id, "fields": sorted(fields)})
+    return {"node_id": node_id, "entry": entry}
 
 
 async def _admin_claims(session: AsyncSession, node_ids: list[str], now: float) -> list[dict]:

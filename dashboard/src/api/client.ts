@@ -516,6 +516,24 @@ export const api = {
   // One row per node across the registry and the Mender mirror, with how old
   // the mirror is.
   adminFleet: (): Promise<AdminFleet> => request("/api/admin/fleet"),
+  // What operators have written down about each node, by node_id.
+  adminFleetData: () => request("/api/admin/fleet-data"),
+  // The fleet day by day: each node's state and figures, and the releases.
+  adminFleetHistory: () => request("/api/admin/fleet-history"),
+  // Records the fleet as it stands now under today's date, without waiting
+  // for the daily record.
+  adminRecordFleetHistory: () => request("/api/admin/fleet-history/record", { method: "POST" }),
+  // What went wrong on each node and the follow-up to it.
+  adminFleetIssues: () => request("/api/admin/fleet-issues"),
+  // Sets the follow-up note, severity, status or known mark on one issue.
+  adminUpdateFleetIssue: (
+    issueId: string,
+    fields: { follow_up?: string; severity?: string; status?: string; known?: boolean },
+  ) =>
+    request(`/api/admin/fleet-issues/${encodeURIComponent(issueId)}`, { method: "PUT", body: JSON.stringify(fields) }),
+  // Sets the fields sent on one node's entry; an empty one is cleared.
+  adminUpdateFleetData: (nodeId: string, fields: Record<string, string>) =>
+    request(`/api/admin/fleet-data/${encodeURIComponent(nodeId)}`, { method: "PUT", body: JSON.stringify(fields) }),
   // The measured performance and rank status of every node, one row each.
   adminFleetPerformance: (): Promise<AdminFleetPerformance> => request("/api/admin/fleet/performance"),
   // One node's full block, bearing chart included, public or private; 404 for

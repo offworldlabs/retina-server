@@ -296,3 +296,16 @@ _.tower_finder_url
 # Called by scripts/node_performance.py (scripts/ is excluded from the vulture
 # scan) to name the descriptors a prediction can't read as a known value.
 unused
+
+
+# ── routes/admin.py ───────────────────────────────────────────────────────────
+# FleetDataUpdate's fields: pydantic fills them from the request body, and the
+# route reads them all at once through model_dump.
+_.system_name
+_.note
+_.connection
+_.ram_gb
+_.est_power_w
+_.country
+_.city
+_.follow_up

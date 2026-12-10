@@ -163,6 +163,7 @@ from services.tasks import (
 from services.tasks.aircraft_db_refresh import aircraft_db_refresh_task
 from services.tasks.entitlement_refresh import entitlement_refresh_task
 from services.tasks.executor import task_executor, unfinished_task_executors
+from services.tasks.fleet_history import fleet_history_task
 from services.tasks.performance_refresh import performance_refresh_task
 from services.tasks.solver import solver_workers_stopping
 from services.tasks.tower_match_refresh import tower_match_refresh_task
@@ -368,6 +369,8 @@ async def lifespan(app: FastAPI):
                 analytics_refresh_task,
                 coverage_constraints_task,
                 storage_refresh_task,
+                # The fleet's day, once a day. Returns at once when FLEET_HISTORY_ENABLED=0.
+                fleet_history_task,
                 detection_mirror.mirror_task,
                 registry_mirror.mirror_task,
                 # Returns at once unless POLLED_RADAR_POLLING_ENABLED=1.

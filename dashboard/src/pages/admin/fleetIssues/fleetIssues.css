@@ -1,0 +1,293 @@
+/* The admin Fleet Issues page: one row an issue, as tight as it will go.
+   Every rule reads the tokens, so both themes come with them. */
+
+/* Read out, not drawn: the bar above already names the page. */
+.fleet-issues-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.fleet-issues-toolbar {
+  gap: 8px 12px;
+  margin: -8px 0 10px;
+}
+
+.fleet-issues-toolbar .input {
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 13px;
+}
+
+.card.fleet-issues-card {
+  margin-bottom: 0;
+  padding: 0;
+}
+
+.fleet-issues-card .table-wrapper {
+  overflow: auto;
+  max-height: calc(100vh - 150px);
+}
+
+.fleet-issues th,
+.fleet-issues td {
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.fleet-issues thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-card);
+}
+
+/* The two that are sentences wrap; the rest stay on a line. */
+.fleet-issues td.fleet-issues-text {
+  min-width: 180px;
+  max-width: 340px;
+  white-space: normal;
+}
+
+.fleet-issues-sub {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-secondary);
+}
+
+.fleet-issues .badge {
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+/* A header that orders the list: the header's own look, and a hand. */
+.fleet-issues-sort {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.fleet-issues-sort:hover {
+  color: var(--text-primary);
+}
+
+/* The severity, set in place. Coloured as the badge it stands in for. */
+.fleet-issues .fleet-issues-severity {
+  width: auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.fleet-issues-severity[data-severity="High"] {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+/* The severities' colours, the same on the uptime grid and on Fleet Data:
+   red for High, orange for Medium, yellow for Low. The yellow is the
+   palette's amber pulled to a true yellow, so it is not taken for orange. */
+.fleet-issues-severity[data-severity="Medium"] {
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--error));
+  color: color-mix(in srgb, var(--warning) 55%, var(--error));
+}
+
+.fleet-issues-severity[data-severity="Low"] {
+  border-color: color-mix(in srgb, var(--warning), yellow);
+  color: color-mix(in srgb, var(--warning), yellow);
+}
+
+/* The follow-up, read as text and written in place. */
+.fleet-issues-note {
+  display: block;
+  width: 100%;
+  min-height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: text;
+}
+
+.fleet-issues-note:hover {
+  outline: 1px dashed var(--border-light);
+  outline-offset: 2px;
+}
+
+.fleet-issues-edit {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 220px;
+  padding: 3px 6px;
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  background: var(--bg-input);
+  font: inherit;
+  color: var(--text-primary);
+}
+
+/* The way to an issue's graph: a button, small enough for a row. */
+.fleet-issues .fleet-issues-graph {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 20px;
+  text-decoration: none;
+}
+
+/* Who the node is, over its name in grey. */
+.fleet-issues td.fleet-issues-owner {
+  color: var(--text-primary);
+}
+
+
+/* The known mark: a box that is ticked or not. */
+.fleet-issues-known {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.fleet-issues-known.on {
+  border-color: var(--text-muted);
+  background: var(--text-muted);
+}
+
+/* Something that is on or off: lit when on. */
+.fleet-issues-check {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.fleet-issues-check.on {
+  background: var(--accent-light);
+  color: var(--text-primary);
+}
+
+/* The Issue categories window: what each severity means, the rules for
+   particular systems, and every kind of issue with how it is rated. Wider
+   than a form, and as tall as the window allows; the dialog scrolls it. */
+.dialog-panel:has(.fleet-issues-categories) {
+  width: min(1100px, 100%);
+}
+
+.fleet-issues-categories h3 {
+  margin: 14px 0 4px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.fleet-issues-categories h3:first-child {
+  margin-top: 0;
+  outline: none;
+}
+
+.fleet-issues-categories table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fleet-issues-categories th,
+.fleet-issues-categories td {
+  padding: 4px 12px 4px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  vertical-align: top;
+}
+
+.fleet-issues-categories thead th {
+  border-top: 0;
+  color: var(--text-secondary);
+}
+
+.fleet-issues-categories .fleet-issues-who {
+  min-width: 150px;
+  color: var(--text-primary);
+}
+
+/* A severity in words, in its colour. */
+.fleet-issues-level {
+  color: var(--text-secondary);
+}
+
+.fleet-issues-level[data-severity="High"] {
+  color: var(--error);
+}
+
+.fleet-issues-level[data-severity="Medium"] {
+  color: color-mix(in srgb, var(--warning) 55%, var(--error));
+}
+
+.fleet-issues-level[data-severity="Low"] {
+  color: color-mix(in srgb, var(--warning), yellow);
+}
+
+.fleet-issues-rule-node {
+  display: block;
+}
+
+/* The right end of the toolbar: how many issues are listed, as the Fleet Data
+   page writes its headline counts, and the way to the issue categories. */
+.fleet-issues-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+}
+
+.fleet-issues-total {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.fleet-issues-total strong {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--text-primary);
+}

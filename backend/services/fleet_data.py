@@ -1,0 +1,417 @@
+"""What an operator knows about a node that no system reports: its name, who
+runs it, how to reach them, what kind of site it is.
+
+Kept in one JSON file in the runtime directory, not in the database: it is the
+admin console's own notebook, nothing else reads it, and nothing in the
+registry, the claims or the Mender mirror is touched by an edit here. The Fleet
+Data page shows these fields beside what the server measures.
+
+The file is ``{"nodes": {node_id: {field: text, ..., "updated_at": epoch,
+"updated_by": address}}}``. A field that was never set, or was cleared, is
+absent, and a node with no field left has no entry.
+"""
+
+import json
+import re
+import threading
+import time
+from typing import Any
+
+from core.runtime_config import runtime_path, write_runtime_file
+
+FILE_NAME = "fleet_data.json"
+
+# What a site is to the fleet, as the weekly check-in workbook words it.
+# "Retired" is a node no longer counted or shown unless asked for; nothing on
+# the server is removed by it.
+NODE_TYPES = ("Field Test", "Customer", "Lab", "External", "TBD", "Retired")
+
+# Each field and the longest text it takes. Everything is kept as text, the
+# two numbers included, so the file reads the same whatever wrote it.
+FIELDS: dict[str, int] = {
+    "system_name": 120,
+    "owner": 120,
+    "contact": 200,
+    "type": 20,
+    "note": 1000,
+    # What the node is and where it sits, none of which the node reports.
+    "connection": 40,
+    "ram_gb": 12,
+    "est_power_w": 12,
+    "country": 80,
+    "state": 80,
+    "city": 120,
+}
+
+# The fields that hold a number: a size in gigabytes, a draw in watts.
+NUMBERS = ("ram_gb", "est_power_w")
+
+# A node_id as the registry and Mender spell one. The id is a key in a file,
+# never a path, but one that could not be an id is refused all the same.
+NODE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+_lock = threading.Lock()
+
+
+class FleetDataUnreadable(Exception):
+    """The file is on disk and is not what this module wrote. Nothing is
+    served from it and nothing is written over it, so a hand edit gone wrong
+    can be put right rather than lost."""
+
+
+def _read() -> dict[str, dict[str, Any]]:
+    path = runtime_path(FILE_NAME)
+    if not path.exists():
+        return {}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        nodes = document["nodes"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise FleetDataUnreadable(str(error)) from error
+    if not isinstance(nodes, dict) or not all(isinstance(entry, dict) for entry in nodes.values()):
+        raise FleetDataUnreadable("nodes is not a mapping of entries")
+    return nodes
+
+
+def all_nodes() -> dict[str, dict[str, Any]]:
+    """Every node's entry, keyed by node_id."""
+    with _lock:
+        return _read()
+
+
+def clean(fields: dict[str, str | None]) -> dict[str, str | None]:
+    """`fields` with each text trimmed and an empty one as None, which clears
+    it. Raises ValueError for a field this module does not keep, one too long,
+    a type that is not one of NODE_TYPES, or a number that is not one."""
+    cleaned: dict[str, str | None] = {}
+    for name, value in fields.items():
+        if name not in FIELDS:
+            raise ValueError(f"{name} is not a field")
+        text = (value or "").strip()
+        if len(text) > FIELDS[name]:
+            raise ValueError(f"{name} is longer than {FIELDS[name]} characters")
+        if name == "type" and text and text not in NODE_TYPES:
+            raise ValueError(f"type must be one of {', '.join(NODE_TYPES)}")
+        if name in NUMBERS and text and not _is_amount(text):
+            raise ValueError(f"{name} must be a number, zero or more")
+        cleaned[name] = text or None
+    return cleaned
+
+
+def _is_amount(text: str) -> bool:
+    """Whether `text` is a plain number of zero or more: 4, 7.5, 0."""
+    return re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) is not None
+
+
+def update_node(node_id: str, fields: dict[str, str | None], updated_by: str | None) -> dict[str, Any] | None:
+    """Set the fields given on one node and leave its others as they are.
+
+    Returns the node's entry afterwards, or None when no field is left and the
+    entry is gone. Raises ValueError for an id or a field that is refused, and
+    FleetDataUnreadable rather than write over a file it cannot read.
+    """
+    if not NODE_ID.match(node_id):
+        raise ValueError("node_id is not a node id")
+    changes = clean(fields)
+    with _lock:
+        nodes = _read()
+        entry = {name: value for name, value in nodes.get(node_id, {}).items() if name in FIELDS}
+        for name, value in changes.items():
+            if value is None:
+                entry.pop(name, None)
+            else:
+                entry[name] = value
+        if entry:
+            entry["updated_at"] = time.time()
+            entry["updated_by"] = updated_by
+            nodes[node_id] = entry
+        else:
+            nodes.pop(node_id, None)
+        path = runtime_path(FILE_NAME)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_runtime_file(path, json.dumps({"nodes": nodes}, indent=2, sort_keys=True))
+        return nodes.get(node_id)
+
+
+# ── History ──────────────────────────────────────────────────────────────────
+# One record per node per day, for the Fleet Analytics page: what state the
+# node was in and whatever figures were known for it that day. A second file
+# beside the first, in the shape
+# ``{"releases": [{"date", "label"}], "days": [{"date", "nodes": {node_id: {...}}}]}``,
+# with an optional ``"first_online": {node_id: date}`` for the day each node was
+# first brought up, where that is known from before the server first heard it.
+
+HISTORY_FILE_NAME = "fleet_history.json"
+
+
+def _read_history() -> dict[str, Any]:
+    path = runtime_path(HISTORY_FILE_NAME)
+    if not path.exists():
+        return {"releases": [], "days": [], "first_online": {}}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        releases, days = document["releases"], document["days"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise FleetDataUnreadable(str(error)) from error
+    if not isinstance(releases, list) or not isinstance(days, list):
+        raise FleetDataUnreadable("releases and days are not lists")
+    if not all(isinstance(day, dict) and isinstance(day.get("nodes"), dict) and "date" in day for day in days):
+        raise FleetDataUnreadable("a day is not a date with its nodes")
+    first_online = document.get("first_online", {})
+    if not isinstance(first_online, dict):
+        raise FleetDataUnreadable("first_online is not a mapping")
+    return {"releases": releases, "days": days, "first_online": first_online}
+
+
+def history() -> dict[str, Any]:
+    """The recorded days, oldest first, with the fleet-wide releases to mark
+    among them. Empty before anything is recorded. Raises FleetDataUnreadable
+    for a file that is not in that shape."""
+    with _lock:
+        return _read_history()
+
+
+def record_day(date: str, nodes: dict[str, dict[str, Any]], recorded_at: str | None = None) -> dict[str, Any]:
+    """Write one day's records into the history, keeping every other day.
+
+    `date` is a UTC day, YYYY-MM-DD. A node already on that day keeps what it
+    had under any key the new record does not carry, so a figure written by
+    hand or by the fleet check survives the daily record. `recorded_at`,
+    where given, is kept on the day as when it was last written. Returns the
+    day as kept. Raises FleetDataUnreadable rather than write over a file it cannot
+    read.
+    """
+    with _lock:
+        document = _read_history()
+        day = next((d for d in document["days"] if d["date"] == date), None)
+        if day is None:
+            day = {"date": date, "nodes": {}}
+            document["days"].append(day)
+            document["days"].sort(key=lambda d: str(d["date"]))
+        for node_id, record in nodes.items():
+            day["nodes"][node_id] = {**day["nodes"].get(node_id, {}), **record}
+        if recorded_at:
+            day["recorded_at"] = recorded_at
+        write_runtime_file(runtime_path(HISTORY_FILE_NAME), json.dumps(document, separators=(",", ":"), sort_keys=True))
+        return day
+
+
+def recorded_dates() -> set[str]:
+    """The days the history has a record for."""
+    return {str(day["date"]) for day in history()["days"]}
+
+
+# ── Issues ───────────────────────────────────────────────────────────────────
+#
+# What went wrong on each node and what was done about it, as the fleet check
+# writes it down. The file is
+# ``{"issues": [{"id", "node_id", "issue", "severity", "status", "occurred", ...}]}``,
+# one record for each time an issue ran on a node, from the day it occurred to
+# the day it was closed or last seen. An operator may set a few things on a
+# record (ISSUE_FIELDS); the rest is the check's.
+
+ISSUES_FILE_NAME = "fleet_issues.json"
+
+SEVERITIES = ("High", "Medium", "Low", "Info")
+STATUSES = ("Open", "Closed")
+
+# What an operator may set on an issue. "known" marks one that is understood
+# and not ours to chase: the node's days under it read as expected, not as an
+# outage.
+ISSUE_FIELDS = ("follow_up", "severity", "status", "known")
+FOLLOW_UP_MAX_CHARS = 1000
+
+# An issue the fleet check wrote once someone had reviewed it carries this
+# before its kind: "Acknowledged: Offline" is the node's Offline issue.
+ACKNOWLEDGED = "Acknowledged: "
+
+# The lists the issues file holds. Only "issues" has to be there.
+ISSUE_LISTS = ("issues", "rules", "levels", "categories")
+
+
+def _read_issues() -> dict[str, list[dict[str, Any]]]:
+    """The file as ``{"issues": [...], "rules": [...], "levels": [...],
+    "categories": [...]}``. The last three are for the page to show and are
+    never applied here: "rules" is what whoever wrote the issues did to them
+    for particular systems, "levels" what each severity means, and
+    "categories" every kind of issue with the severity it is given."""
+    path = runtime_path(ISSUES_FILE_NAME)
+    if not path.exists():
+        return {name: [] for name in ISSUE_LISTS}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        lists = {name: document["issues"] if name == "issues" else document.get(name, []) for name in ISSUE_LISTS}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise FleetDataUnreadable(str(error)) from error
+    for name, entries in lists.items():
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            raise FleetDataUnreadable(f"{name} is not a list of entries")
+    return lists
+
+
+def issues() -> dict[str, Any]:
+    """The recorded issues and the rules they were written under, as the file
+    has them. Empty before anything is recorded. Raises FleetDataUnreadable
+    for a file that is not in that shape."""
+    with _lock:
+        return _read_issues()
+
+
+def _clean_issue(fields: dict[str, Any]) -> dict[str, Any]:
+    """`fields` as they are kept: text trimmed, an empty follow-up and a known
+    of False as None, which clears them. Raises ValueError for a field that
+    cannot be set or a value it does not take."""
+    cleaned: dict[str, Any] = {}
+    for name, value in fields.items():
+        if name not in ISSUE_FIELDS:
+            raise ValueError(f"{name} is not a field that can be set")
+        if name == "known":
+            if not isinstance(value, bool):
+                raise ValueError("known must be true or false")
+            cleaned[name] = True if value else None
+            continue
+        text = (value or "").strip() if isinstance(value, str) or value is None else None
+        if text is None:
+            raise ValueError(f"{name} must be text")
+        if name == "follow_up" and len(text) > FOLLOW_UP_MAX_CHARS:
+            raise ValueError(f"follow_up is longer than {FOLLOW_UP_MAX_CHARS} characters")
+        if name == "severity" and text not in SEVERITIES:
+            raise ValueError(f"severity must be one of {', '.join(SEVERITIES)}")
+        if name == "status" and text not in STATUSES:
+            raise ValueError(f"status must be one of {', '.join(STATUSES)}")
+        cleaned[name] = text or None
+    return cleaned
+
+
+def update_issue(issue_id: str, fields: dict[str, Any], updated_by: str | None) -> dict[str, Any]:
+    """Set the follow-up note, the severity, the status or the known mark on
+    one issue and leave the rest.
+
+    Returns the issue afterwards. An empty follow-up clears it. Closing an
+    issue dates it closed today unless it already has a date, and opening it
+    again takes the date away. Raises ValueError for a field or a value that
+    is refused, LookupError for an id no issue has, and FleetDataUnreadable
+    rather than write over a file it cannot read.
+    """
+    changes = _clean_issue(fields)
+    with _lock:
+        document = _read_issues()
+        issue = next((i for i in document["issues"] if i.get("id") == issue_id), None)
+        if issue is None:
+            raise LookupError(issue_id)
+        for name, value in changes.items():
+            if value is None:
+                issue.pop(name, None)
+            else:
+                issue[name] = value
+        if changes.get("status") == "Closed":
+            issue.setdefault("closed_on", time.strftime("%Y-%m-%d", time.gmtime()))
+        elif changes.get("status") == "Open":
+            issue.pop("closed_on", None)
+        issue["updated_at"] = time.time()
+        issue["updated_by"] = updated_by
+        path = runtime_path(ISSUES_FILE_NAME)
+        write_runtime_file(path, json.dumps(document, indent=2, sort_keys=True))
+        return issue
+
+
+def _kind(issue: dict[str, Any]) -> str:
+    name = str(issue.get("issue") or "")
+    return name[len(ACKNOWLEDGED) :] if name.startswith(ACKNOWLEDGED) else name
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def apply_findings(
+    date: str,
+    found: dict[tuple[str, str], Any],
+    clear: set[tuple[str, str]],
+    stands_for: dict[str, tuple[str, ...]] | None = None,
+) -> dict[str, list[str]]:
+    """Bring the issues in line with a day's check and return what changed.
+
+    `found` is what the check found, by (node_id, kind), each with a
+    ``severity``, a ``detail`` and ``known``; `clear` the (node_id, kind)
+    pairs it judged not to be wrong. `date` is the UTC day checked.
+    `stands_for` names kinds of issue the check does not write itself that are
+    the same trouble as some it does: an open one is kept going by a finding
+    of any of its kinds instead of a second issue being opened beside it, and
+    is closed once all of them are clear.
+
+    A finding with an open issue keeps it going: its last-seen day and detail
+    are brought up to date. One without opens a new issue. An open issue judged
+    clear is closed on `date`. Every other issue is left as it is, a kind the
+    check does not judge and one it could not judge that day included.
+
+    The severity is the check's until someone sets it by hand: each issue
+    keeps the check's own rating beside it (``auto_severity``), and one whose
+    severity no longer matches that is the hand's and is not rated again. The
+    follow-up and the known mark are never touched once the issue is open.
+
+    Returns ``{"opened": [ids], "closed": [ids], "seen": [ids]}``. Raises
+    FleetDataUnreadable rather than write over a file it cannot read.
+    """
+    with _lock:
+        document = _read_issues()
+        open_issues = {(str(i.get("node_id")), _kind(i)): i for i in document["issues"] if i.get("status") == "Open"}
+        ids = {i.get("id") for i in document["issues"]}
+        changed: dict[str, list[str]] = {"opened": [], "closed": [], "seen": []}
+
+        for (node_id, kind), finding in sorted(found.items()):
+            issue = open_issues.get((node_id, kind))
+            for other, kinds in (stands_for or {}).items():
+                if issue is None and kind in kinds:
+                    issue = open_issues.get((node_id, other))
+            if issue is None:
+                issue_id = base = f"{node_id}-{_slug(kind)}-{date}"
+                count = 1
+                while issue_id in ids:
+                    count += 1
+                    issue_id = f"{base}-{count}"
+                ids.add(issue_id)
+                issue = {
+                    "id": issue_id,
+                    "node_id": node_id,
+                    "issue": kind,
+                    "status": "Open",
+                    "severity": finding.severity,
+                    "auto_severity": finding.severity,
+                    "created": date,
+                    "occurred": date,
+                    "source": "server",
+                }
+                if finding.known:
+                    issue["known"] = True
+                document["issues"].append(issue)
+                changed["opened"].append(issue_id)
+            else:
+                rated = issue.get("auto_severity")
+                if rated is None:
+                    # Written by the fleet check. Where it agrees with this
+                    # check the rating is taken over; where it does not, the
+                    # severity is treated as set by hand.
+                    if issue.get("severity") == finding.severity:
+                        issue["auto_severity"] = finding.severity
+                else:
+                    if issue.get("severity") == rated:
+                        issue["severity"] = finding.severity
+                    issue["auto_severity"] = finding.severity
+                changed["seen"].append(str(issue.get("id")))
+            issue["detail"] = finding.detail
+            issue["last_seen"] = max(str(issue.get("last_seen") or ""), date)
+
+        cleared = {pair for pair in clear if pair not in found}
+        for (node_id, kind), issue in sorted(open_issues.items()):
+            kinds = (stands_for or {}).get(kind, (kind,))
+            if all((node_id, each) in cleared for each in kinds):
+                issue["status"] = "Closed"
+                issue["closed_on"] = date
+                changed["closed"].append(str(issue.get("id")))
+
+        if changed["opened"] or changed["closed"] or changed["seen"]:
+            path = runtime_path(ISSUES_FILE_NAME)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_runtime_file(path, json.dumps(document, indent=2, sort_keys=True))
+        return changed
