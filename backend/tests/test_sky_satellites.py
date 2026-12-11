@@ -112,6 +112,21 @@ async def test_a_success_whose_lease_was_taken_over_keeps_its_copy_and_window(tm
             await engine.dispose()
 
 
+async def test_a_lease_of_zero_or_negative_seconds_is_refused_and_writes_nothing(tmp_path):
+    """Such a lease would be born lapsed: a second process could take the key at once."""
+    engine = _engine_on(tmp_path / "snapshots.db")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(ProviderSnapshot.__table__.create)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        for lease_s in (0, -1):
+            with pytest.raises(ValueError):
+                await provider_snapshots.try_lease("ll2:upcoming", _T0, lease_s, maker=maker)
+        assert await provider_snapshots.read("ll2:upcoming", maker=maker) is None
+    finally:
+        await engine.dispose()
+
+
 URL = "/api/auth/me/sky/satellites"
 _T0 = datetime(2026, 12, 11, 8, 36, 3, tzinfo=UTC)
 # CelesTrak's header and three rows of its GROUP=visual answer of 2026-12-11, then a

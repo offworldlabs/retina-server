@@ -1,10 +1,10 @@
 """Sky objects other than aircraft for a signed-in app account, under one per-account rate.
 
-Satellites and balloons are served here; the launch route is meant to join this
-module and spend the same counter. The satellite route takes no position, since
-the app works out where each satellite is. The balloon route takes one in the
-body, as the aircraft route does, and never logs it. A failure is logged by its
-class alone.
+Satellites, balloons and launches are served here and spend the same counter.
+The satellite and launch routes take no position, since the app works out where
+each satellite is and which launch is near enough to be seen. The balloon route
+takes one in the body, as the aircraft route does, and never logs it. A failure
+is logged by its class alone.
 """
 
 import logging
@@ -18,9 +18,10 @@ from pydantic import BaseModel
 
 from routes.owner import CookieAccount
 from routes.sky_aircraft import _position
-from services import sky_balloons, sky_satellites
+from services import sky_balloons, sky_launches, sky_satellites
 from services.node_rate_limits import FixedWindowCounters
 from services.sky_balloons import SkyBalloonsAnswer
+from services.sky_launches import SkyLaunchesAnswer
 from services.sky_satellites import SkySatellitesAnswer
 
 logger = logging.getLogger(__name__)
@@ -123,4 +124,32 @@ async def sky_balloons_near(request: Request, account: CookieAccount):
     # the first exception, whose text can carry the position.
     if answer is None:
         answer = sky_balloons.off_answer()
+    return _json(answer)
+
+
+@router.get("/sky/launches", response_model=SkyLaunchesAnswer)
+async def sky_upcoming_launches(account: CookieAccount):
+    """The upcoming rocket launches from an hour ago to a week ahead, from the copy of Launch Library 2's schedule the server keeps.
+
+    The order is the caller's session first (401 before anything else), then the
+    flag, then the per-account rate. Off, the answer is the unavailable one and
+    costs the caller no rate, no database read and no upstream request.
+    """
+    user, _ = account
+    if not sky_launches.enabled():
+        return _json(sky_launches.off_answer())
+    wait_s = limiter.admit([((str(user.id), "sky_objects"), _rate_per_min(), WINDOW_S)])
+    if wait_s is not None:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many sky requests"},
+            headers={"Retry-After": str(max(1, math.ceil(wait_s)))},
+        )
+    answer = None
+    try:
+        answer = await sky_launches.launches()
+    except Exception as exc:
+        logger.warning("Sky launches failed: %s", type(exc).__name__)
+    if answer is None:
+        answer = sky_launches.off_answer()
     return _json(answer)

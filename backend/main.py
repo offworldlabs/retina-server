@@ -498,6 +498,13 @@ async def lifespan(app: FastAPI):
                 # The class alone: an httpx or websockets error's text carries the URL.
                 logging.error("Sky balloons feed shutdown failed: %s", type(exc).__name__)
             try:
+                from services import sky_launches
+
+                await sky_launches.aclose()
+            except Exception as exc:
+                # The class alone: an httpx error's text carries the URL.
+                logging.error("Sky launches client shutdown failed: %s", type(exc).__name__)
+            try:
                 if quiescent:
                     state.node_analytics.save_coverage_maps()
                     logging.info("Coverage maps saved to %s", state.COVERAGE_STORAGE_DIR)

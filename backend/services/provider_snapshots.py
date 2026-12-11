@@ -40,6 +40,7 @@ held across a fetch. `maker` names the sessions to use, the server's database
 when it is left out.
 """
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -98,7 +99,14 @@ async def try_lease(
     The check and the write are one statement, so no other process can take the
     lease between them. The token is the value as stored, read back by the same
     statement, so a record that hands it back compares equal to the row's.
+
+    Raises ValueError, before touching the database, when `lease_s` is not a
+    finite number above 0: such a lease is born lapsed, so another process could
+    take the key at once and both would fetch.
     """
+    # A lease under half a microsecond rounds to no time at all, so it is born lapsed too.
+    if not (math.isfinite(lease_s) and timedelta(seconds=lease_s) > timedelta(0)):
+        raise ValueError("lease_s must be a finite number of seconds above 0")
     insert = sqlite_insert(ProviderSnapshot).values(
         key=key, next_fetch_at=now, lease_until=now + timedelta(seconds=lease_s)
     )

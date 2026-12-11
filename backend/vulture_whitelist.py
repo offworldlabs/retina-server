@@ -370,3 +370,13 @@ MEAN_MOTION_DDOT
 vel_v_ms
 vel_h_ms
 attribution
+
+
+# ── clients/launch_library.py ─────────────────────────────────────────────────
+# Launch fields: filled from Launch Library 2's pad block and written out by
+# serialisation in GET /api/auth/me/sky/launches, under the key names the app
+# reads, so nothing names them in Python.
+pad_name
+pad_lat
+pad_lon
+location_name

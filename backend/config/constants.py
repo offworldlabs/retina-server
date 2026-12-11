@@ -938,6 +938,34 @@ SONDEHUB_MQTT_KEEPALIVE_S = 60
 # The largest websocket message or MQTT packet taken (a batch averages 7.5 KB).
 SONDEHUB_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
+# ── Rocket launches for the app's sky view (services/sky_launches.py) ───────
+# Launch Library 2 (https://thespacedevs.com/llapi): "You can make 15 requests an
+# hour without a key."  One fetch at most every REFRESH_S after a 200 keeps this
+# server to 4 an hour, and the schedule is stored, so restarts add none.
+SKY_LAUNCHES_REFRESH_S = 15 * 60
+# After a 5xx, a timeout, a network error, a 200 that is not a readable launch list (not the
+# LL2 shape, or every result dropped) or any other answer that is not a 200 (a 429 aside):
+# no retry before 15 minutes, and the stored copy is kept.
+SKY_LAUNCHES_FAILED_RETRY_S = 15 * 60
+# After a 429: the wait its Retry-After asks for, never less than SKY_LAUNCHES_FAILED_RETRY_S,
+# and never more than a day, so a broken header cannot switch launches off for good.
+SKY_LAUNCHES_RETRY_AFTER_CAP_S = 24 * 3600
+# The fetch lease: a process that dies mid-fetch leaves an outcome nobody knows,
+# which is waited out as a failure is.
+SKY_LAUNCHES_LEASE_S = 15 * 60
+# How long a request waits for this process's fetch when it has no copy it may serve:
+# nothing stored, or the stored one older than SKY_LAUNCHES_UNAVAILABLE_S.
+SKY_LAUNCHES_FIRST_WAIT_S = 10.0
+# A stored copy older than SKY_LAUNCHES_STALE_S is served marked stale. One older than
+# SKY_LAUNCHES_UNAVAILABLE_S is not served at all: launch times slip, and a day-old list
+# would show launches that moved.
+SKY_LAUNCHES_STALE_S = 3600
+SKY_LAUNCHES_UNAVAILABLE_S = 24 * 3600
+# The answer holds the launches whose NET falls between SKY_LAUNCHES_WINDOW_BEFORE_S ago and
+# SKY_LAUNCHES_WINDOW_AFTER_S ahead, ends included: one that just went is still in the sky.
+SKY_LAUNCHES_WINDOW_BEFORE_S = 3600
+SKY_LAUNCHES_WINDOW_AFTER_S = 7 * 24 * 3600
+
 # ── Node reputation penalties ────────────────────────────────────────────────
 # Multiplier applied to EVERY reputation penalty in retina-analytics
 # (NodeReputation.penalty_scale): trust 0.15/0.05 per evaluator pass, stale

@@ -135,6 +135,9 @@ services:
       # Weather balloons for the app's sky view; exactly `1` turns it on, off
       # in every deploy/env.*.example.
       - SKY_BALLOONS_ENABLED=${SKY_BALLOONS_ENABLED:-0}
+      # Rocket launches for the app's sky view; exactly `1` turns it on, off in
+      # every deploy/env.*.example.
+      - SKY_LAUNCHES_ENABLED=${SKY_LAUNCHES_ENABLED:-0}
     # bash, not sh: start.sh's supervisor uses `wait -n`, a bash builtin that
     # dash rejects ("Illegal option -n"), which crash-loops the server. The
     # script's shebang already says bash; naming it here keeps that true even if

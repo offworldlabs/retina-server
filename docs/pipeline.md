@@ -413,16 +413,16 @@ Logs carry no URL, no position and no text of an upstream exception.
 | `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600 |
 | `CELESTRAK_URL` | `https://celestrak.org` | an http or https URL |
 
-`SKY_OBJECTS_RATE_PER_MIN` is shared by the sky-object routes (satellites and
-balloons now, launches later). Over it an account gets a 429 with `Retry-After`.
-A bad value of it or of `CELESTRAK_URL` falls back to the default with a warning
+`SKY_OBJECTS_RATE_PER_MIN` is shared by the sky-object routes (satellites,
+balloons and launches). Over it an account gets a 429 with `Retry-After`. A bad
+value of it or of `CELESTRAK_URL` falls back to the default with a warning
 that never quotes the value. The flag is `SKY_SATELLITES_ENABLED=0` in
 `docker-compose.yml` and in every `deploy/env.*.example`; it is turned on through
 the repo-root `.env`, as `SKY_AIRCRAFT_ENABLED` is. The other two are not passed
 by compose, so a container reads them from `backend/.env`. The existing
 `location /api/auth/me/sky` on the `api` zone covers the route; nginx has no
-change. Launches will keep their copy in `provider_snapshots` too; balloons do
-not, see the next section.
+change. Launches keep their copy in `provider_snapshots` too; balloons do not,
+see the next section.
 
 ### Sky balloons for the app
 
@@ -500,6 +500,73 @@ A bad `SONDEHUB_URL` falls back to the default with one warning. The flag is
 `SKY_BALLOONS_ENABLED=0` in `docker-compose.yml` and every `deploy/env.*.example`
 and is turned on through the repo-root `.env`; the other two are read from
 `backend/.env`. Over the rate an account gets a 429 with `Retry-After`.
+
+### Sky launches for the app
+
+`GET /api/auth/me/sky/launches` answers a signed-in app account (the account
+cookie, as the aircraft route) with the next rocket launches. It has no body and
+carries no position. The checks run in this order: account (401), flag, the
+account's rate (429 with `Retry-After`), answer. The answer is
+`{"available", "stale", "fetched_at", "source": "Launch Library 2 (The Space
+Devs)", "launches"}`. `fetched_at` is ISO 8601 UTC to the second, with a `Z`.
+Each launch is `{"id", "name", "net", "window_start", "window_end", "status",
+"pad_name", "pad_lat", "pad_lon", "location_name", "rocket", "mission_orbit"}`.
+The times are ISO 8601 UTC with a `Z`, `status` is Launch Library 2's
+abbreviation (`Go`, `TBC`), and `location_name`, `rocket` and `mission_orbit` can
+be null. The list holds the launches whose `net` is from 1 h ago to 7 days
+ahead (`SKY_LAUNCHES_WINDOW_BEFORE_S`, `SKY_LAUNCHES_WINDOW_AFTER_S`), sorted by
+`net`, then `id`.
+
+`stale` is true when the stored copy is older than 1 h (`SKY_LAUNCHES_STALE_S`).
+`available` is false when nothing is stored, when the copy is older than 24 h
+(`SKY_LAUNCHES_UNAVAILABLE_S`; launch times slip, so a day-old list is not
+shown), or when the flag is off. With the flag off the answer is 200
+`{available: false, stale: false, fetched_at: null, source: "Launch Library 2
+(The Space Devs)", launches: []}`, and the route touches neither Launch Library 2
+nor the rate limit. A result missing a field the answer needs is dropped; only
+the count of dropped results is logged.
+
+Launch Library 2's rules are in
+https://github.com/TheSpaceDevs/Tutorials/blob/main/faqs/faq_LL2.md, which
+says: "You can make 15 requests an hour without a key." It asks for a
+descriptive User-Agent, and every request names this server in it. The dev
+server, `lldev.thespacedevs.com`, has no limit but serves stale data, so it is
+never used in production. The server sends one query, with gzip:
+`https://ll.thespacedevs.com/2.3.0/launches/upcoming/?format=json&limit=50&mode=normal&ordering=net`.
+
+Measured on 2026-12-11 at 12:45Z, one production call: 200, 476 upcoming
+launches in all, the 50 returned reach 2027-02-01, so 50 covers far more than
+the 7 days kept; about 60 KB gzip on the wire.
+
+- A fetch happens only on demand, when an app request finds the stored copy due.
+  No timer runs.
+- At most one fetch per 15 min, 4 an hour (`SKY_LAUNCHES_REFRESH_S`).
+- After a non-200, a timeout or a network error there is no new attempt for
+  15 min (`SKY_LAUNCHES_FAILED_RETRY_S`). After a 429 the wait is the later of
+  its `Retry-After` and 15 min, with `Retry-After` capped at 24 h
+  (`SKY_LAUNCHES_RETRY_AFTER_CAP_S`). A 200 that is not a launch list, or whose
+  every result is dropped, counts as a failure and keeps the stored copy; one
+  with an empty list is stored.
+- The copy and the schedule live in the `provider_snapshots` table (key
+  `ll2:upcoming`). A restart or a second process does not fetch again inside the
+  window. A 15 min lease on the row (`SKY_LAUNCHES_LEASE_S`) makes the fetch
+  single across processes; a fetch that died half way is waited out as a failure.
+
+A request is answered from the stored copy at once. When the copy is due, one
+background refresh starts. A request that finds no copy it may serve (nothing
+stored, or one older than 24 h) waits up to 10 s for that refresh
+(`SKY_LAUNCHES_FIRST_WAIT_S`) and answers `available: false` if it is not back.
+Logs carry no URL and no text of an upstream exception.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_LAUNCHES_ENABLED` | off | exactly `1` turns it on |
+| `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600, shared with satellites and balloons |
+| `LAUNCH_LIBRARY_URL` | `https://ll.thespacedevs.com` | an http or https URL without a query |
+
+A bad `LAUNCH_LIBRARY_URL` falls back to the default with one warning. The flag
+is `SKY_LAUNCHES_ENABLED=0` in `docker-compose.yml` and in every
+`deploy/env.*.example`, and is turned on through the repo-root `.env`.
 
 ---
 
