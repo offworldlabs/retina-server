@@ -129,6 +129,9 @@ services:
       # from the repo-root .env, so it is switched on in that environment's
       # deploy/env.*.example; off in all of them.
       - SKY_AIRCRAFT_ENABLED=${SKY_AIRCRAFT_ENABLED:-0}
+      # Satellite element sets for the app's sky view; exactly `1` turns it on,
+      # off in every deploy/env.*.example.
+      - SKY_SATELLITES_ENABLED=${SKY_SATELLITES_ENABLED:-0}
     # bash, not sh: start.sh's supervisor uses `wait -n`, a bash builtin that
     # dash rejects ("Illegal option -n"), which crash-loops the server. The
     # script's shebang already says bash; naming it here keeps that true even if

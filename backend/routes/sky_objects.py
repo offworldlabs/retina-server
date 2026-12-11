@@ -1,0 +1,87 @@
+"""Sky objects other than aircraft for a signed-in app account, under one per-account rate.
+
+Satellites are served here; the balloon and launch routes are meant to join this
+module and spend the same counter. None of these routes takes a position: the
+app works out where each object is. A failure is logged by its class alone.
+"""
+
+import logging
+import math
+import os
+import time
+
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse, Response
+
+from routes.owner import CookieAccount
+from services import sky_satellites
+from services.node_rate_limits import FixedWindowCounters
+from services.sky_satellites import SkySatellitesAnswer
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/auth/me", tags=["auth"])
+
+RATE_ENV = "SKY_OBJECTS_RATE_PER_MIN"
+DEFAULT_RATE_PER_MIN = 30
+RATE_BOUNDS = (6, 600)
+WINDOW_S = 60
+
+# One counter per account for every sky-object route; keys are account ids,
+# bounded as the aircraft route's are.
+limiter = FixedWindowCounters(time.monotonic, 10_000, refuse_when_full=True, label="sky objects rate limit map")
+
+_rate_warned = False
+
+
+def _rate_per_min() -> int:
+    """The per-account cap, read when asked so a test or an operator can change it.
+
+    A value that is not a whole number or is out of bounds falls back to the
+    default. The warning is logged once and does not quote the value.
+    """
+    global _rate_warned
+    try:
+        rate = int(os.getenv(RATE_ENV, DEFAULT_RATE_PER_MIN))
+    except ValueError:
+        rate = 0
+    if RATE_BOUNDS[0] <= rate <= RATE_BOUNDS[1]:
+        return rate
+    if not _rate_warned:
+        _rate_warned = True
+        logger.warning("%s is invalid, using the default", RATE_ENV)
+    return DEFAULT_RATE_PER_MIN
+
+
+def _json(answer: SkySatellitesAnswer) -> Response:
+    # Written by the model itself, and not validated again by FastAPI on every
+    # request: the element sets were validated when the stored copy was parsed.
+    return Response(content=answer.model_dump_json(), media_type="application/json")
+
+
+@router.get("/sky/satellites", response_model=SkySatellitesAnswer)
+async def sky_satellite_elements(account: CookieAccount):
+    """The element sets of the brightest satellites, from the copy of CelesTrak's list the server keeps.
+
+    The order is the caller's session first (401 before anything else), then the
+    flag, then the per-account rate. Off, the answer is the unavailable one and
+    costs the caller no rate, no database read and no upstream request.
+    """
+    user, _ = account
+    if not sky_satellites.enabled():
+        return _json(sky_satellites.off_answer())
+    wait_s = limiter.admit([((str(user.id), "sky_objects"), _rate_per_min(), WINDOW_S)])
+    if wait_s is not None:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many sky requests"},
+            headers={"Retry-After": str(max(1, math.ceil(wait_s)))},
+        )
+    answer = None
+    try:
+        answer = await sky_satellites.satellites()
+    except Exception as exc:
+        logger.warning("Sky satellites failed: %s", type(exc).__name__)
+    if answer is None:
+        answer = sky_satellites.off_answer()
+    return _json(answer)

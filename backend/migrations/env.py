@@ -35,6 +35,7 @@ def _target_metadata():
         mail_outbox,
         mender_mirror,
         nodes,
+        provider_snapshots,
         push,
         rate_counters,
     )

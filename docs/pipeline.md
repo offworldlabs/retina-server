@@ -358,6 +358,71 @@ The look is computed with the observer at height 0 m, the barometric altitude
 taken as the WGS84 ellipsoid height (geoid and pressure offsets are ignored) and
 no atmospheric refraction.
 
+### Sky satellites for the app
+
+`GET /api/auth/me/sky/satellites` answers a signed-in app account (the account
+cookie, as the aircraft route). It carries no position: the app computes where
+each satellite is. The answer is
+`{"available", "stale", "fetched_at", "source": "CelesTrak", "satellites"}`.
+`fetched_at` is ISO 8601 UTC to the second, with a `Z`. Each entry is an OMM
+element set with CelesTrak's `FORMAT=json` keys and types, as they are, so
+`satellite.js` reads it without conversion (`OBJECT_NAME`, `OBJECT_ID`, `EPOCH`,
+`MEAN_MOTION`, `ECCENTRICITY`, `INCLINATION`, `RA_OF_ASC_NODE`,
+`ARG_OF_PERICENTER`, `MEAN_ANOMALY`, `EPHEMERIS_TYPE`, `CLASSIFICATION_TYPE`,
+`NORAD_CAT_ID`, `ELEMENT_SET_NO`, `REV_AT_EPOCH`, `BSTAR`, `MEAN_MOTION_DOT`,
+`MEAN_MOTION_DDOT`).
+
+`stale` is true when the stored copy is older than 4 h. `available` is false when
+nothing is stored, when the copy is older than 7 days, or when the flag is off.
+With the flag off the answer is 200 `{available: false, stale: false,
+fetched_at: null, source: "CelesTrak", satellites: []}`, and the route touches
+neither CelesTrak, the database nor the rate limit. A row that fails to parse is
+dropped; only the count of dropped rows is logged.
+
+CelesTrak's rules are in https://celestrak.org/usage-policy.php and
+https://celestrak.org/NORAD/documentation/gp-data-formats.php: download only what
+is needed, when it is needed, once per update. GP data updates every 2 hours, and
+a second download of the same query inside that window gets a 403. The server
+sends one query, `GROUP=visual&FORMAT=csv`, with gzip. `FORMAT=csv` is about a
+third of the size of `json`, and TLE is not used (its 5-digit catalogue numbers
+ran out).
+
+- A fetch happens only on demand, when an app request finds the stored copy due.
+  No timer runs.
+- At most one fetch per 2 h + 60 s.
+- After a non-200 there is no new attempt for 2 h on a 403, 404, 301 or any other
+  answer that is neither a 200 nor a 5xx, and for 15 min on a 5xx, a timeout or
+  a network error. A fetch whose process died half way is retried after 15 min,
+  like a timeout.
+- A 200 whose body yields no element set keeps the stored copy and waits 2 h + 60 s,
+  like a success.
+- The copy and the schedule live in the `provider_snapshots` table, one row per
+  provider query (key `celestrak:visual`). A restart or a second process does not
+  fetch again inside the window. A lease on the row makes the fetch single across
+  processes.
+
+A request is answered from the stored copy at once. When the copy is due, one
+background refresh starts. The very first request, with nothing stored, waits up
+to 10 s for the fetch and answers `available: false` if it is not back.
+
+Logs carry no URL, no position and no text of an upstream exception.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_SATELLITES_ENABLED` | off | exactly `1` turns it on |
+| `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600 |
+| `CELESTRAK_URL` | `https://celestrak.org` | an http or https URL |
+
+`SKY_OBJECTS_RATE_PER_MIN` is shared by the sky-object routes (balloons and
+launches will use it too). Over it an account gets a 429 with `Retry-After`. A
+bad value of it or of `CELESTRAK_URL` falls back to the default with a warning
+that never quotes the value. The flag is `SKY_SATELLITES_ENABLED=0` in
+`docker-compose.yml` and in every `deploy/env.*.example`; it is turned on through
+the repo-root `.env`, as `SKY_AIRCRAFT_ENABLED` is. The other two are not passed
+by compose, so a container reads them from `backend/.env`. The existing
+`location /api/auth/me/sky` on the `api` zone covers the route; nginx has no
+change.
+
 ---
 
 ## 6. Aircraft JSON Builder (`build_combined_aircraft_json`)

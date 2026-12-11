@@ -880,6 +880,29 @@ SKY_COLD_CELL_BURST = 3
 # bounds the whole fetch of one cell.
 SKY_FETCH_DEADLINE_S = 10.0
 
+# ── Satellites for the app's sky view (services/sky_satellites.py) ───────────
+# One CelesTrak query, kept in the provider_snapshots table so the schedule
+# holds across restarts and processes.  CelesTrak updates GP data once every
+# 2 hours and refuses a second download of the same query inside that window
+# with a 403 (https://celestrak.org/usage-policy.php), so a fetch is due
+# REFRESH_S after the last one, a minute past the window.
+SKY_SATELLITES_REFRESH_S = 2 * 3600 + 60
+# After a 403, 404, 301 or any other answer that is not a 200 and not a 5xx: a
+# second error inside the window counts towards the 50 that get the server
+# firewalled, so no attempt for a whole window.
+SKY_SATELLITES_REFUSED_RETRY_S = 2 * 3600
+# After a 5xx, a timeout or a network error: "All requests should stop for at
+# least 15 minutes".  It is also the fetch lease: a process that dies mid-fetch
+# leaves an outcome nobody knows, which is waited out as a timeout is.
+SKY_SATELLITES_FAILED_RETRY_S = 15 * 60
+SKY_SATELLITES_LEASE_S = SKY_SATELLITES_FAILED_RETRY_S
+# How long a request waits for the first fetch when nothing is stored yet.
+SKY_SATELLITES_FIRST_WAIT_S = 10.0
+# A stored copy older than STALE_S is served marked stale, and one older than
+# UNAVAILABLE_S is not served at all.
+SKY_SATELLITES_STALE_S = 4 * 3600
+SKY_SATELLITES_UNAVAILABLE_S = 7 * 24 * 3600
+
 # ── Node reputation penalties ────────────────────────────────────────────────
 # Multiplier applied to EVERY reputation penalty in retina-analytics
 # (NodeReputation.penalty_scale): trust 0.15/0.05 per evaluator pass, stale
