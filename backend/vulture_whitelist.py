@@ -361,3 +361,12 @@ REV_AT_EPOCH
 BSTAR
 MEAN_MOTION_DOT
 MEAN_MOTION_DDOT
+
+
+# ── services/sky_balloons.py ──────────────────────────────────────────────────
+# Balloon and SkyBalloonsAnswer fields: filled from the feed's telemetry and
+# written out by serialisation in POST /api/auth/me/sky/balloons, under the key
+# names the app reads, so nothing names them in Python.
+vel_v_ms
+vel_h_ms
+attribution

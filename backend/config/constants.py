@@ -903,6 +903,41 @@ SKY_SATELLITES_FIRST_WAIT_S = 10.0
 SKY_SATELLITES_STALE_S = 4 * 3600
 SKY_SATELLITES_UNAVAILABLE_S = 7 * 24 * 3600
 
+# ── Weather balloons for the app's sky view (services/sky_balloons.py) ───────
+# An in-memory mirror of SondeHub's live MQTT feed (clients/sondehub.py), opened
+# by an app request and closed when nobody asks.  SondeHub: "Do not regularly
+# poll these APIs! ... We have a Websockets MQTT feed which is the recommended
+# way of accessing 'live' data", and "Rather than having each client connect to
+# SondeHub directly consider running a proxy/mirror of the data for your users".
+# The feed closes once nobody has asked for this long: no upstream traffic while nobody asks.
+SKY_BALLOONS_IDLE_S = 600
+# A request waits for a new connection's first batch until that connection is this old.
+SKY_BALLOONS_FIRST_WAIT_S = 10.0
+# A sonde whose last frame is older than this is no longer live: not served, and pruned.
+SKY_BALLOONS_LIVE_S = 30 * 60
+# Frames carry GPS time, which runs a few seconds ahead; one further ahead than this is refused.
+SKY_BALLOONS_FUTURE_S = 300
+# A new connection's answers, and those of a feed that resumes after SKY_BALLOONS_LIVE_S of silence, are marked stale until it has been receiving for this long.
+SKY_BALLOONS_WARM_S = 60
+# Answers are marked stale when no batch has arrived for this long (the feed carries ~58 a second).
+SKY_BALLOONS_SILENT_S = 60
+# After a failed connection none is opened for RETRY_MIN_S, doubling per failure up to RETRY_MAX_S.
+SKY_BALLOONS_RETRY_MIN_S = 30
+SKY_BALLOONS_RETRY_MAX_S = 600
+# A connection that lived this long counts as healthy: its failure starts the backoff over.
+SKY_BALLOONS_HEALTHY_S = 300
+# At most this many sondes are held (about 190 fly at once near a launch peak); new ones beyond are refused.
+SKY_BALLOONS_MAX_SONDES = 5000
+# At most this many balloons in one answer, the nearest ones.
+SKY_BALLOONS_MAX_ANSWER = 50
+# The websocket lookup, the websocket handshake and each MQTT handshake step end by then.
+SONDEHUB_FETCH_DEADLINE_S = 10.0
+# MQTT keepalive announced in CONNECT: a ping goes out every half of it, and a
+# connection that hears nothing for one and a half of it is dead.
+SONDEHUB_MQTT_KEEPALIVE_S = 60
+# The largest websocket message or MQTT packet taken (a batch averages 7.5 KB).
+SONDEHUB_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
 # ── Node reputation penalties ────────────────────────────────────────────────
 # Multiplier applied to EVERY reputation penalty in retina-analytics
 # (NodeReputation.penalty_scale): trust 0.15/0.05 per evaluator pass, stale

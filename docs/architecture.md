@@ -416,8 +416,11 @@ gitignored `backend/.env`; unset = the safe default):
 | `ANOMALY_ALERTS_INCLUDE_SYNTHETIC` | unset/`1` | unset | unset (pinned `0` in `docker-compose.yml`, absent from the deploy examples) | local test runs only: lets the synthetic fleet's anomalies alert |
 | `SKY_AIRCRAFT_ENABLED` | `0/1` | `0` | `0` | aircraft above a signed-in app account's horizon from `POST /api/auth/me/sky/aircraft` (`services/sky_aircraft.py`); set in `docker-compose.yml` from the deploy env file, and shares adsb-service's request budget with the fallback poller |
 | `SKY_SATELLITES_ENABLED` | `0/1` | `0` | `0` | satellite element sets for a signed-in app account from `GET /api/auth/me/sky/satellites` (`services/sky_satellites.py`), fetched from CelesTrak on demand and kept in `provider_snapshots`; set in `docker-compose.yml` from the deploy env file |
+| `SKY_BALLOONS_ENABLED` | `0/1` | `0` | `0` | weather balloons near a signed-in app account's place from `POST /api/auth/me/sky/balloons` (`services/sky_balloons.py`), read from a lazy in-memory mirror of SondeHub's live feed that opens on the first request and closes 10 min after the last; set in `docker-compose.yml` from the deploy env file |
 | `SKY_OBJECTS_RATE_PER_MIN` | `6..600` | `30` | `30` | requests per minute one account may make to the sky-object routes; not passed by compose |
 | `CELESTRAK_URL` | http(s) URL | `https://celestrak.org` | `https://celestrak.org` | upstream base for the satellite fetch; not passed by compose |
+| `SKY_BALLOONS_RANGE_KM` | `50..600` | `300` | `300` | farthest balloon listed, in km; not passed by compose |
+| `SONDEHUB_URL` | http(s) URL, no query | `https://api.v2.sondehub.org` | `https://api.v2.sondehub.org` | SondeHub base the websocket address is read from; not passed by compose |
 | `NODE_TRACKS_MODE` | `off/live` | `off` | `live` | a node that sends its own tracks (node API 1.6.0) is tracked on them in place of the server's tracker; set in `docker-compose.yml`, so every environment runs `live` |
 | `TRACK_SMOOTHER` | `kf/ewma/off` | `kf` | `kf` | display smoothing for multinode tracks (`ewma` is the rollback) |
 | `REPUTATION_PENALTY_SCALE` | float ≥ 0 | `0` | `0` | multiplier on every node-reputation penalty; `0` means no node can be blocked, `1` is the historical behaviour (temporary — see [`runbook.md`](runbook.md)) |

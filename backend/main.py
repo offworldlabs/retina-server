@@ -60,7 +60,7 @@ def _log_level(*, warn: bool = False) -> int:
 # DEBUG is for the backend's own detail; a run that needs one of these libraries
 # can name it in a uvicorn --log-config, which this module leaves alone. A level
 # above WARNING applies to them too, so none is louder than the rest of the log.
-_QUIET_LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite")
+_QUIET_LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite", "websockets")
 
 
 def _apply_log_level(level: int) -> None:
@@ -490,6 +490,13 @@ async def lifespan(app: FastAPI):
             except Exception as exc:
                 # The class alone: an httpx error's text carries the URL.
                 logging.error("Sky satellites client shutdown failed: %s", type(exc).__name__)
+            try:
+                from services import sky_balloons
+
+                await sky_balloons.aclose()
+            except Exception as exc:
+                # The class alone: an httpx or websockets error's text carries the URL.
+                logging.error("Sky balloons feed shutdown failed: %s", type(exc).__name__)
             try:
                 if quiescent:
                     state.node_analytics.save_coverage_maps()

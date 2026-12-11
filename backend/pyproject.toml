@@ -25,6 +25,8 @@ dependencies = [
     "aiosqlite==0.22.1",
     "alembic==1.20.0",
     "pyarrow==25.0.1",
+    # clients/sondehub.py: the MQTT feed over a websocket with permessage-deflate.
+    "websockets==17.1",
     # All five, because retina-simulation imports the other four.
     "retina-geolocator",
     "retina-tracker",

@@ -1,8 +1,10 @@
 """Sky objects other than aircraft for a signed-in app account, under one per-account rate.
 
-Satellites are served here; the balloon and launch routes are meant to join this
-module and spend the same counter. None of these routes takes a position: the
-app works out where each object is. A failure is logged by its class alone.
+Satellites and balloons are served here; the launch route is meant to join this
+module and spend the same counter. The satellite route takes no position, since
+the app works out where each satellite is. The balloon route takes one in the
+body, as the aircraft route does, and never logs it. A failure is logged by its
+class alone.
 """
 
 import logging
@@ -10,12 +12,15 @@ import math
 import os
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 
 from routes.owner import CookieAccount
-from services import sky_satellites
+from routes.sky_aircraft import _position
+from services import sky_balloons, sky_satellites
 from services.node_rate_limits import FixedWindowCounters
+from services.sky_balloons import SkyBalloonsAnswer
 from services.sky_satellites import SkySatellitesAnswer
 
 logger = logging.getLogger(__name__)
@@ -53,9 +58,9 @@ def _rate_per_min() -> int:
     return DEFAULT_RATE_PER_MIN
 
 
-def _json(answer: SkySatellitesAnswer) -> Response:
+def _json(answer: BaseModel) -> Response:
     # Written by the model itself, and not validated again by FastAPI on every
-    # request: the element sets were validated when the stored copy was parsed.
+    # request: the answer was validated when it was built.
     return Response(content=answer.model_dump_json(), media_type="application/json")
 
 
@@ -84,4 +89,38 @@ async def sky_satellite_elements(account: CookieAccount):
         logger.warning("Sky satellites failed: %s", type(exc).__name__)
     if answer is None:
         answer = sky_satellites.off_answer()
+    return _json(answer)
+
+
+@router.post("/sky/balloons", response_model=SkyBalloonsAnswer)
+async def sky_balloons_near(request: Request, account: CookieAccount):
+    """The live weather balloons near the place in the body, nearest first.
+
+    The order is the caller's session first (401 before anything else), then the
+    flag, then the per-account rate, then the body. Off, the answer is the
+    unavailable one and costs the caller no rate and no body read. The place is
+    only used for the distance: nothing here stores, logs or sends it.
+    """
+    user, _ = account
+    if not sky_balloons.enabled():
+        return _json(sky_balloons.off_answer())
+    wait_s = limiter.admit([((str(user.id), "sky_objects"), _rate_per_min(), WINDOW_S)])
+    if wait_s is not None:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many sky requests"},
+            headers={"Retry-After": str(max(1, math.ceil(wait_s)))},
+        )
+    position = _position(await request.body())
+    if isinstance(position, JSONResponse):
+        return position
+    answer = None
+    try:
+        answer = await sky_balloons.balloons_near(*position)
+    except Exception as exc:
+        logger.warning("Sky balloons failed: %s", type(exc).__name__)
+    # Outside the handler, so a failure of the fallback itself is not chained to
+    # the first exception, whose text can carry the position.
+    if answer is None:
+        answer = sky_balloons.off_answer()
     return _json(answer)

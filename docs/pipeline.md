@@ -413,15 +413,93 @@ Logs carry no URL, no position and no text of an upstream exception.
 | `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600 |
 | `CELESTRAK_URL` | `https://celestrak.org` | an http or https URL |
 
-`SKY_OBJECTS_RATE_PER_MIN` is shared by the sky-object routes (balloons and
-launches will use it too). Over it an account gets a 429 with `Retry-After`. A
-bad value of it or of `CELESTRAK_URL` falls back to the default with a warning
+`SKY_OBJECTS_RATE_PER_MIN` is shared by the sky-object routes (satellites and
+balloons now, launches later). Over it an account gets a 429 with `Retry-After`.
+A bad value of it or of `CELESTRAK_URL` falls back to the default with a warning
 that never quotes the value. The flag is `SKY_SATELLITES_ENABLED=0` in
 `docker-compose.yml` and in every `deploy/env.*.example`; it is turned on through
 the repo-root `.env`, as `SKY_AIRCRAFT_ENABLED` is. The other two are not passed
 by compose, so a container reads them from `backend/.env`. The existing
 `location /api/auth/me/sky` on the `api` zone covers the route; nginx has no
-change.
+change. Launches will keep their copy in `provider_snapshots` too; balloons do
+not, see the next section.
+
+### Sky balloons for the app
+
+`POST /api/auth/me/sky/balloons` answers a signed-in app account (the account
+cookie, as the aircraft route) with the weather balloons near a place. The body
+is `{"lat": .., "lon": ..}`, read after the account, the flag and the rate are
+checked. The place is never in a URL or a log, and never sent to SondeHub. The
+answer is
+`{"available", "stale", "fetched_at", "attribution", "balloons"}`. The data is
+CC BY-SA 2.0, so every answer carries
+`"attribution": "Radiosonde data from SondeHub, CC BY-SA 2.0"`, and the app shows
+it. Each balloon is `{"serial", "type", "lat", "lon", "alt_m", "vel_v_ms",
+"vel_h_ms", "heading_deg", "time"}`; `type`, `vel_v_ms`, `vel_h_ms` and
+`heading_deg` can be null, and `time` is ISO 8601 UTC with a `Z`.
+
+The list holds the sondes with a frame younger than 30 min within
+`SKY_BALLOONS_RANGE_KM` of the place, nearest first, at most 50. Uploader
+callsigns and positions are never stored or served.
+
+SondeHub's rules are in
+https://github.com/projecthorus/sondehub-infra/wiki/API-(Beta) and
+https://github.com/projecthorus/sondehub-infra/wiki/MQTT-Websockets. The first
+says: "Do not regularly poll these APIs! ... We have a Websockets MQTT feed which
+is the recommended way of accessing 'live' data". The second says: "Rather than
+having each client connect to SondeHub directly consider running a proxy/mirror
+of the data for your users". So the server keeps one mirror of the feed in
+memory and answers every account from it. Nothing is polled and nothing is
+written to the database. The limits below are fixed in the code.
+
+- The mirror subscribes to the topic `batch`, which carries every live sonde in
+  the world. The websocket address comes from `GET {SONDEHUB_URL}/sondes/websocket`
+  at each connect. The client id starts with `retina-server-` and
+  permessage-deflate is on.
+- At most one feed connection per server process. It opens only when a signed-in
+  account asks with the flag on, and closes 10 min after the last ask
+  (`SKY_BALLOONS_IDLE_S`, 600). With nobody asking there is no traffic.
+- A failed connection is retried only on a later ask, after 30 s, doubling to
+  10 min (`SKY_BALLOONS_RETRY_MIN_S`, `SKY_BALLOONS_RETRY_MAX_S`). A connection
+  that lived 5 min resets the wait (`SKY_BALLOONS_HEALTHY_S`, 300). An ask that
+  finds nothing live held waits for the connection's first batch until 10 s after
+  that connection started (`SKY_BALLOONS_FIRST_WAIT_S`); later asks answer at once.
+- At most 5000 sondes are kept, the latest frame of each (`SKY_BALLOONS_MAX_SONDES`).
+  A frame older than 30 min is refused or dropped (`SKY_BALLOONS_LIVE_S`); one
+  dated more than 5 min ahead of the server clock is refused
+  (`SKY_BALLOONS_FUTURE_S`, 300). Once no batch has arrived for 30 min, every
+  frame and the batch times are dropped at the next ask or batch.
+
+`stale` is true when the feed is not live right now: it is reconnecting, silent
+for 60 s, or receiving for less than 60 s, so the list may be incomplete.
+`available` is false when the flag is off, or when no batch has arrived in the
+last 30 min (for example the first ask's 10 s wait ran out, or SondeHub has been
+down that long). `fetched_at` is when the last batch arrived, and null whenever
+`available` is false. With the flag off the answer is 200 `{available: false,
+stale: false, fetched_at: null, attribution: "Radiosonde data from SondeHub, CC
+BY-SA 2.0", balloons: []}`, and the route touches neither SondeHub nor the rate
+limit.
+
+Measured on 2026-12-11 at 12:39Z, one 55 s sample of `batch` near the 12Z launch
+peak: 57.7 messages a second carrying 568 telemetry frames, 186 live sondes,
+435 KB/s of JSON. The payloads compress 10.4 times as one zlib stream, so the
+wire should carry about 42 KB/s with permessage-deflate. That figure is an
+estimate: the sample ran without deflate. The log line at each connect names
+the websocket extensions the server agreed to.
+The client is a small MQTT 3.1.1 subscriber (QoS 0) over `websockets`, now a
+direct dependency; `paho-mqtt` and `aiomqtt` have no permessage-deflate.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_BALLOONS_ENABLED` | off | exactly `1` turns it on |
+| `SKY_BALLOONS_RANGE_KM` | 300 | 50 to 600 |
+| `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600, shared with satellites |
+| `SONDEHUB_URL` | `https://api.v2.sondehub.org` | an http or https URL without a query |
+
+A bad `SONDEHUB_URL` falls back to the default with one warning. The flag is
+`SKY_BALLOONS_ENABLED=0` in `docker-compose.yml` and every `deploy/env.*.example`
+and is turned on through the repo-root `.env`; the other two are read from
+`backend/.env`. Over the rate an account gets a 429 with `Retry-After`.
 
 ---
 
