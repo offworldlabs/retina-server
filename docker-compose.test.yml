@@ -94,6 +94,11 @@ services:
       # docker-compose.prod.yml for what they do and why the cooldown sits here.
       - ALERT_WEBHOOK_FORMAT=clickup_chat
       - ALERT_COOLDOWN_S=3600
+      # Production alone asks Mender every 15 minutes whether it still accepts
+      # MENDER_PAT (services/tasks/mender_token_check.py): it is where real nodes
+      # register, and the only box whose token alerts should page anyone. 0
+      # switches the check off.
+      - MENDER_TOKEN_CHECK_INTERVAL_S=0
       - CORS_ORIGINS=https://test-towers.retina.fm,https://test-api.retina.fm,https://test-admin.retina.fm,https://test-app.retina.fm
       # Hostnames consumed by deploy/render-nginx-config.py, which start.sh runs
       # at boot to render deploy/nginx/nginx.conf.template.

@@ -165,6 +165,10 @@ ALLOWED_DIVERGENCE = (
     # known lane at its binding default: its fleet already relays that traffic
     # and polls the service from the same address. See docker-compose.prod.yml.
     ("test", r"^services\.server\.environment\.(ADSB_FALLBACK_ENABLED|KNOWN_LANE_MODE)$"),
+    # Production alone runs the scheduled MENDER_PAT check, being where real
+    # nodes register; staging and test set its interval to 0 to switch it off.
+    # See services/tasks/mender_token_check.py.
+    r"^services\.server\.environment\.MENDER_TOKEN_CHECK_INTERVAL_S$",
     # Compose records the file list it was assembled from.
     r"^name$",
     r"^services\.[^.]+\.(build|image)\.?.*labels.*$",
