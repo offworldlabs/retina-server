@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,7 @@ vi.mock("../api/client", () => ({
 }));
 
 import { api } from "../api/client";
+import { KEPT_MS, forgetKept } from "../pages/admin/fleetData/kept";
 import FleetAnalyticsPage from "../pages/admin/FleetAnalyticsPage";
 import {
   FIGURES,
@@ -99,6 +100,9 @@ const HISTORY: FleetHistory = {
     { date: "2026-12-03", nodes: { ret1111: { state: "ok", tracks_4h: 500 }, ret2222: { state: "ok", tracks_4h: 100 } } },
   ],
 };
+
+// Each test opens its page as for the first time.
+beforeEach(() => forgetKept());
 
 describe("the uptime grid", () => {
   const grid = uptimeGrid(HISTORY, ["ret1111", "ret2222"], 0);
@@ -481,9 +485,84 @@ describe("the Fleet Visualization page", () => {
 
   it("only reads until asked to refresh", async () => {
     await open();
-    const { adminRecordFleetHistory, ...reads } = api;
-    for (const call of Object.values(reads)) expect(vi.mocked(call)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(adminRecordFleetHistory)).not.toHaveBeenCalled();
+    expect(vi.mocked(api.adminRecordFleetHistory)).not.toHaveBeenCalled();
+  });
+
+  describe("what it asks the server for", () => {
+    const figures = [api.adminNodeReports, api.nodes, api.analytics, api.adminFleetPerformance];
+    const grid = [api.adminFleet, api.adminFleetData, api.adminFleetHistory, api.adminFleetIssues];
+    const asked = (calls: unknown[]) => calls.map((call) => vi.mocked(call as () => unknown).mock.calls.length);
+
+    it("is only what the grid draws from, until the Explorer is opened", async () => {
+      await open();
+      expect(asked(grid)).toEqual([1, 1, 1, 1]);
+      expect(asked(figures)).toEqual([0, 0, 0, 0]);
+    });
+
+    it("is the nodes' figures as well from the first time the Explorer is opened, and not again for the grid", async () => {
+      await open();
+      fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
+      await vi.waitFor(() => expect(asked(figures)).toEqual([1, 1, 1, 1]));
+      fireEvent.click(screen.getByRole("button", { name: "Uptime" }));
+      await screen.findByRole("table");
+      expect(asked(figures)).toEqual([1, 1, 1, 1]);
+      expect(asked(grid)).toEqual([2, 2, 2, 2]);
+    });
+
+    it("is everything at once when it opens on the Explorer", async () => {
+      render(
+        <MemoryRouter initialEntries={["/fleet-visualization?view=explorer"]}>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      await vi.waitFor(() => expect(asked(figures)).toEqual([1, 1, 1, 1]));
+    });
+  });
+
+  describe("opened again", () => {
+    it("shows what it showed last at once, and the fresh answer when it lands", async () => {
+      await open();
+      cleanup();
+      // The second visit's requests are held: nothing fresh has landed.
+      let land: (value: unknown) => void = () => {};
+      vi.mocked(api.adminFleet).mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+      render(
+        <MemoryRouter>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText("Ada")).toBeTruthy();
+      expect(vi.mocked(api.adminFleet)).toHaveBeenCalledTimes(2);
+
+      await act(async () => land({ ...FLEET, rows: FLEET.rows.slice(1) }));
+      await vi.waitFor(() => expect(screen.queryByText("Ada")).toBeNull());
+    });
+
+    it("keeps what it showed last on screen, with the reason, when the fresh request fails", async () => {
+      await open();
+      cleanup();
+      vi.mocked(api.adminFleet).mockRejectedValue(new Error("No response within 10000 ms"));
+      render(
+        <MemoryRouter>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      expect((await screen.findByRole("alert")).textContent).toContain("No response within 10000 ms");
+      expect(screen.getByText("Ada")).toBeTruthy();
+    });
+
+    it("shows nothing kept once it is older than ten minutes", async () => {
+      await open();
+      cleanup();
+      vi.setSystemTime(new Date(NOW.getTime() + KEPT_MS + 1000));
+      vi.mocked(api.adminFleet).mockReturnValue(new Promise(() => {}) as never);
+      render(
+        <MemoryRouter>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      expect(screen.queryByText("Ada")).toBeNull();
+    });
   });
 
   it("keeps to the nodes of the type chosen", async () => {
@@ -506,7 +585,8 @@ describe("the Fleet Visualization page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
     fireEvent.change(screen.getByLabelText("X axis"), { target: { value: "tracks" } });
     fireEvent.change(screen.getByLabelText("Y axis"), { target: { value: "avgSnr" } });
-    expect(screen.getByRole("img", { name: "Avg SNR (dB) against Tracks (all time)" })).toBeTruthy();
+    // The nodes' figures are asked for when the Explorer is opened.
+    expect(await screen.findByRole("img", { name: "Avg SNR (dB) against Tracks (all time)" })).toBeTruthy();
     expect(screen.getByText(/2 nodes, as the fleet stands now/)).toBeTruthy();
   });
 
@@ -575,6 +655,6 @@ describe("the Fleet Visualization page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
     fireEvent.change(screen.getByLabelText("X axis"), { target: { value: "tracks" } });
     fireEvent.change(screen.getByLabelText("Y axis"), { target: { value: "avgSnr" } });
-    expect(screen.getByText(/2 nodes, as the fleet stands now/)).toBeTruthy();
+    expect(await screen.findByText(/2 nodes, as the fleet stands now/)).toBeTruthy();
   });
 });

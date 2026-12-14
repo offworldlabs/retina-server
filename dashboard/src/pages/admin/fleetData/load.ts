@@ -9,20 +9,29 @@ import type { FleetIssues } from "../fleetIssues/issues";
 import type { FleetDataSources, FleetNotes, NodeAnalytics, NodeReportRow, RadarNode } from "./fleetData";
 
 /** One request per source. The fleet read is the page; any other that fails
- *  leaves its columns blank and is named, not fatal. */
-export async function loadFleetData({ issues: withIssues = false, days: withDays = false } = {}): Promise<FleetDataSources> {
-  const [fleet, reports, nodes, analytics, performance, notes, issues, history] =
-    await Promise.allSettled([
-      api.adminFleet() as Promise<AdminFleet>,
-      api.adminNodeReports() as Promise<NodeReportRow[]>,
-      api.nodes() as Promise<{ nodes?: Record<string, RadarNode> }>,
-      api.analytics() as Promise<{ nodes?: Record<string, NodeAnalytics> }>,
-      api.adminFleetPerformance() as Promise<AdminFleetPerformance>,
-      api.adminFleetData() as Promise<FleetNotes>,
-      // Only where the page shows them: the pages that list issues read them themselves.
-      withIssues ? (api.adminFleetIssues() as Promise<FleetIssues>) : Promise.resolve(null),
-      withDays ? (api.adminFleetHistory() as Promise<{ days?: FleetDataSources["days"] }>) : Promise.resolve(null),
-    ]);
+ *  leaves its columns blank and is named, not fatal.
+ *
+ *  `lean` asks only for the fleet's rows and the hand-kept details: who and
+ *  what each node is, and when it was last heard from. For a page that names
+ *  nodes without showing their figures, it leaves the node reports, the node
+ *  list, the analytics and the performance unasked for and null. */
+export async function loadFleetData({
+  issues: withIssues = false,
+  days: withDays = false,
+  lean = false,
+} = {}): Promise<FleetDataSources> {
+  const skip = Promise.resolve(null);
+  const [fleet, reports, nodes, analytics, performance, notes, issues, history] = await Promise.allSettled([
+    api.adminFleet() as Promise<AdminFleet>,
+    lean ? skip : (api.adminNodeReports() as Promise<NodeReportRow[]>),
+    lean ? skip : (api.nodes() as Promise<{ nodes?: Record<string, RadarNode> }>),
+    lean ? skip : (api.analytics() as Promise<{ nodes?: Record<string, NodeAnalytics> }>),
+    lean ? skip : (api.adminFleetPerformance() as Promise<AdminFleetPerformance>),
+    api.adminFleetData() as Promise<FleetNotes>,
+    // Only where the page shows them: the pages that list issues read them themselves.
+    withIssues ? (api.adminFleetIssues() as Promise<FleetIssues>) : skip,
+    withDays ? (api.adminFleetHistory() as Promise<{ days?: FleetDataSources["days"] }>) : skip,
+  ]);
   if (fleet.status === "rejected") throw fleet.reason;
   const failed: string[] = [];
   const ok = <T,>(result: PromiseSettledResult<T>, name: string): T | null => {

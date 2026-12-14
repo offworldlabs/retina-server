@@ -14,10 +14,10 @@ import {
 
 import { api } from "../../api/client";
 import { FetchNotice, Notice, nothingLoaded } from "../../components/Notice";
-import { usePolling } from "../../hooks/usePolling";
 import { seriesColour, useChartTheme } from "../../utils/chartTheme";
 import { DASH } from "../../utils/format";
 import { RETIRED, buildRows, type FleetDataRow, type FleetDataSources } from "./fleetData/fleetData";
+import { useKeptPolling } from "./fleetData/kept";
 import { loadFleetData } from "./fleetData/load";
 import {
   FIGURES,
@@ -69,9 +69,11 @@ interface Loaded {
   issues: FleetIssue[];
 }
 
-async function load(): Promise<Loaded> {
+/** The grid draws from who each node is and when it was heard from; the
+ *  Explorer's live figures need the rest, asked for only once it is opened. */
+async function load(lean: boolean): Promise<Loaded> {
   const [sources, history, issues] = await Promise.allSettled([
-    loadFleetData(),
+    loadFleetData({ lean }),
     api.adminFleetHistory() as Promise<FleetHistory>,
     api.adminFleetIssues() as Promise<FleetIssues>,
   ]);
@@ -478,7 +480,12 @@ function updated(history: FleetHistory | null): string | null {
 }
 
 export default function FleetAnalyticsPage() {
-  const polled = usePolling<Loaded>(load, POLL_MS);
+  const [params] = useSearchParams();
+  const [view, setView] = useState<View>(params.get("view") === "explorer" ? "explorer" : "uptime");
+  // The Explorer's live figures are asked for from the first time it is
+  // opened, and from then on: going back to the grid does not ask again.
+  const [full, setFull] = useState(view === "explorer");
+  const polled = useKeptPolling<Loaded>("fleet-visualization", () => load(!full), POLL_MS, full ? "full" : "lean");
   // Refresh: today's record is brought up to date on the server, which
   // otherwise does it every hour, and the page reads everything again.
   const [refreshing, setRefreshing] = useState(false);
@@ -495,8 +502,6 @@ export default function FleetAnalyticsPage() {
       setRefreshing(false);
     }
   };
-  const [params] = useSearchParams();
-  const [view, setView] = useState<View>(params.get("view") === "explorer" ? "explorer" : "uptime");
   const [type, setType] = useState("all");
   const [window, setWindow] = useState<number>(90);
   const [retired, setRetired] = useState(false);
@@ -532,7 +537,10 @@ export default function FleetAnalyticsPage() {
               type="button"
               className={view === v ? "fleet-analytics-view on" : "fleet-analytics-view"}
               aria-pressed={view === v}
-              onClick={() => setView(v)}
+              onClick={() => {
+                setView(v);
+                if (v === "explorer") setFull(true);
+              }}
             >
               {v === "uptime" ? "Uptime" : "Explorer"}
             </button>

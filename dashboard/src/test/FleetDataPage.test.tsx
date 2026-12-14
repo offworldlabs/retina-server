@@ -17,6 +17,7 @@ vi.mock("../api/client", () => ({
 }));
 
 import { api } from "../api/client";
+import { forgetKept } from "../pages/admin/fleetData/kept";
 import FleetDataPage from "../pages/admin/FleetDataPage";
 import { consoleRoutes } from "../routes";
 import {
@@ -156,6 +157,9 @@ const ISSUES = [
   { id: "c", node_id: "ret1111", issue: "Offline", severity: "Medium", status: "Open" },
   { id: "d", node_id: "ret1111", issue: "Dev build", severity: "High", status: "Closed" },
 ];
+
+// Each test opens its page as for the first time.
+beforeEach(() => forgetKept());
 
 describe("the Fleet Data rows", () => {
   const rows = buildRows(SOURCES, now);
