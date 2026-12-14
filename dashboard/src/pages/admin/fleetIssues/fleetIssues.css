@@ -161,6 +161,12 @@
   color: var(--text-primary);
 }
 
+/* Who to reach about the system: an address or a handle, kept narrow. */
+.fleet-issues td.fleet-issues-contact {
+  max-width: 180px;
+  overflow-wrap: anywhere;
+}
+
 
 /* The known mark: a box that is ticked or not. */
 .fleet-issues-known {

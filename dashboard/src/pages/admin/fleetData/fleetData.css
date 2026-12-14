@@ -149,8 +149,11 @@
   font-size: 13px;
 }
 
-/* The download, in the middle of what is left of the first line. */
-.fleet-data-download {
+/* The download and what it covers, side by side in the middle of the line. */
+.fleet-data-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 auto;
 }
 
@@ -527,7 +530,7 @@ th[aria-sort] .fleet-data-sort {
 
 /* The download sits in the middle of the line, so the units switch after it
    takes no margin of its own. */
-.fleet-data-download + .fleet-data-units {
+.fleet-data-export + .fleet-data-units {
   margin-left: 0;
 }
 

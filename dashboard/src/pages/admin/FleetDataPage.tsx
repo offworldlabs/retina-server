@@ -107,7 +107,7 @@ const date = (at: number | null): ReactNode =>
 const pending = (): ReactNode => DASH;
 
 /** The page's sources, the issues among them for the Issues columns. */
-const loadWithIssues = () => loadFleetData({ issues: true });
+const loadWithIssues = () => loadFleetData({ issues: true, days: true });
 
 /** A severity as a chip, coloured as it is on the Fleet Issues page. */
 const severityChip = (severity: string, text: string): ReactNode => (
@@ -517,7 +517,7 @@ const COLUMNS: readonly Column[] = [
     render: (r) =>
       r.errors24h ? <Errors row={r} /> : count(r.errors24h),
     help: {
-      text: "Errors the node reported about itself in the last 24 hours. Hover a count for the list, which can be saved as a text file.",
+      text: "Errors the node reported about itself in the last 24 hours. Hover a count for the list, which can be saved as a text file. The server holds a node's last 64 errors: a count with a + is at least that many.",
     },
   },
   {
@@ -1047,6 +1047,7 @@ function Errors({ row }: { row: FleetDataRow }) {
         onKeyDown={(e) => e.key === "Escape" && setAt(null)}
       >
         {row.errors.length.toLocaleString()}
+        {row.errorsFloor && "+"}
       </button>
       {at &&
         createPortal(
@@ -1328,23 +1329,25 @@ export default function FleetDataPage() {
               ))}
               <option value="none">No type set</option>
             </select>
-            <select
-              className="input fleet-data-span"
-              aria-label="What the Excel file covers"
-              value={exportDays}
-              onChange={(e) => setExportDays(e.target.value === "7" ? 7 : 1)}
-            >
-              <option value="1">Today</option>
-              <option value="7">Last 7 days</option>
-            </select>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm fleet-data-download"
-              onClick={() => download(rows, exportDays)}
-              disabled={!data}
-            >
-              Download Excel
-            </button>
+            <span className="fleet-data-export">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => download(rows, exportDays)}
+                disabled={!data}
+              >
+                Download Excel
+              </button>
+              <select
+                className="input fleet-data-span"
+                aria-label="What the Excel file covers"
+                value={exportDays}
+                onChange={(e) => setExportDays(e.target.value === "7" ? 7 : 1)}
+              >
+                <option value="1">Today</option>
+                <option value="7">Last 7 days</option>
+              </select>
+            </span>
             <div className="fleet-data-units" role="group" aria-label="Units">
               {(["imperial", "metric"] as const).map((u) => (
                 <button

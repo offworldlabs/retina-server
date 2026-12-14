@@ -1,6 +1,6 @@
 /**
  * The Fleet Data rows' sources, fetched together. Shared by the Fleet Data
- * page and Fleet Analytics, which reads the same nodes.
+ * page and Fleet Visualization, which reads the same nodes.
  */
 
 import { api } from "../../../api/client";
@@ -10,8 +10,8 @@ import type { FleetDataSources, FleetNotes, NodeAnalytics, NodeReportRow, RadarN
 
 /** One request per source. The fleet read is the page; any other that fails
  *  leaves its columns blank and is named, not fatal. */
-export async function loadFleetData({ issues: withIssues = false } = {}): Promise<FleetDataSources> {
-  const [fleet, reports, nodes, analytics, performance, notes, issues] =
+export async function loadFleetData({ issues: withIssues = false, days: withDays = false } = {}): Promise<FleetDataSources> {
+  const [fleet, reports, nodes, analytics, performance, notes, issues, history] =
     await Promise.allSettled([
       api.adminFleet() as Promise<AdminFleet>,
       api.adminNodeReports() as Promise<NodeReportRow[]>,
@@ -21,6 +21,7 @@ export async function loadFleetData({ issues: withIssues = false } = {}): Promis
       api.adminFleetData() as Promise<FleetNotes>,
       // Only where the page shows them: the pages that list issues read them themselves.
       withIssues ? (api.adminFleetIssues() as Promise<FleetIssues>) : Promise.resolve(null),
+      withDays ? (api.adminFleetHistory() as Promise<{ days?: FleetDataSources["days"] }>) : Promise.resolve(null),
     ]);
   if (fleet.status === "rejected") throw fleet.reason;
   const failed: string[] = [];
@@ -35,6 +36,7 @@ export async function loadFleetData({ issues: withIssues = false } = {}): Promis
   const perf = ok(performance, "performance");
   const written = ok(notes, "the hand-kept details");
   const found = ok(issues, "the issues");
+  const record = ok(history, "the daily record");
   return {
     fleet: fleet.value,
     reports: Array.isArray(reportRows) ? reportRows : null,
@@ -48,6 +50,7 @@ export async function loadFleetData({ issues: withIssues = false } = {}): Promis
         }
       : null,
     issues: Array.isArray(found?.issues) ? found.issues : null,
+    days: Array.isArray(record?.days) ? record.days : null,
     failed,
   };
 }

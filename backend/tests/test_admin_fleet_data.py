@@ -12,8 +12,9 @@ import time
 import pytest
 
 from core import runtime_config, users
+from core.nodes import Node
 from core.users import ACCESS_ASSERTION_HEADER
-from services import fleet_data
+from services import fleet_data, node_auth
 
 OPERATOR = "operator@example.com"
 ASSERTION = "an-access-assertion"
@@ -524,3 +525,174 @@ class TestIssuesImport:
 
     def test_needs_an_administrator(self, node_client):
         assert node_client.post(self.URL, json=self.SEED).status_code == 401
+
+
+class TestFleetCheckSync:
+    """One run of the fleet check, laid over the issues on file."""
+
+    URL = "/api/admin/fleet-issues/sync"
+    DAY = "2026-12-14"
+    ELSEWHERE = "ret5e6f7a8b"  # a node only the fleet check knows
+
+    def run(self, *issues, **more):
+        return {"date": self.DAY, "issues": list(issues), **more}
+
+    def item(self, issue, node=NODE, severity="Low", **more):
+        return {"node_id": node, "issue": issue, "severity": severity, **more}
+
+    def send(self, client, body):
+        return client.post(self.URL, json=body, headers=AS_ADMIN)
+
+    def on_file(self):
+        return {issue["id"]: issue for issue in fleet_data.issues()["issues"]}
+
+    def seed(self, tmp_path, *issues, **lists):
+        (tmp_path / fleet_data.ISSUES_FILE_NAME).write_text(json.dumps({"issues": list(issues)} | lists))
+
+    @pytest.fixture
+    async def heard(self, node_session):
+        """NODE is one the server hears from."""
+        node_session.add(Node(node_id=NODE, node_ref=node_auth.mint_node_ref()))
+        await node_session.commit()
+
+    def test_opens_what_the_run_has_and_the_file_does_not(self, node_client):
+        tunnel = self.item(
+            "Cloudflare tunnel down", known=True, detail="Down.", follow_up="Asked.", occurred="2026-12-01"
+        )
+
+        r = self.send(node_client, self.run(tunnel))
+
+        assert r.status_code == 200, r.text
+        assert r.json() == {"opened": 1, "kept": 0, "closed": 0, "left": 0}
+        assert self.on_file() == {
+            f"{NODE}-cloudflare-tunnel-down-2026-12-01": {
+                "id": f"{NODE}-cloudflare-tunnel-down-2026-12-01",
+                "node_id": NODE,
+                "issue": "Cloudflare tunnel down",
+                "status": "Open",
+                "severity": "Low",
+                "known": True,
+                "detail": "Down.",
+                "follow_up": "Asked.",
+                "created": self.DAY,
+                "occurred": "2026-12-01",
+                "last_seen": self.DAY,
+                "source": "check",
+            }
+        }
+
+    def test_keeps_going_what_both_have_and_takes_the_runs_rating(self, node_client, tmp_path):
+        old = {
+            "id": "a",
+            "node_id": NODE,
+            "issue": "No name tag",
+            "status": "Open",
+            "severity": "Low",
+            "follow_up": "Mine.",
+        }
+        self.seed(tmp_path, old)
+
+        r = self.send(node_client, self.run(self.item("No name tag", severity="Info", known=True, follow_up="Theirs.")))
+
+        assert r.json() == {"opened": 0, "kept": 1, "closed": 0, "left": 0}
+        issue = self.on_file()["a"]
+        assert (issue["severity"], issue["known"], issue["last_seen"]) == ("Info", True, self.DAY)
+        assert issue["follow_up"] == "Mine."
+
+    def test_an_issue_edited_on_the_page_keeps_its_severity_and_mark(self, node_client, tmp_path):
+        self.seed(tmp_path, {"id": "a", "node_id": NODE, "issue": "No name tag", "status": "Open", "severity": "Low"})
+        fleet_data.update_issue("a", {"severity": "High", "known": True}, OPERATOR)
+
+        self.send(node_client, self.run(self.item("No name tag", severity="Info")))
+
+        issue = self.on_file()["a"]
+        assert (issue["severity"], issue["known"], issue["last_seen"]) == ("High", True, self.DAY)
+
+    def test_closes_what_the_run_no_longer_has(self, node_client, tmp_path):
+        self.seed(
+            tmp_path,
+            {"id": "gone", "node_id": NODE, "issue": "Cloudflare tunnel down", "status": "Open", "severity": "Low"},
+            {
+                "id": "done",
+                "node_id": NODE,
+                "issue": "Setup wizard pending",
+                "status": "Closed",
+                "closed_on": "2026-11-01",
+            },
+        )
+
+        r = self.send(node_client, self.run(self.item("No name tag")))
+
+        assert r.json() == {"opened": 1, "kept": 0, "closed": 1, "left": 0}
+        issues = self.on_file()
+        assert (issues["gone"]["status"], issues["gone"]["closed_on"]) == ("Closed", self.DAY)
+        assert issues["done"]["closed_on"] == "2026-11-01"
+
+    async def test_what_the_server_judges_itself_is_left_alone_both_ways(self, node_client, tmp_path, heard):
+        mine = {
+            "id": "s",
+            "node_id": NODE,
+            "issue": "Tracker: no tracks",
+            "status": "Open",
+            "severity": "Medium",
+            "source": "server",
+        }
+        acked = {"id": "k", "node_id": NODE, "issue": "Acknowledged: Offline", "status": "Open", "severity": "Info"}
+        self.seed(tmp_path, mine, acked)
+
+        r = self.send(node_client, self.run(self.item("Check-in overdue"), self.item("No name tag")))
+
+        assert r.json() == {"opened": 1, "kept": 0, "closed": 0, "left": 1}
+        issues = self.on_file()
+        assert (issues["s"]["status"], issues["k"]["status"]) == ("Open", "Open")
+        assert [i["issue"] for i in issues.values()] == ["Tracker: no tracks", "Acknowledged: Offline", "No name tag"]
+
+    async def test_those_kinds_on_a_node_the_server_does_not_hear_from_are_the_runs(self, node_client, heard):
+        r = self.send(node_client, self.run(self.item("Offline", node=self.ELSEWHERE, severity="Medium")))
+
+        assert r.json() == {"opened": 1, "kept": 0, "closed": 0, "left": 0}
+
+    def test_the_same_node_and_kind_twice_in_a_run_is_one_issue(self, node_client):
+        r = self.send(node_client, self.run(self.item("Stale open deployment"), self.item("Stale open deployment")))
+
+        assert r.json()["opened"] == 1 and len(self.on_file()) == 1
+
+    def test_sending_a_run_twice_changes_nothing_more(self, node_client):
+        run = self.run(self.item("No name tag"), self.item("Cloudflare tunnel down"))
+        self.send(node_client, run)
+        before = fleet_data.issues()
+
+        assert self.send(node_client, run).json() == {"opened": 0, "kept": 2, "closed": 0, "left": 0}
+        assert fleet_data.issues() == before
+
+    def test_brings_the_rules_where_the_run_has_them_and_keeps_them_where_not(self, node_client):
+        rules = [{"nodes": [NODE], "rule": "At most Low.", "max_severity": "Low"}]
+        self.send(node_client, self.run(self.item("No name tag"), rules=rules))
+        self.send(node_client, self.run(self.item("No name tag")))
+
+        assert fleet_data.issues()["rules"] == rules
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"issues": [{"node_id": NODE, "issue": "Offline", "severity": "Low"}]},
+            {"date": "today", "issues": [{"node_id": NODE, "issue": "Offline", "severity": "Low"}]},
+            {"date": "2026-12-14", "issues": []},
+            {"date": "2026-12-14", "issues": [{"node_id": NODE, "issue": "Offline"}]},
+            {
+                "date": "2026-12-14",
+                "issues": [{"node_id": NODE, "issue": "Offline", "severity": "Low", "status": "Closed"}],
+            },
+            {"date": "2026-12-14", "issues": [{"issue": "Offline", "severity": "Low"}]},
+            [],
+        ],
+    )
+    def test_refuses_what_is_not_a_run_and_writes_nothing(self, node_client, tmp_path, body):
+        self.seed(tmp_path, {"id": "a", "node_id": NODE, "issue": "No name tag", "status": "Open", "severity": "Low"})
+        before = (tmp_path / fleet_data.ISSUES_FILE_NAME).read_text()
+
+        assert self.send(node_client, body).status_code == 422
+        assert (tmp_path / fleet_data.ISSUES_FILE_NAME).read_text() == before
+
+    def test_needs_an_administrator(self, node_client):
+        assert node_client.post(self.URL, json=self.run(self.item("No name tag"))).status_code == 401

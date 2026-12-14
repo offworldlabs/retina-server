@@ -120,11 +120,45 @@ class TestDayRecords:
         assert (quiet["issues"], quiet["issues_info"]) == (1, 1)
         assert "cpuPct" not in quiet and "errors24h" not in quiet and "node_state" not in quiet
 
+    def test_a_node_that_checked_in_but_sent_no_data_is_up(self):
+        rows = [row(QUIET, "ndequiet", first_seen_at=T - 40 * DAY, last_seen_at=T - 60)]
+
+        quiet = records(rows=rows)[QUIET]
+
+        assert (quiet["state"], quiet["availability24h"]) == ("ok", 0.0)
+
+    def test_a_node_never_seen_goes_by_whether_any_data_arrived(self):
+        rows = [row(UP, "ndeup"), row(QUIET, "ndequiet")]
+
+        got = records(rows=rows)
+
+        assert (got[UP]["state"], got[QUIET]["state"]) == ("ok", "down")
+
     def test_without_analytics_the_last_time_it_was_seen_decides(self):
         got = records(analytics={})
 
         assert (got[UP]["state"], got[QUIET]["state"]) == ("ok", "down")
         assert "availability24h" not in got[UP]
+
+    def test_the_days_errors_are_added_up_from_one_write_to_the_next(self):
+        assert "errors_day" not in records()[UP]
+        assert records(since=T - 2 * 3600)[UP]["errors_day"] == 1
+        assert records(since=T - 1800)[UP]["errors_day"] == 0
+        assert records(since=T - 2 * 3600, so_far={UP: {"errors_day": 40}})[UP]["errors_day"] == 41
+        assert "errors_day" not in records(since=T - 2 * 3600)[QUIET]
+
+    def test_a_write_that_finds_every_error_new_marks_the_count_as_a_least(self):
+        def report(count, age):
+            at = datetime.fromtimestamp(T - age, UTC).isoformat()
+            return [REPORTS[0] | {"errors": [{"at": at, "message": "x"}] * count}]
+
+        full = fleet_history.ERRORS_KEPT
+        turned_over = records(since=T - 3600, reports=report(full, 60))[UP]
+        assert (turned_over["errors_day"], turned_over["errors_day_floor"]) == (full, 1)
+        assert "errors_day_floor" not in records(since=T - 3600, reports=report(full - 1, 60))[UP]
+        assert "errors_day_floor" not in records(since=T - 3600, reports=report(full, 2 * 3600))[UP]
+        kept = records(since=T - 2 * 3600, so_far={UP: {"errors_day": 64, "errors_day_floor": 1}})[UP]
+        assert (kept["errors_day"], kept["errors_day_floor"]) == (65, 1)
 
     def test_the_days_share_of_a_running_total_is_what_it_grew_by(self):
         got = records(previous={UP: {"tracks": 1000, "detections": 49_000}})[UP]

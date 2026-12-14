@@ -1,4 +1,4 @@
-"""The fleet's daily record: one entry per node per UTC day, for Fleet Analytics.
+"""The fleet's daily record: one entry per node per UTC day, for Fleet Visualization.
 
 ``day_records`` turns what the server holds about each node at the end of a day
 into that day's entry, and ``record`` reads those things and writes the entries
@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core import state
 from services import fleet_data, fleet_issue_rules
 from services.fleet import build_fleet
-from services.node_report_store import all_reports
+from services.node_report_store import ERRORS_KEPT, all_reports
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,13 @@ def _seconds(moment: Any) -> float | None:
         except ValueError:
             return None
     return _number(moment)
+
+
+def _grown(total: float | None, before: Any) -> float | None:
+    """What a running total grew by since the entry before; none where there is
+    no earlier total, or it went down (a node re-registered)."""
+    earlier = _number(before)
+    return total - earlier if total is not None and earlier is not None and total >= earlier else None
 
 
 def open_counts(issues: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
@@ -76,17 +83,26 @@ def day_records(
     issues: Iterable[Mapping[str, Any]],
     previous: Mapping[str, Mapping[str, Any]],
     now: float,
+    since: float | None = None,
+    so_far: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each node's entry for the 24 hours ending at `now` (epoch seconds).
 
     `rows` are the fleet's (services.fleet.build_fleet), `reports` the nodes'
     own last reports, `analytics` the published per-node analytics keyed by
     node_ref, `issues` the fleet's issues, and `previous` the last entry each
-    node has, for the day's share of its running totals.
+    node has, for the day's share of its running totals. `so_far` is the entry
+    each node already has for this day and `since` when that was written (or
+    when the day began), for the day's count of errors.
 
     ``state`` is "down" for a node the server did not hear from in those 24
-    hours and "ok" for one it did; how much of the day it was up is
-    ``availability24h``. Whether an issue was open is not recorded here: the
+    hours and "ok" for one it did, whether or not it sent any data; how much
+    of the day its data arrived is ``availability24h``.
+
+    ``errors_day`` is the errors the node reported in the day, added up write
+    by write, since the server holds only each node's last few. Where a write
+    found every one it holds to be new, more may have come and gone between
+    writes, and ``errors_day_floor`` marks the count as a least. Whether an issue was open is not recorded here: the
     page reads that from the issues themselves. A key is left out where the
     server has nothing for it.
     """
@@ -103,19 +119,22 @@ def day_records(
         health, versions = report.get("health") or {}, report.get("versions") or {}
         last_seen, first_seen = _seconds(row.get("last_seen_at")), _seconds(row.get("first_seen_at"))
         share = _number(metrics.get("availability_24h"))
-        heard = share > 0 if share is not None else last_seen is not None and last_seen >= now - DAY_S
+        # Heard from is the node checking in, not its data arriving: one that
+        # checks in and sends nothing is up, with a day of no output.
+        heard = last_seen >= now - DAY_S if last_seen is not None else bool(share)
         tracks, detections = _number(metrics.get("total_tracks")), _number(metrics.get("total_detections"))
         before = previous.get(node_id) or {}
-        errors = [e for e in report.get("errors") or [] if (_seconds(e.get("at")) or 0) >= now - DAY_S]
+        times = [_seconds(e.get("at")) or 0.0 for e in report.get("errors") or []]
+        errors = [at for at in times if at >= now - DAY_S]
+        already = (so_far or {}).get(node_id) or {}
+        start = now if since is None else since
+        fresh = sum(1 for at in times if start < at <= now)
+        errors_day = None if since is None or not report else int(_number(already.get("errors_day")) or 0) + fresh
+        # Every error held being new means the list turned over since the last write.
+        floor = bool(already.get("errors_day_floor")) or (len(times) >= ERRORS_KEPT and fresh == len(times))
         counts = open_by_node.get(node_id, {})
         disk = _number(health.get("disk_free_mb"))
         week = _number(metrics.get("availability_7d"))
-
-        def day_share(total: float | None, key: str, before: Mapping[str, Any] = before) -> float | None:
-            # What the running total grew by since the last entry; none where
-            # there is no earlier total, or it went down (a node re-registered).
-            earlier = _number(before.get(key))
-            return total - earlier if total is not None and earlier is not None and total >= earlier else None
 
         record: dict[str, Any] = {
             "state": "ok" if heard else "down",
@@ -124,10 +143,12 @@ def day_records(
             "daysSinceFirstOnline": None if first_seen is None else int((now - first_seen) // DAY_S),
             "tracks": tracks,
             "detections": detections,
-            "tracks_day": day_share(tracks, "tracks"),
-            "detections_day": day_share(detections, "detections"),
+            "tracks_day": _grown(tracks, before.get("tracks")),
+            "detections_day": _grown(detections, before.get("detections")),
             "avgSnr": _number(metrics.get("avg_snr")),
             "errors24h": len(errors) if report else None,
+            "errors_day": errors_day,
+            "errors_day_floor": 1 if floor and errors_day is not None else None,
             "cpuPct": _number(health.get("cpu_pct")),
             "tempC": _number(health.get("temp_c")),
             "diskFreeGb": None if disk is None else round(disk / 1024, 1),
@@ -199,8 +220,14 @@ async def record(session: AsyncSession, now: datetime, date: str | None = None, 
         logger.warning("fleet history: the published analytics could not be read; recording without them")
         analytics = {}
     issues = fleet_data.issues()["issues"]
-    previous = _latest_entries(fleet_data.history()["days"], date)
-    records = day_records(fleet["rows"], reports, analytics, issues, previous, now.timestamp())
+    days = fleet_data.history()["days"]
+    previous = _latest_entries(days, date)
+    today = next((day for day in days if day.get("date") == date), None) or {}
+    # The day's errors are counted from its last write, or from its start.
+    since = _seconds(today.get("recorded_at")) or datetime.fromisoformat(date).replace(tzinfo=UTC).timestamp()
+    records = day_records(
+        fleet["rows"], reports, analytics, issues, previous, now.timestamp(), since, today.get("nodes") or {}
+    )
     if check:
         changed = check_issues(date, records, fleet["rows"], now.timestamp())
         if changed is not None:

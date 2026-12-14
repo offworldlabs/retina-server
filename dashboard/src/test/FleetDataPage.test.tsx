@@ -11,6 +11,7 @@ vi.mock("../api/client", () => ({
     adminFleetPerformance: vi.fn(),
     adminFleetData: vi.fn(),
     adminFleetIssues: vi.fn(),
+    adminFleetHistory: vi.fn(),
     adminUpdateFleetData: vi.fn(),
   },
 }));
@@ -221,6 +222,48 @@ describe("the Fleet Data rows", () => {
     expect(up!.lastError).toBe("POST unreachable");
   });
 
+  describe("a node's errors", () => {
+    const at = (ago: number) => new Date((now - ago) * 1000).toISOString();
+    const withErrors = (errors: { at: string; message: string }[], days: FleetDataSources["days"] = null) =>
+      buildRows({ ...SOURCES, reports: [{ ...SOURCES.reports![0]!, errors }], days }, now)[0]!;
+    const many = (count: number, ago: number) => Array.from({ length: count }, () => ({ at: at(ago), message: "x" }));
+
+    it("is an exact count while the server holds fewer than it keeps", () => {
+      expect(up).toMatchObject({ errors24h: 1, errorsFloor: false, errorsWeek: 2, errorsWeekFloor: false });
+      expect(withErrors(many(63, 60))).toMatchObject({ errors24h: 63, errorsFloor: false });
+    });
+
+    it("is a least once every error held is inside the day", () => {
+      expect(withErrors(many(64, 60))).toMatchObject({ errors24h: 64, errorsFloor: true, errorsWeekFloor: true });
+      // Held to the full, but reaching back past the day: the day's count is all of them.
+      const older = [...many(4, 2 * DAY), ...many(60, 60)];
+      expect(withErrors(older)).toMatchObject({ errors24h: 60, errorsFloor: false, errorsWeek: 64, errorsWeekFloor: true });
+    });
+
+    it("adds up the daily record's counts for the week, where there are any", () => {
+      const day = (date: string, entry: Record<string, unknown>) => ({ date, nodes: { ret1111: entry } });
+      const days = [
+        day("2026-11-29", { errors_day: 1000 }),
+        ...["30", "01", "02", "03", "04", "05"].map((d, i) => day(`2026-1${i ? 2 : 1}-${d}`, { errors_day: 50 })),
+        day("2026-12-06", { state: "ok" }),
+        day("2026-12-07", { errors_day: 90 }),
+      ];
+      // The last seven days on record, the one with no count left out: 5 x 50 + 90.
+      expect(withErrors(many(64, 60), days)).toMatchObject({ errorsWeek: 340, errorsWeekFloor: true });
+      const floored = [...days.slice(0, -1), day("2026-12-07", { errors_day: 90, errors_day_floor: 1 })];
+      expect(withErrors(many(3, 60), floored)).toMatchObject({ errorsWeek: 340, errorsWeekFloor: true });
+      expect(withErrors(many(3, 60), days)).toMatchObject({ errorsWeek: 340, errorsWeekFloor: false });
+    });
+  });
+
+  it("does not say what a node is doing from a report older than a day", () => {
+    const stale = { ...SOURCES.reports![0]!, received_at: new Date((now - 2 * DAY) * 1000).toISOString() };
+    const fresh = { ...stale, received_at: new Date((now - 60) * 1000).toISOString() };
+    expect(buildRows({ ...SOURCES, reports: [stale] }, now)[0]!.state).toBeNull();
+    expect(buildRows({ ...SOURCES, reports: [fresh] }, now)[0]!.state).toBe("streaming");
+    expect(up!.state).toBe("streaming");
+  });
+
   it("leaves a node no source spoke of unknown, never zero", () => {
     expect(down).toMatchObject({ state: null, tracks: null, errors24h: null, cpuPct: null, areaSqMi: null });
   });
@@ -280,19 +323,19 @@ describe("the Excel sheet", () => {
   });
 
   it("carries every error behind a node's count, its time first", () => {
-    const listed = sheet.rows[0]![at("All Errors (24 h)")] as string;
+    const listed = sheet.rows[0]![at("Latest Errors (24 h, up to 64)")] as string;
     expect(listed).toBe(`${rows[0]!.errors[0]!.at.slice(0, 19).replace("T", " ")} UTC  POST unreachable`);
-    expect(sheet.rows[1]![at("All Errors (24 h)")]).toBeNull();
+    expect(sheet.rows[1]![at("Latest Errors (24 h, up to 64)")]).toBeNull();
   });
 
   it("covers a week of errors when asked, and says so in its headers and its name", () => {
     const old = { at: new Date((now - 3 * 86400) * 1000).toISOString(), message: "older" };
-    const held = rows.map((r, i) => (i === 0 ? { ...r, errorsHeld: [old, ...r.errors] } : r));
+    const held = rows.map((r, i) => (i === 0 ? { ...r, errorsHeld: [old, ...r.errors], errorsWeek: 2 } : r));
     const week = fleetSheet(held, NOW, 7);
     const col = (header: string) => week.headers.indexOf(header);
     expect(col("Errors (24 h)")).toBe(-1);
     expect(week.rows[0]![col("Errors (7 d)")]).toBe(2);
-    expect((week.rows[0]![col("All Errors (7 d)")] as string).split("\n")).toHaveLength(2);
+    expect((week.rows[0]![col("Latest Errors (7 d, up to 64)")] as string).split("\n")).toHaveLength(2);
     expect(week.title).toContain("errors over the last 7 days");
     expect(fleetFileName(NOW, 7)).toMatch(/_7d\.xlsx$/);
     // Today's keeps to the last 24 hours.
@@ -305,7 +348,7 @@ describe("the Excel sheet", () => {
     const quiet = rows.map((r, i) => (i === 0 ? { ...r, errors: [], errors24h: 0, lastError: null, errorsHeld: [old] } : r));
     const week = fleetSheet(quiet, NOW, 7);
     expect(week.rows[0]![week.headers.indexOf("Latest Error")]).toBe("older");
-    expect(week.rows[0]![week.headers.indexOf("All Errors (7 d)")]).toContain("older");
+    expect(week.rows[0]![week.headers.indexOf("Latest Errors (7 d, up to 64)")]).toContain("older");
     expect(fleetSheet(quiet, NOW).rows[0]![at("Latest Error")]).toBeNull();
     // With one today as well, both sheets give today's.
     const held = rows.map((r, i) => (i === 0 ? { ...r, errorsHeld: [old, ...r.errors] } : r));
@@ -326,12 +369,23 @@ describe("the Excel sheet", () => {
     for (const row of sheet.rows) expect(row).toHaveLength(sheet.headers.length);
   });
 
-  it("writes numbers as numbers and moments as UTC text", () => {
+  it("writes a count the server could not hold all of as a least", () => {
+    const capped = rows.map((r, i) =>
+      i === 0 ? { ...r, errors24h: 64, errorsFloor: true, errorsWeek: 410, errorsWeekFloor: true } : r,
+    );
+    expect(fleetSheet(capped, NOW).rows[0]![at("Errors (24 h)")]).toBe("64+");
+    const week = fleetSheet(capped, NOW, 7);
+    expect(week.rows[0]![week.headers.indexOf("Errors (7 d)")]).toBe("410+");
+    const exact = rows.map((r, i) => (i === 0 ? { ...r, errorsWeek: 410 } : r));
+    expect(fleetSheet(exact, NOW, 7).rows[0]![week.headers.indexOf("Errors (7 d)")]).toBe(410);
+  });
+
+  it("writes numbers as numbers and moments as dates", () => {
     const [up, down] = sheet.rows;
     expect(up![at("% Online (24 h)")]).toBe(99.3);
     expect(up![at("MHz")]).toBe(213);
     expect(up![at("Disk Free (GB)")]).toBe(15.2);
-    expect(up![at("Last Seen (UTC)")]).toBe("2026-12-07 11:59");
+    expect(up![at("Last Seen (UTC)")]).toEqual(new Date("2026-12-07T11:59:30Z"));
     expect(down![at("Tracks (all time)")]).toBeNull();
   });
 
@@ -353,6 +407,24 @@ describe("the Excel sheet", () => {
     }
     expect(text).toContain("<t xml:space=\"preserve\">Birchwood B</t>");
     expect(text).toContain('<pane xSplit="3" ySplit="3" topLeftCell="D4"');
+  });
+
+  it("writes a moment as a date Excel can sort, shown in UTC to the minute", () => {
+    const text = new TextDecoder().decode(
+      workbook({
+        name: "S",
+        title: "t",
+        groups: [{ name: "G", span: 2 }],
+        headers: ["When", "Never"],
+        rows: [[new Date("2026-12-14T12:00:00Z"), new Date("nonsense")]],
+        frozenColumns: 1,
+      }),
+    );
+    // 2026-12-14 is day 46,370 as Excel counts, and noon is half of one.
+    expect(text).toContain('<c r="A4" s="3"><v>46370.5</v></c>');
+    expect(text).not.toContain('r="B4"');
+    expect(text).toContain('<numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/>');
+    expect(text).toContain('<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>');
   });
 
   it("escapes what XML would read as markup", () => {
@@ -394,6 +466,7 @@ describe("the Fleet Data page", () => {
     vi.mocked(api.adminFleetPerformance).mockResolvedValue({ nodes: SOURCES.performance! });
     vi.mocked(api.adminFleetData).mockResolvedValue(SOURCES.notes);
     vi.mocked(api.adminFleetIssues).mockResolvedValue({ issues: ISSUES });
+    vi.mocked(api.adminFleetHistory).mockResolvedValue({ releases: [], days: [] });
     vi.mocked(api.adminUpdateFleetData).mockResolvedValue({ node_id: "ret1111", entry: {} });
   });
 
@@ -542,6 +615,20 @@ describe("the Fleet Data page", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
 
     expect((await within(screen.getByRole("dialog")).findByRole("alert")).textContent).toContain("Not saved: type must be");
+  });
+
+  it("marks an error count the server could not hold all of as a least", async () => {
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    const errors = Array.from({ length: 64 }, () => ({ at: recent, message: "x" }));
+    vi.mocked(api.adminNodeReports).mockResolvedValue([{ ...SOURCES.reports![0]!, errors }]);
+    await open();
+    expect(screen.getByRole("button", { name: /^64 errors on ret1111/ }).textContent).toBe("64+");
+  });
+
+  it("puts what the Excel file covers right beside its button", async () => {
+    await open();
+    const button = screen.getByRole("button", { name: "Download Excel" });
+    expect(button.nextElementSibling).toBe(screen.getByLabelText("What the Excel file covers"));
   });
 
   describe("retiring a node", () => {

@@ -11,8 +11,8 @@ interface Props {
   onFailed: (reason: string) => void;
 }
 
-/** A button that sends a JSON file kept elsewhere to the server: the fleet's
- *  history or its issues from before the server kept its own. */
+/** A button that sends a JSON file kept elsewhere to the server, such as a
+ *  run of the fleet check. */
 export function ImportFile({ label, className, send, onDone, onFailed }: Props) {
   const chooser = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -29,7 +29,7 @@ export function ImportFile({ label, className, send, onDone, onFailed }: Props) 
       }
       onDone(await send(document));
     } catch (error) {
-      onFailed(`Not imported: ${error instanceof Error ? error.message : String(error)}`);
+      onFailed(`Not sent: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setBusy(false);
       // So the same file can be chosen again.
@@ -49,7 +49,7 @@ export function ImportFile({ label, className, send, onDone, onFailed }: Props) 
         onChange={(e) => void take(e.target.files?.[0])}
       />
       <button type="button" className={className} onClick={() => chooser.current?.click()} disabled={busy}>
-        {busy ? "Importing…" : label}
+        {busy ? "Sending…" : label}
       </button>
     </>
   );

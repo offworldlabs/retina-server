@@ -1,7 +1,7 @@
 """Records the fleet's day: the day in progress every hour, and each day as it ends.
 
 One entry per node per UTC day into the fleet history file, which the admin
-console's Fleet Analytics page reads (services.fleet_history). Every hour the
+console's Fleet Visualization page reads (services.fleet_history). Every hour the
 day in progress is written again from the server's rolling figures, and a
 minute past midnight UTC the day that ended is written for the last time. It
 reads what the admin routes read and writes that one runtime file: no node,

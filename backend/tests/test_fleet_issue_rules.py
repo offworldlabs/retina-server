@@ -149,7 +149,7 @@ class TestOutput:
     def test_no_detections_in_a_day_it_was_up_is_no_data(self):
         found, clear = assess({A: FINE | {"detections_day": 0.0, "tracks_day": 0.0}})
 
-        assert found[(A, rules.NO_DATA)] == Finding("Medium", "Online 100% of the day with no detections.")
+        assert found[(A, rules.NO_DATA)] == Finding("Medium", "Checked in during the day and sent no detections.")
         assert (A, rules.NO_TRACKS) in clear
 
     def test_detections_and_no_tracks_is_no_tracks(self):
@@ -163,15 +163,25 @@ class TestOutput:
 
         assert {(A, rules.NO_DATA), (A, rules.NO_TRACKS)} <= clear
 
+    def test_a_node_that_checked_in_and_sent_nothing_is_no_data_however_little_it_was_up(self):
+        found, _ = assess({A: FINE | {"availability24h": 0.0, "detections_day": 0.0, "tracks_day": 0.0}})
+
+        assert found[(A, rules.NO_DATA)].severity == "Medium"
+
+    def test_tracks_are_not_judged_on_a_day_its_data_mostly_did_not_arrive(self):
+        found, clear = assess({A: FINE | {"availability24h": 49.0, "tracks_day": 0.0}})
+
+        assert (A, rules.NO_TRACKS) not in found and (A, rules.NO_TRACKS) not in clear
+        assert (A, rules.NO_DATA) in clear
+
     @pytest.mark.parametrize(
         "record",
         [
-            FINE | {"availability24h": 49.0, "detections_day": 0.0},
             FINE | {"state": "down", "detections_day": 0.0},
             {key: value for key, value in FINE.items() if key != "detections_day"},
         ],
     )
-    def test_is_not_judged_when_mostly_down_or_with_no_days_figure(self, record):
+    def test_is_not_judged_when_down_or_with_no_days_figure(self, record):
         found, clear = assess({A: record})
 
         assert not any(kind in (rules.NO_DATA, rules.NO_TRACKS) for _, kind in [*found, *clear])
