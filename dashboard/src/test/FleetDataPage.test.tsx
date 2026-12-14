@@ -12,6 +12,7 @@ vi.mock("../api/client", () => ({
     adminFleetData: vi.fn(),
     adminFleetIssues: vi.fn(),
     adminFleetHistory: vi.fn(),
+    adminFleetMender: vi.fn(),
     adminUpdateFleetData: vi.fn(),
   },
 }));
@@ -21,12 +22,16 @@ import { forgetKept } from "../pages/admin/fleetData/kept";
 import FleetDataPage from "../pages/admin/FleetDataPage";
 import { consoleRoutes } from "../routes";
 import {
+  MENDER_FRESH_S,
   buildRows,
   errorsText,
   polygonAreaSqMi,
+  preferMender,
   summarise,
   type FleetDataSources,
+  type MenderDevice,
 } from "../pages/admin/fleetData/fleetData";
+import { loadFleetData } from "../pages/admin/fleetData/load";
 import { fleetFileName, fleetSheet } from "../pages/admin/fleetData/exportSheet";
 import { columnName, workbook, zip } from "../pages/admin/fleetData/xlsx";
 import type { AdminFleet, AdminFleetRow } from "../types";
@@ -83,6 +88,30 @@ const FLEET: AdminFleet = {
   counts: { both: 0, registry_only: 3, mender_only: 0 },
   rows: [UP, DOWN, RETIRED],
 };
+
+/** A device as Mender knows it, reported ten minutes ago. */
+const mender = (node_id: string | null, more: Partial<MenderDevice> = {}): MenderDevice => ({
+  mender_device_id: `dev-${node_id}`,
+  node_id,
+  status: "accepted",
+  last_checkin_at: new Date((now - 600) * 1000).toISOString(),
+  inventory_updated_at: new Date((now - 900) * 1000).toISOString(),
+  os_version: "v0.20.0",
+  retina_node: "retina-node-v0.4.9.0",
+  artifact_name: "owl-os-pi5-v0.20.0",
+  device_type: "pi5-v3-arm64",
+  update_poll_s: 60,
+  inventory_poll_s: 600,
+  deployments_failed: 1,
+  last_deployment_artifact: "owl-os-pi5-v0.20.0",
+  last_deployment_status: "success",
+  last_deployment_at: "2026-11-29T17:45:26Z",
+  last_failure_artifact: "retina-node-v0.4.3.0",
+  last_failure_at: "2026-08-10T09:00:00Z",
+  last_failure_reason: "Unexpected status code while fetching artifact",
+  reported_at: new Date((now - 600) * 1000).toISOString(),
+  ...more,
+});
 
 const SOURCES: FleetDataSources = {
   fleet: FLEET,
@@ -280,6 +309,78 @@ describe("the Fleet Data rows", () => {
     expect(row!.menderStatus).toBe("accepted");
   });
 
+  it("prefers Mender's word while it is fresh, then the node's own, then Mender's old one", () => {
+    expect(preferMender("v2", "fresh", "v2")).toEqual({ value: "v2", source: "mender", nodeSays: null });
+    expect(preferMender("v2", "fresh", null)).toEqual({ value: "v2", source: "mender", nodeSays: null });
+    expect(preferMender(null, "fresh", "v1")).toEqual({ value: "v1", source: "node", nodeSays: null });
+    expect(preferMender(null, "none", "v1")).toEqual({ value: "v1", source: "node", nodeSays: null });
+    expect(preferMender(null, "none", null)).toEqual({ value: null, source: null, nodeSays: null });
+  });
+
+  it("marks a value as shown because Mender's details are out of date, whichever it then shows", () => {
+    expect(preferMender("v2", "stale", "v1")).toEqual({ value: "v1", source: "node-stale", nodeSays: null });
+    expect(preferMender(null, "stale", "v1")).toEqual({ value: "v1", source: "node-stale", nodeSays: null });
+    expect(preferMender("v2", "stale", null)).toEqual({ value: "v2", source: "stale", nodeSays: null });
+  });
+
+  it("keeps Mender's word and carries the node's where the two disagree", () => {
+    expect(preferMender("v2", "fresh", "v1")).toEqual({ value: "v2", source: "mender", nodeSays: "v1" });
+    const reports = [
+      { ...SOURCES.reports![0]!, versions: { owl_os: "v0.19.0", retina_node: "retina-node-v0.4.9.0" } },
+    ];
+    const [row] = buildRows({ ...SOURCES, reports, mender: [mender("ret1111")] }, now);
+    expect(row).toMatchObject({ osVersion: "v0.20.0", osSource: "mender", osNodeSays: "v0.19.0" });
+    // The node agrees on retina-node, so nothing is carried for it.
+    expect(row).toMatchObject({ retinaNode: "retina-node-v0.4.9.0", retinaNodeNodeSays: null });
+  });
+
+  it("reads a node's versions and its last update from Mender", () => {
+    const [row] = buildRows({ ...SOURCES, mender: [mender("ret1111")] }, now);
+    expect(row).toMatchObject({
+      osVersion: "v0.20.0",
+      osSource: "mender",
+      retinaNode: "retina-node-v0.4.9.0",
+      retinaNodeSource: "mender",
+      lastUpdate: "owl-os-pi5-v0.20.0",
+      lastUpdateStatus: "success",
+      lastUpdateAt: Date.parse("2026-11-29T17:45:26Z") / 1000,
+      lastUpdateSource: "mender",
+      failedUpdates: 1,
+      lastFailure: "retina-node-v0.4.3.0: Unexpected status code while fetching artifact",
+      menderCheckin: now - 600,
+      updatePollS: 60,
+      inventoryPollS: 600,
+      menderStatus: "accepted",
+      device: "owl-os-pi5-v0.20.0",
+      deviceType: "pi5-v3-arm64",
+    });
+  });
+
+  it("falls back to what the node sent once Mender's word is out of date", () => {
+    const old = new Date((now - MENDER_FRESH_S - 60) * 1000).toISOString();
+    const reports = [{ ...SOURCES.reports![0]!, versions: { owl_os: "v0.21.0", retina_node: "" } }];
+    const [row] = buildRows({ ...SOURCES, reports, mender: [mender("ret1111", { reported_at: old })] }, now);
+    expect(row).toMatchObject({ osVersion: "v0.21.0", osSource: "node-stale" });
+    // The node did not say, so Mender's old word stands, marked as such.
+    expect(row).toMatchObject({ retinaNode: "retina-node-v0.4.9.0", retinaNodeSource: "stale" });
+    expect(row!.lastUpdateSource).toBe("stale");
+  });
+
+  it("takes the accepted device Mender heard from last where it holds several for a node", () => {
+    const devices = [
+      mender("ret1111", { mender_device_id: "a", os_version: "old", last_checkin_at: "2026-12-01T00:00:00Z" }),
+      mender("ret1111", { mender_device_id: "b", os_version: "new" }),
+      mender("ret1111", { mender_device_id: "c", os_version: "rejected", status: "rejected" }),
+    ];
+    expect(buildRows({ ...SOURCES, mender: devices }, now)[0]!.osVersion).toBe("new");
+  });
+
+  it("adds a node only Mender knows as not registered, after the server's own", () => {
+    const rows = buildRows({ ...SOURCES, mender: [mender("ret9c0d1e2f"), mender(null)] }, now);
+    expect(rows.map((r) => r.nodeId)).toEqual(["ret1111", "ret2222", "ret3333", "ret9c0d1e2f"]);
+    expect(rows[3]).toMatchObject({ serverStatus: "Not registered", menderStatus: "accepted", osVersion: "v0.20.0" });
+  });
+
   it("counts each node's open issues by severity, and names the worst", () => {
     const [first, second] = buildRows({ ...SOURCES, issues: ISSUES }, now);
     expect(first!.openIssues).toEqual({ High: 0, Medium: 1, Low: 2, Info: 0 });
@@ -471,6 +572,7 @@ describe("the Fleet Data page", () => {
     vi.mocked(api.adminFleetData).mockResolvedValue(SOURCES.notes);
     vi.mocked(api.adminFleetIssues).mockResolvedValue({ issues: ISSUES });
     vi.mocked(api.adminFleetHistory).mockResolvedValue({ releases: [], days: [] });
+    vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 0, devices: [] });
     vi.mocked(api.adminUpdateFleetData).mockResolvedValue({ node_id: "ret1111", entry: {} });
   });
 
@@ -489,6 +591,81 @@ describe("the Fleet Data page", () => {
   };
 
   const bodyRows = () => screen.getAllByRole("row").filter((row) => within(row).queryAllByRole("cell").length > 0);
+
+  it("marks a value with where it came from, and explains the dots under the column's ?", async () => {
+    vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111")] });
+    await open();
+    const row = screen.getByText("ret1111").closest("tr")!;
+    const version = within(row).getByText("v0.20.0");
+    const dot = version.parentElement!.querySelector(".fleet-data-source-dot")!;
+    expect(dot.getAttribute("data-from")).toBe("mender");
+    expect(dot.getAttribute("title")).toBe("From Mender.");
+    expect(within(row).getByText("success, 2026-11-29")).toBeTruthy();
+    expect(within(row).getByText("60 s", { exact: false }).closest("td")!.textContent).toBe("60 s10 min");
+    // A cell with a value is not greyed as one still waiting on Mender is.
+    expect(version.closest("td")!.hasAttribute("data-source")).toBe(false);
+    const quiet = screen.getByText("ret2222").closest("tr")!;
+    expect(quiet.querySelectorAll("td[data-source='mender']").length).toBeGreaterThan(0);
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "About OS Version" }));
+    const about = screen.getByRole("tooltip").textContent;
+    expect(about).toContain("Green dotFrom Mender.");
+    expect(about).toContain("Yellow dotFrom the node itself: Mender has nothing for this node.");
+    expect(about).toContain("Orange dotMender's details for the node are out of date.");
+  });
+
+  it("turns the dot red for an OS the node disagrees on, orange for retina-node, and names the node's", async () => {
+    vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111")] });
+    vi.mocked(api.adminNodeReports).mockResolvedValue([
+      { ...SOURCES.reports![0]!, versions: { owl_os: "v0.19.0", retina_node: "retina-node-v0.4.8.0" } },
+    ]);
+    await open();
+    const row = screen.getByText("ret1111").closest("tr")!;
+    const os = within(row).getByText("v0.20.0").parentElement!.querySelector(".fleet-data-source-dot")!;
+    const stack = within(row).getByText("retina-node-v0.4.9.0").parentElement!.querySelector(".fleet-data-source-dot")!;
+    expect([os.getAttribute("data-from"), os.getAttribute("data-level")]).toEqual(["differs", "high"]);
+    expect(os.getAttribute("title")).toBe("Mender and the node disagree. The node says v0.19.0.");
+    expect([stack.getAttribute("data-from"), stack.getAttribute("data-level")]).toEqual(["differs", "medium"]);
+    expect(stack.getAttribute("title")).toBe("Mender and the node disagree. The node says retina-node-v0.4.8.0.");
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "About OS Version" }));
+    expect(screen.getByRole("tooltip").textContent).toContain("Red dotMender and the node disagree.");
+  });
+
+  it("turns the dots orange once Mender's details are out of date, and yellow where Mender has nothing", async () => {
+    const old = new Date((now - MENDER_FRESH_S - 60) * 1000).toISOString();
+    vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111", { reported_at: old })] });
+    vi.mocked(api.adminNodeReports).mockResolvedValue([
+      { ...SOURCES.reports![0]!, versions: { owl_os: "v0.21.0", retina_node: "" } },
+      { ...SOURCES.reports![0]!, node_id: "ret2222", versions: { owl_os: "v0.18.0", retina_node: "" } },
+    ]);
+    await open();
+    const dotOf = (shown: string) =>
+      screen.getByText(shown).parentElement!.querySelector(".fleet-data-source-dot")!;
+    // The node's word, shown because Mender's is out of date: orange.
+    expect(dotOf("v0.21.0").getAttribute("data-from")).toBe("node-stale");
+    expect(dotOf("v0.21.0").getAttribute("title")).toBe(
+      "Mender's details for this node are out of date. This is from the node itself.",
+    );
+    // Mender's old word, where the node has not said: orange too.
+    expect(dotOf("retina-node-v0.4.9.0").getAttribute("data-from")).toBe("stale");
+    // A node Mender has nothing on at all: yellow.
+    expect(dotOf("v0.18.0").getAttribute("data-from")).toBe("node");
+  });
+
+  it("reads Mender's devices a page at a time until it has them all", async () => {
+    vi.mocked(api.adminFleetMender)
+      .mockResolvedValueOnce({ total: 3, devices: [mender("ret1111"), mender("ret2222")] })
+      .mockResolvedValueOnce({ total: 3, devices: [mender("ret3333")] });
+    const sources = await loadFleetData({ mender: true });
+    expect(sources.mender!.map((d) => d.node_id)).toEqual(["ret1111", "ret2222", "ret3333"]);
+    expect(vi.mocked(api.adminFleetMender).mock.calls).toEqual([[0], [2]]);
+  });
+
+  it("shows the page without Mender's details when they cannot be read", async () => {
+    vi.mocked(api.adminFleetMender).mockRejectedValue(new Error("no"));
+    await open();
+    expect(bodyRows()).toHaveLength(2);
+    expect(await screen.findByText(/Mender's details/)).toBeTruthy();
+  });
 
   it("lists every node under the workbook's column groups", async () => {
     await open();
@@ -815,7 +992,7 @@ describe("the Fleet Data page", () => {
     it("says where a column that is not the server's comes from", async () => {
       await open();
       fireEvent.mouseEnter(screen.getByRole("button", { name: "About Mender Status" }));
-      expect(screen.getByRole("tooltip").textContent).toContain("Blank until the Mender snapshot reaches the server");
+      expect(screen.getByRole("tooltip").textContent).toContain("Blank until Mender's details reach the server");
       fireEvent.mouseLeave(screen.getByRole("button", { name: "About Mender Status" }));
       fireEvent.mouseEnter(screen.getByRole("button", { name: "About Owner / System Name" }));
       expect(screen.getByRole("tooltip").textContent).toContain("Kept by hand");

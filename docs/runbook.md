@@ -1992,6 +1992,10 @@ overdue, the two Tracker kinds) on nodes the server hears from are left to it,
 both ways. An issue someone has edited on the page keeps its severity and
 known mark. A run with no issues is refused, since it would close everything.
 
+A run may also bring what it read from Mender about each device, under
+`mender`: a batch as "Mender fleet data" below describes. It is stored with
+the issues or, if either is refused, not at all.
+
 **The issue check.** When a day is closed its issues are checked first
 (`backend/services/fleet_issue_rules.py`), and the result written to
 `data/runtime/fleet_issues.json`, which the Fleet Issues page shows:
@@ -2018,6 +2022,72 @@ recorded without it.
 
 **Off.** `FLEET_HISTORY_ENABLED=0`; the issue check alone with
 `FLEET_ISSUES_ENABLED=0`.
+
+## Mender fleet data
+
+What Mender knows about each device, for the Fleet Data page: versions, last
+check-in, poll intervals, last update, failed updates, open deployments. Kept
+in the `fleet_mender_devices` table. The contract is in
+[`fleet-mender.md`](fleet-mender.md).
+
+This is not the Mender mirror. The mirror answers registration, from
+`mender_devices`, with `MENDER_SYNC_TOKEN`. This table is read by the admin
+console only, has its own token, and nothing decides whether a node may
+register, stream or be heard from it. Empty or stale, it costs the Fleet Data
+page some columns.
+
+**How it arrives.** A sender outside the server reads Mender and posts devices
+in batches of up to 500:
+
+- `fleet_report.py` in node-infra, on the central host, once a day at 23:30
+  UTC, to `POST /api/internal/fleet/mender` with `FLEET_MENDER_TOKEN`.
+- A run of the fleet check, synced on the Fleet Issues page, under its
+  `mender` key.
+- By hand, `POST /api/admin/fleet-mender` as an administrator.
+
+A batch changes only the devices it names, and a device is not replaced by an
+older reading of it. One bad device is named in the reply and the rest land.
+
+**Turning the token route on.** Unset, or shorter than 32 characters, and the
+route answers 404.
+
+```bash
+openssl rand -hex 32
+vi /opt/retina-server/backend/.env      # FLEET_MENDER_TOKEN=<token>
+cd /opt/retina-server && docker compose up -d server
+```
+
+Give the same token to the sender (node-infra README, "Daily fleet report to
+retina-server"). To rotate it, change both and restart the server; the sender
+reads its `.env` on every run.
+
+**What the page does with it.** A value Mender reported in the last 36 hours
+is shown with a green dot. A dot otherwise takes the colour of the severity
+its state is an issue at:
+
+- Orange (Medium): Mender's details for the node are more than 36 hours old.
+  The page shows what the node itself reports on its heartbeat (`versions`),
+  or Mender's old value where the node does not say; the dot's hover text says
+  which.
+- Red (High): Mender's value is fresh and the node reports a different OS.
+  Mender's is shown, with the node's in the hover text.
+- Orange (Medium): the same for retina-node.
+- Yellow: the node's own value, for a node Mender has nothing on.
+
+A device Mender has and the registry does not is listed as Not registered.
+
+**Reading it.** `GET /api/admin/fleet-mender?sort=<column>&order=asc|desc&limit=&offset=`
+gives a page of at most 500, sorted in the database, with `total` and the
+latest `reported_at`.
+
+```bash
+docker compose exec -w /app/backend server python3 -c \
+  "import sqlite3; c=sqlite3.connect('file:data/users.db?mode=ro', uri=True); print(c.execute('select source, count(*), max(reported_at) from fleet_mender_devices group by source').fetchall())"
+```
+
+**Off.** Remove `FLEET_MENDER_TOKEN` and restart; stop the sender's timer. The
+rows stay and age out of use after 36 hours. Emptying the table has no other
+effect.
 
 ## API access
 

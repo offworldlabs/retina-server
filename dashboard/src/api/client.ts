@@ -527,8 +527,10 @@ export const api = {
   // the ones it still has kept going, the ones it no longer has closed.
   adminSyncFleetCheck: (
     document: unknown,
-  ): Promise<{ opened: number; kept: number; closed: number; left: number }> =>
+  ): Promise<{ opened: number; kept: number; closed: number; left: number; mender?: number; mender_rejected?: number }> =>
     request("/api/admin/fleet-issues/sync", { method: "POST", body: JSON.stringify(document) }),
+  // What Mender knows about each device, a page at a time from `offset`.
+  adminFleetMender: (offset = 0) => request(`/api/admin/fleet-mender?offset=${offset}`),
   // What went wrong on each node and the follow-up to it.
   adminFleetIssues: () => request("/api/admin/fleet-issues"),
   // Sets the follow-up note, severity, status or known mark on one issue.

@@ -177,7 +177,7 @@ def _create_all(db_path: Path) -> subprocess.CompletedProcess:
         [
             sys.executable,
             "-c",
-            "import asyncio; import core.api_access, core.mail_outbox, core.mender_mirror, core.nodes, core.rate_counters;  # noqa: F401  registers the tables\n"
+            "import asyncio; import core.api_access, core.fleet_mender, core.mail_outbox, core.mender_mirror, core.nodes, core.rate_counters;  # noqa: F401  registers the tables\n"
             "from core.users import create_db_and_tables; "
             "asyncio.run(create_db_and_tables())",
         ],
@@ -1396,3 +1396,41 @@ def test_0029_seeds_the_two_tiers_create_all_seeds(tmp_path):
     expected = [(1, "contributor", 60, 2, 86400), (2, "customer", 600, 10, 604800)]
     assert _query(migrated, tiers) == expected
     assert _query(direct, tiers) == expected
+
+
+# ── 0032: what Mender knows about each device, for the fleet pages ───────────
+
+
+def test_0032_round_trips_the_fleet_mender_table_and_touches_nothing_else(tmp_path):
+    db = tmp_path / "fleet-mender.db"
+    before = _alembic("upgrade", "0031", db_path=db)
+    assert before.returncode == 0, before.stdout + before.stderr
+    others = "SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE '%fleet_mender%' ORDER BY name"
+    held = _query(db, others)
+
+    up = _alembic("upgrade", "0032", db_path=db)
+    assert up.returncode == 0, up.stdout + up.stderr
+    mine = "SELECT name FROM sqlite_master WHERE name LIKE '%fleet_mender%' AND sql IS NOT NULL ORDER BY name"
+    assert _query(db, mine) == [("fleet_mender_devices",), ("ix_fleet_mender_devices_node_id",)]
+    assert _query(db, others) == held
+    con = sqlite3.connect(db)
+    try:
+        add = (
+            "INSERT INTO fleet_mender_devices (mender_device_id, node_id, generated_at, reported_at, source) "
+            "VALUES (?, ?, '2026-12-14 19:59:00', '2026-12-14 20:00:00', 'a-test-sender')"
+        )
+        # Two devices under one node_id, and one under none: the index is not unique.
+        con.executemany(add, [("dev-a", "ret0123abcd"), ("dev-b", "ret0123abcd"), ("dev-c", None)])
+        con.commit()
+    finally:
+        con.close()
+
+    down = _alembic("downgrade", "0031", db_path=db)
+    assert down.returncode == 0, down.stdout + down.stderr
+    assert _query(db, "SELECT version_num FROM alembic_version") == [("0031",)]
+    assert _query(db, mine) == []
+    assert _query(db, others) == held
+
+    again = _alembic("upgrade", "0032", db_path=db)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _query(db, "SELECT COUNT(*) FROM fleet_mender_devices") == [(0,)]
