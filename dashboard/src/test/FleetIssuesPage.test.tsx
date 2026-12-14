@@ -17,6 +17,7 @@ vi.mock("../api/client", () => ({
 }));
 
 import { api } from "../api/client";
+import { forgetKept } from "../pages/admin/fleetData/kept";
 import FleetIssuesPage from "../pages/admin/FleetIssuesPage";
 import {
   covers,
@@ -40,6 +41,9 @@ const ISSUES: FleetIssue[] = [
 
 const ANY: IssueFilter = { nodeId: null, day: null, status: "all", severity: null };
 const ids = (filter: Partial<IssueFilter>) => filterIssues(ISSUES, { ...ANY, ...filter }).map((i) => i.id);
+
+// Each test opens its page as for the first time.
+beforeEach(() => forgetKept());
 
 describe("an issue's days", () => {
   it("run from the day it occurred to the day it was closed", () => {
@@ -325,6 +329,16 @@ describe("the Fleet Issues page", () => {
     const contacts = Array.from(document.querySelectorAll("td.fleet-issues-contact")).map((td) => td.textContent);
     expect(contacts).toContain("ada@example.com");
     expect(contacts).toContain("—");
+  });
+
+  it("asks only for who each node is, not for its figures", async () => {
+    open();
+    await screen.findByText("Tracker: no data");
+    expect(vi.mocked(api.adminFleet)).toHaveBeenCalledOnce();
+    expect(vi.mocked(api.adminFleetData)).toHaveBeenCalledOnce();
+    for (const figures of [api.adminNodeReports, api.nodes, api.analytics, api.adminFleetPerformance]) {
+      expect(vi.mocked(figures)).not.toHaveBeenCalled();
+    }
   });
 
   describe("syncing a run of the fleet check", () => {

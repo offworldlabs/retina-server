@@ -15,7 +15,6 @@ import { Link } from "react-router-dom";
 
 import { RetnodeLink } from "../../components/RetnodeLink";
 import { SEVERITIES } from "./fleetIssues/issues";
-import { usePolling } from "../../hooks/usePolling";
 import {
   DASH,
   fmt,
@@ -23,6 +22,7 @@ import {
   formatDuration,
 } from "../../utils/format";
 import { EditNodeDialog } from "./fleetData/EditNodeDialog";
+import { useKeptPolling } from "./fleetData/kept";
 import { loadFleetData } from "./fleetData/load";
 import {
   type ExportDays, fleetFileName, fleetSheet } from "./fleetData/exportSheet";
@@ -1196,7 +1196,7 @@ interface Sort {
 }
 
 export default function FleetDataPage() {
-  const polled = usePolling<FleetDataSources>(loadWithIssues, POLL_MS);
+  const polled = useKeptPolling<FleetDataSources>("fleet-data", loadWithIssues, POLL_MS);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<ServerStatus | "all">("all");
   const [type, setType] = useState("all");
