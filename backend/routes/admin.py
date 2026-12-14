@@ -44,7 +44,7 @@ from core.users import (
     require_admin,
     user_to_dict,
 )
-from services import account_email, fleet_data, fleet_history, performance_views
+from services import account_email, fleet_data, fleet_history, fleet_issue_rules, performance_views
 from services.fleet import build_fleet
 from services.node_claim_store import claim_status, read_owner, set_owner
 from services.node_config import carrier_hz
@@ -523,6 +523,36 @@ async def admin_import_fleet_issues(request: Request, _admin=Depends(require_adm
         logger.error("fleet issues file is unreadable: %s", error)
         raise HTTPException(500, "The fleet issues file is unreadable") from error
     log_event("fleet", "Fleet issues imported", "info", result)
+    return result
+
+
+@router.post("/fleet-issues/sync")
+async def admin_sync_fleet_check(
+    request: Request,
+    session: AsyncSession = Depends(get_async_session),
+    _admin=Depends(require_admin),
+):
+    """Bring the issues in line with one run of the fleet check, which finds what the server cannot (Mender,
+    Cloudflare): its new issues are opened, the ones it still has are kept going, and the ones it no longer has are
+    closed. The kinds the server judges itself, on the nodes it hears from, are left to the daily check. The body is
+    the run: its date and every issue it has open."""
+    fleet = await build_fleet(session, datetime.now(timezone.utc))
+    heard = {
+        row.get("node_id")
+        for row in fleet["rows"]
+        if row.get("node_id") and row.get("status") != "retired" and row.get("presence") != "mender_only"
+    }
+    try:
+        result = fleet_data.sync_check(
+            await request.json(),
+            lambda node_id, kind: kind in fleet_issue_rules.JUDGED_HERE and node_id in heard,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except fleet_data.FleetDataUnreadable as error:
+        logger.error("fleet issues file is unreadable: %s", error)
+        raise HTTPException(500, "The fleet issues file is unreadable") from error
+    log_event("fleet", "Fleet check synced", "info", result)
     return result
 
 

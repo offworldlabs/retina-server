@@ -31,6 +31,11 @@ NO_TRACKS = "Tracker: no tracks"
 
 # These are every kind judged here. An issue of any other kind is left as it is.
 
+# The kinds the server can judge on what it holds today, on a node it hears
+# from. The fleet check's findings of these are left to the daily check here.
+# The versions are not among them until nodes report theirs.
+JUDGED_HERE = frozenset({OFFLINE, OVERDUE, NO_DATA, NO_TRACKS})
+
 # A kind the fleet check writes, from Mender's side, for a node the server is
 # not hearing from. From here it is the same trouble as these.
 STANDS_FOR = {"Radar server not receiving data": (OFFLINE, OVERDUE)}
@@ -41,7 +46,7 @@ OFFLINE_S = 48 * HOUR_S
 
 # A new node has this long to be brought fully online before a finding counts.
 GRACE_DAYS = 14
-# How much of the day a node has to have been up for its output to be judged.
+# How much of the day a node's data has to have arrived for its tracks to be judged.
 TRACKER_MIN_UP_PCT = 50.0
 # How many nodes have to report a version before one is the fleet's standard.
 STANDARD_MIN_NODES = 3
@@ -180,20 +185,25 @@ def assess(
             else:
                 clear.add((node_id, kind))
 
-        up = record.get("availability24h")
-        if offline or record.get("state") != "ok" or not isinstance(up, (int, float)) or up < TRACKER_MIN_UP_PCT:
+        # A node that checked in is judged on what it sent. No detections at
+        # all is judged however little of the day its data arrived; tracks
+        # only where it was up for enough of the day to have formed some.
+        if offline or record.get("state") != "ok":
             continue
+        up = record.get("availability24h")
         detections, tracks = record.get("detections_day"), record.get("tracks_day")
         if detections is None:
             continue
         if detections == 0:
-            find(NO_DATA, "Medium", f"Online {up:g}% of the day with no detections.")
+            find(NO_DATA, "Medium", "Checked in during the day and sent no detections.")
             clear.add((node_id, NO_TRACKS))
-        else:
-            clear.add((node_id, NO_DATA))
-            if tracks == 0:
-                find(NO_TRACKS, "Medium", f"{detections:,.0f} detections in the day and no tracks.")
-            elif tracks is not None:
-                clear.add((node_id, NO_TRACKS))
+            continue
+        clear.add((node_id, NO_DATA))
+        if not isinstance(up, (int, float)) or up < TRACKER_MIN_UP_PCT:
+            continue
+        if tracks == 0:
+            find(NO_TRACKS, "Medium", f"{detections:,.0f} detections in the day and no tracks.")
+        elif tracks is not None:
+            clear.add((node_id, NO_TRACKS))
 
     return found, {pair for pair in clear if pair not in found}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   CartesianGrid,
@@ -18,7 +18,6 @@ import { usePolling } from "../../hooks/usePolling";
 import { seriesColour, useChartTheme } from "../../utils/chartTheme";
 import { DASH } from "../../utils/format";
 import { RETIRED, buildRows, type FleetDataRow, type FleetDataSources } from "./fleetData/fleetData";
-import { ImportFile } from "./fleetData/ImportFile";
 import { loadFleetData } from "./fleetData/load";
 import {
   FIGURES,
@@ -171,10 +170,16 @@ function Uptime({
   // reads as it does.
   const openIssues = (nodeId: string, date: string) =>
     navigate(`/fleet-issues?node=${encodeURIComponent(nodeId)}&day=${date}&status=all`);
+  // The grid opens on its newest days: today is at the far right.
+  const scroller = useRef<HTMLDivElement>(null);
+  const newest = grid.dates[grid.dates.length - 1];
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollLeft = scroller.current.scrollWidth;
+  }, [newest, grid.dates.length]);
   if (!grid.dates.length) return <p className="card-note">No days recorded yet.</p>;
   return (
     <div className="card fleet-analytics-card">
-      <div className="table-wrapper">
+      <div className="table-wrapper" ref={scroller}>
         <table className="fleet-uptime">
           <thead>
             <tr>
@@ -189,7 +194,10 @@ function Uptime({
                 % Up
               </th>
               {grid.dates.map((date, i) => (
-                <th key={date} className="fleet-uptime-month">
+                <th
+                  key={date}
+                  className={monthOf(date, i, grid.dates) ? "fleet-uptime-month on" : "fleet-uptime-month"}
+                >
                   {monthOf(date, i, grid.dates)}
                 </th>
               ))}
@@ -258,6 +266,7 @@ function Uptime({
         </table>
       </div>
       <p className="fleet-uptime-legend">
+        <span className="fleet-uptime-hint">Click a day to see the issues that were open that day.</span>
         <span className="fleet-uptime-cell ok" /> Online
         <span className="fleet-uptime-cell low" /> Low issue
         <span className="fleet-uptime-cell medium" /> Medium issue
@@ -266,7 +275,6 @@ function Uptime({
         <span className="fleet-uptime-cell expected" /> Known reason
         <span className="fleet-uptime-cell unknown" /> No data
         <span className="fleet-uptime-cell" /> Not in service
-        <span className="fleet-uptime-hint">Click a day to see its issues.</span>
       </p>
     </div>
   );
@@ -460,12 +468,13 @@ function Explorer({ history, rows }: { history: FleetHistory | null; rows: reado
   );
 }
 
-/** When the newest day on record was last written, for the Refresh button. */
-function updatedTitle(history: FleetHistory | null): string | undefined {
+/** When the newest day on record was last written, beside the Refresh button:
+ *  "Updated 2026-12-14 16:01 UTC". */
+function updated(history: FleetHistory | null): string | null {
   const at = history?.days[history.days.length - 1]?.recorded_at;
   const when = at ? new Date(at) : null;
-  if (!when || Number.isNaN(when.getTime())) return undefined;
-  return `Last updated ${when.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  if (!when || Number.isNaN(when.getTime())) return null;
+  return `Updated ${when.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 export default function FleetAnalyticsPage() {
@@ -474,8 +483,6 @@ export default function FleetAnalyticsPage() {
   // otherwise does it every hour, and the page reads everything again.
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState<string | null>(null);
-  // What the last import of a history file came to.
-  const [imported, setImported] = useState<string | null>(null);
   const refresh = async () => {
     setRefreshing(true);
     setRefreshFailed(null);
@@ -513,7 +520,7 @@ export default function FleetAnalyticsPage() {
 
   return (
     <>
-      <h1 className="fleet-analytics-sr">Fleet Analytics</h1>
+      <h1 className="fleet-analytics-sr">Fleet Visualization</h1>
       <FetchNotice polled={polled} what="the fleet" />
       {data && !data.history && <Notice onRetry={polled.refresh}>Could not load the fleet&rsquo;s history.</Notice>}
 
@@ -563,35 +570,17 @@ export default function FleetAnalyticsPage() {
           Retired nodes
         </button>
         {data && <span className="card-note">{rows.length.toLocaleString()} nodes</span>}
+        <span className="card-note fleet-analytics-updated">{updated(data?.history ?? null)}</span>
         <button
           type="button"
-          className="fleet-analytics-check fleet-analytics-record"
-          title={updatedTitle(data?.history ?? null)}
+          className="fleet-analytics-check"
           onClick={() => void refresh()}
           disabled={refreshing || !data}
         >
           {refreshing ? "Refreshing…" : "Refresh"}
         </button>
-        <ImportFile
-          label="Import history"
-          className="fleet-analytics-check"
-          send={async (document) => {
-            const { days_added, days_merged } = await api.adminImportFleetHistory(document);
-            return `History imported: ${days_added} days added, ${days_merged} already recorded.`;
-          }}
-          onDone={(outcome) => {
-            setImported(outcome);
-            setRefreshFailed(null);
-            polled.refresh();
-          }}
-          onFailed={(reason) => {
-            setImported(null);
-            setRefreshFailed(reason);
-          }}
-        />
       </div>
       {refreshFailed && <Notice tone="error">{refreshFailed}</Notice>}
-      {imported && <Notice>{imported}</Notice>}
 
       {!nothingLoaded(polled) && data && view === "uptime" && data.history && (
         <Uptime history={data.history} rows={inService} window={window} issues={data.issues} />

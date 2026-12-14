@@ -61,7 +61,7 @@ const adminNav = (syntheticFleet: boolean): NavSection[] => [
       { to: "/", label: "Network Health", icon: "activity" },
       { to: "/nodes", label: "Nodes", icon: "server" },
       { to: "/fleet-data", label: "Fleet Data", icon: "database" },
-      { to: "/fleet-analytics", label: "Fleet Analytics", icon: "chart" },
+      { to: "/fleet-visualization", label: "Fleet Visualization", icon: "chart" },
       { to: "/fleet-issues", label: "Fleet Issues", icon: "alertTriangle" },
       { to: "/performance", label: "Performance", icon: "trophy" },
       { to: "/analytics", label: "Analytics", icon: "chart" },

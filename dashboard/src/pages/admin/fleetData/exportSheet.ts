@@ -4,7 +4,7 @@
  * every value as a number or a date Excel can sort on.
  */
 
-import type { FleetDataRow } from "./fleetData";
+import { ERRORS_HELD, type FleetDataRow } from "./fleetData";
 import type { Cell, Sheet } from "./xlsx";
 
 /** A moment in epoch seconds as "2026-12-07 15:31", in UTC. */
@@ -12,6 +12,9 @@ const utc = (at: number | null): string | null =>
   at === null
     ? null
     : new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ");
+
+/** A moment in epoch seconds as a date cell. */
+const moment = (at: number | null): Date | null => (at === null ? null : new Date(at * 1000));
 
 const round = (value: number | null, places: number): number | null =>
   value === null ? null : Math.round(value * 10 ** places) / 10 ** places;
@@ -49,16 +52,20 @@ const COLUMNS: readonly ExportColumn[] = [
   ["Connectivity", "Mender Status", (r) => r.menderStatus],
   ["Connectivity", "Server Status", (r) => r.serverStatus],
   ["Connectivity", "Node State", (r) => r.state],
-  ["Connectivity", "First Online (UTC)", (r) => utc(r.firstOnline)],
+  ["Connectivity", "First Online (UTC)", (r) => moment(r.firstOnline)],
   ["Connectivity", "Days Since First Online", (r) => r.daysSinceFirstOnline],
-  ["Connectivity", "Last Seen (UTC)", (r) => utc(r.lastSeen)],
+  ["Connectivity", "Last Seen (UTC)", (r) => moment(r.lastSeen)],
   ["Connectivity", "% Online (24 h)", (r) => percent(r.availability24h)],
   ["Connectivity", "% Online (7 d)", (r) => percent(r.availability7d)],
   ["Connectivity", "Up Since Boot (h)", (r) => (r.uptimeS === null ? null : round(r.uptimeS / 3600, 1))],
   [
     "Issues",
     (days) => `Errors (${span(days)})`,
-    (r, days, now) => (days === 1 ? r.errors24h : errorsIn(r, days, now).length),
+    // A count the server could not hold all of is written as a least: "64+".
+    (r, days) => {
+      const [count, floor] = days === 1 ? [r.errors24h, r.errorsFloor] : [r.errorsWeek, r.errorsWeekFloor];
+      return count !== null && floor ? `${count}+` : count;
+    },
   ],
   // The newest error in the sheet's own span, as the count and the list are.
   ["Issues", "Latest Error", (r, days, now) => errorsIn(r, days, now).slice(-1)[0]?.message ?? null],
@@ -66,7 +73,7 @@ const COLUMNS: readonly ExportColumn[] = [
   // Excel holds 32,767 characters in a cell; a list past that is cut short.
   [
     "Issues",
-    (days) => `All Errors (${span(days)})`,
+    (days) => `Latest Errors (${span(days)}, up to ${ERRORS_HELD})`,
     (r, days, now) => {
       const errors = errorsIn(r, days, now);
       return errors.length
@@ -96,8 +103,8 @@ const COLUMNS: readonly ExportColumn[] = [
   ["Tracker", "Avg SNR (dB)", (r) => round(r.avgSnr, 1)],
   ["Tracker", "Rank", (r) => r.rank],
   ["Software", "OS Version", (r) => r.osVersion],
-  ["Software", "OS Updated (UTC)", (r) => utc(r.osUpdated)],
-  ["Software", "Inventory Updated (UTC)", (r) => utc(r.inventoryUpdated)],
+  ["Software", "OS Updated (UTC)", (r) => moment(r.osUpdated)],
+  ["Software", "Inventory Updated (UTC)", (r) => moment(r.inventoryUpdated)],
   ["Software", "Device", (r) => r.device],
   ["Software", "Device Type", (r) => r.deviceType],
   ["Software", "blah2 Version", (r) => r.blah2],

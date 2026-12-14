@@ -1942,7 +1942,7 @@ and numbers with every new field null.
 ## Fleet history
 
 **What it is.** One entry per node per UTC day in `data/runtime/fleet_history.json`,
-which the admin console's Fleet Analytics page draws its uptime grid and its
+which the admin console's Fleet Visualization page draws its uptime grid and its
 graphs from. `fleet_history_task` (`backend/services/tasks/fleet_history.py`)
 writes the day in progress again every hour, and the day that just ended for the
 last time a minute past each midnight UTC, from the fleet rows, the nodes' last reports, the published analytics and the open fleet issues.
@@ -1950,9 +1950,13 @@ It reads what the admin routes read and writes that one file: no node, registry
 or database row is changed.
 
 **What a day says.** `state` is `down` for a node the server did not hear from in
-those 24 hours and `ok` for one it did; `availability24h` is how much of the day
-it was up. The running totals are kept with what they grew by that day
-(`tracks_day`, `detections_day`).
+those 24 hours and `ok` for one it did, whether or not it sent any data;
+`availability24h` is how much of the day its data arrived. The running totals
+are kept with what they grew by that day (`tracks_day`, `detections_day`).
+`errors_day` is the errors the node reported that day, added up from one hourly
+write to the next, because the server holds only each node's last 64
+(`ERRORS_KEPT`); where a write found all 64 to be new, more may have come and
+gone unseen, and `errors_day_floor` marks the count as a least.
 
 **When it misses a day.** A boot within six hours after midnight records the day
 that ended if it has no record. Later than that the day is left out, since the
@@ -1969,15 +1973,24 @@ page) writes the day in progress now, as the hourly run does. Each day carries
 load of the admin Fleet Data page does, and rewrites the one file: a few hundred
 bytes per node per day.
 
-**Bringing in an older record.** `POST /api/admin/fleet-history/import` (the
-Import history button on Fleet Analytics) lays a history kept elsewhere under
-the file's: days the server has no record of are added, and on a day it has,
-its own figures stay and the upload only fills in what the day lacks.
-`POST /api/admin/fleet-issues/import` (Import issues, on Fleet Issues) adds
-issues by id and leaves one already on file as it is, edits and all; where an
-added open issue is the same trouble as one the daily check opened, the
-check's is taken out. Both take a JSON file in the shape their GET gives, can
-be sent again without harm, and refuse a file that is not in that shape.
+**Bringing in an older record.** `POST /api/admin/fleet-history/import` lays a
+history kept elsewhere under the file's: days the server has no record of are
+added, and on a day it has, its own figures stay and the upload only fills in
+what the day lacks. `POST /api/admin/fleet-issues/import` adds issues by id
+and leaves one already on file as it is, edits and all. Both take a JSON body
+in the shape their GET gives, can be sent again without harm, and refuse one
+that is not in that shape. Neither has a button: they were for the first load.
+
+**The fleet check.** The weekly check run outside the server, against Mender
+and Cloudflare, finds what the server cannot. `POST
+/api/admin/fleet-issues/sync` (the Sync fleet check button on Fleet Issues)
+takes one run of it, `{"date": "YYYY-MM-DD", "issues": [...]}` with every
+issue the run has open, and brings the file in line: an issue the run has is
+opened or kept going, and one open on file that the run no longer has is
+closed on the run's date. The kinds the daily check judges (Offline, Check-in
+overdue, the two Tracker kinds) on nodes the server hears from are left to it,
+both ways. An issue someone has edited on the page keeps its severity and
+known mark. A run with no issues is refused, since it would close everything.
 
 **The issue check.** When a day is closed its issues are checked first
 (`backend/services/fleet_issue_rules.py`), and the result written to
@@ -1988,8 +2001,9 @@ be sent again without harm, and refuse a file that is not in that shape.
 - *OS version differs from fleet*, *retina-node version differs* and *Dev build*,
   from the versions the nodes report. Not judged while fewer than three nodes
   report a version.
-- *Tracker: no data* and *Tracker: no tracks*, for a node up at least half the
-  day whose detections or tracks did not grow.
+- *Tracker: no data*, for a node that checked in during the day and whose
+  detections did not grow, and *Tracker: no tracks*, for one whose data arrived
+  for at least half the day with detections and no new tracks.
 
 A finding with an open issue keeps that issue going; one without opens a new
 one; an open issue judged clear is closed that day. An issue of any other kind

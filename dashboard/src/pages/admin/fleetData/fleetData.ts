@@ -120,6 +120,8 @@ export interface FleetDataSources {
   notes: FleetNotes | null;
   /** The fleet's issues, where the page asked for them and they loaded. */
   issues?: FleetIssue[] | null;
+  /** The daily record's days, oldest first, where the page asked for them. */
+  days?: { date: string; nodes: Record<string, Record<string, unknown>> }[] | null;
   failed: string[];
 }
 
@@ -170,6 +172,13 @@ export interface FleetDataRow {
   avgSnr: number | null;
   rank: number | null;
   errors24h: number | null;
+  /** Whether that count is a least: the server holds each node's last
+   *  ERRORS_HELD errors only, and all of them are inside the 24 hours. */
+  errorsFloor: boolean;
+  /** Errors over the last 7 days: the daily record's counts added up, or what
+   *  the last report holds where that is more. A least where `errorsWeekFloor`. */
+  errorsWeek: number | null;
+  errorsWeekFloor: boolean;
   /** The node's open issues by severity; null where the issues were not read. */
   openIssues: IssueCounts | null;
   /** The worst severity among them; null with none open. */
@@ -265,6 +274,13 @@ function perDay(total: number | null, firstSeen: number | null, now: number): nu
   return total / Math.max(1, (now - firstSeen) / DAY_S);
 }
 
+/** How many of a node's errors the server holds: backend
+ *  services/node_report_store.py ERRORS_KEPT. A list this long has turned
+ *  over, and a count taken from it is a least. */
+export const ERRORS_HELD = 64;
+
+const WEEK_DAYS = 7;
+
 /** The page's rows, in node_id order. `now` is epoch seconds. */
 export function buildRows(
   sources: FleetDataSources,
@@ -294,6 +310,17 @@ export function buildRows(
       : null;
     const recent =
       errors?.filter((e) => Date.parse(e.at) / 1000 >= now - DAY_S) ?? null;
+    const full = (errors?.length ?? 0) >= ERRORS_HELD;
+    const week = errors?.filter((e) => Date.parse(e.at) / 1000 >= now - WEEK_DAYS * DAY_S) ?? null;
+    // What the daily record counted on each of the last seven days, where it did.
+    const counted = (sources.days ?? [])
+      .slice(-WEEK_DAYS)
+      .map((day) => (row.node_id ? day.nodes[row.node_id] : undefined))
+      .filter((entry) => typeof entry?.errors_day === "number");
+    const recorded = counted.reduce((sum, entry) => sum + (entry!.errors_day as number), 0);
+    // A report not sent in the last day says what the node was doing then, not now.
+    const reported = report?.received_at ? Date.parse(report.received_at) / 1000 : null;
+    const current = reported === null || Number.isNaN(reported) || reported >= now - DAY_S;
 
     return {
       key: row.node_id ?? row.mender_device_id ?? `row-${i}`,
@@ -326,7 +353,8 @@ export function buildRows(
       availability7d: num(stats?.metrics?.availability_7d),
       // An external system sends no report to say what it is doing: its
       // state is that it is one.
-      state: text(report?.state) ?? (text(notes?.type) === EXTERNAL ? "external" : null),
+      state:
+        (current ? text(report?.state) : null) ?? (text(notes?.type) === EXTERNAL ? "external" : null),
       uptimeS: num(report?.uptime_s),
       tracks: num(stats?.metrics?.total_tracks),
       detections: num(stats?.metrics?.total_detections),
@@ -334,6 +362,11 @@ export function buildRows(
       avgSnr: num(stats?.metrics?.avg_snr),
       rank: num(perf?.rank),
       errors24h: recent ? recent.length : null,
+      errorsFloor: full && recent?.length === errors?.length,
+      errorsWeek: week ? Math.max(recorded, week.length) : null,
+      errorsWeekFloor:
+        counted.some((entry) => !!entry!.errors_day_floor) ||
+        (full && week?.length === errors?.length && counted.length < WEEK_DAYS),
       openIssues: open,
       worstSeverity: open ? (SEVERITIES.find((s) => open[s] > 0) ?? null) : null,
       lastError: recent?.length ? recent[recent.length - 1]!.message : null,

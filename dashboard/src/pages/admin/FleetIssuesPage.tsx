@@ -43,6 +43,7 @@ const SETTABLE = ["Open", "Closed"] as const;
 const COLUMNS: { label: string; sub?: string; sort?: SortKey }[] = [
   { label: "Occurred", sort: "occurred" },
   { label: "Owner", sub: "System Name", sort: "node" },
+  { label: "Contact" },
   { label: "Type", sort: "type" },
   { label: "Severity", sort: "severity" },
   { label: "Status", sort: "status" },
@@ -173,7 +174,7 @@ export default function FleetIssuesPage() {
 
   const { data } = polled;
   const [failed, setFailed] = useState<string | null>(null);
-  // What the last import of an issues file came to.
+  // What the last sync of a fleet check came to.
   const [imported, setImported] = useState<string | null>(null);
   // The worst first, until a header is clicked.
   const [sort, setSort] = useState<Sort | null>({ key: "severity", dir: "asc" });
@@ -311,11 +312,11 @@ export default function FleetIssuesPage() {
             </span>
           )}
           <ImportFile
-            label="Import issues"
+            label="Sync fleet check"
             className="fleet-issues-check"
             send={async (document) => {
-              const { added, already_there } = await api.adminImportFleetIssues(document);
-              return `Issues imported: ${added} added, ${already_there} already here.`;
+              const { opened, kept, closed } = await api.adminSyncFleetCheck(document);
+              return `Fleet check synced: ${opened} opened, ${kept} kept, ${closed} closed.`;
             }}
             onDone={(outcome) => {
               setImported(outcome);
@@ -484,6 +485,7 @@ export default function FleetIssuesPage() {
                               : ""}
                         </span>
                       </td>
+                      <td className="fleet-issues-contact">{node?.contact ?? DASH}</td>
                       <td>{node?.type ?? DASH}</td>
                       <td>
                         <select

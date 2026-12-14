@@ -1,6 +1,6 @@
 /**
  * The fleet day by day, as /api/admin/fleet-history records it, and what the
- * Fleet Analytics page draws from it: the uptime grid, a figure over time,
+ * Fleet Visualization page draws from it: the uptime grid, a figure over time,
  * and one figure against another across the fleet as it stands now.
  */
 
@@ -52,6 +52,7 @@ export const HISTORY_FIGURES: readonly HistoryFigure[] = [
   // open issues at each severity.
   { key: "tracks_day", label: "Tracks (that day)" },
   { key: "detections_day", label: "Detections (that day)" },
+  { key: "errors_day", label: "Errors (that day)" },
   { key: "issues_high", label: "Open Issues, High" },
   { key: "issues_medium", label: "Open Issues, Medium" },
   { key: "issues_low", label: "Open Issues, Low" },
@@ -197,6 +198,26 @@ export interface LastHeard {
  *
  *  A day recorded as up, up with an issue, or down is what `adjust` makes of
  *  it: the page passes the issues' reading (fleetIssues, dayState). */
+/** `days` with every calendar day between its first and its last: a day
+ *  nothing was recorded on comes back with no nodes, so the grid has a column
+ *  for it and each node's cell is worked out as for any unrecorded day. */
+export function everyDay(days: FleetHistory["days"]): FleetHistory["days"] {
+  const filled: FleetHistory["days"] = [];
+  for (const day of days) {
+    const before = filled[filled.length - 1];
+    if (before) {
+      const end = Date.parse(`${day.date}T00:00:00Z`);
+      let at = Date.parse(`${before.date}T00:00:00Z`) + 86_400_000;
+      // Bounded, in case a date on file is not one.
+      for (let n = 0; at < end && n < 3660; n++, at += 86_400_000) {
+        filled.push({ date: new Date(at).toISOString().slice(0, 10), nodes: {} });
+      }
+    }
+    filled.push(day);
+  }
+  return filled;
+}
+
 export function uptimeGrid(
   history: FleetHistory,
   nodeIds: readonly string[],
@@ -205,7 +226,8 @@ export function uptimeGrid(
   adjust: (nodeId: string, date: string, recorded: "ok" | "issue" | "down") => DayState = (_n, _d, recorded) =>
     recorded,
 ): UptimeGrid {
-  const days = window > 0 ? history.days.slice(-window) : history.days;
+  const all = everyDay(history.days);
+  const days = window > 0 ? all.slice(-window) : all;
   const released = new Map(history.releases.map((r) => [r.date, r.label]));
   const starts = days.map((d) => Date.parse(`${d.date}T00:00:00Z`) / 1000);
   return {
