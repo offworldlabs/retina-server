@@ -34,6 +34,14 @@ type ExportColumn = [
   value: (row: FleetDataRow, days: ExportDays, now: number) => Cell,
 ];
 
+/** Where a value came from, as the sheet names it. */
+const FROM: Record<string, string> = {
+  mender: "Mender",
+  node: "Node",
+  "node-stale": "Node (Mender out of date)",
+  stale: "Mender (out of date)",
+};
+
 const span = (days: ExportDays) => (days === 1 ? "24 h" : "7 d");
 
 /** The node's errors inside the span, oldest first. */
@@ -103,6 +111,20 @@ const COLUMNS: readonly ExportColumn[] = [
   ["Tracker", "Avg SNR (dB)", (r) => round(r.avgSnr, 1)],
   ["Tracker", "Rank", (r) => r.rank],
   ["Software", "OS Version", (r) => r.osVersion],
+  ["Software", "OS Version From", (r) => FROM[r.osSource ?? ""] ?? null],
+  ["Software", "OS Version, Other Source Says", (r) => r.osOtherSays],
+  ["Software", "retina-node Version", (r) => r.retinaNode],
+  ["Software", "retina-node Version From", (r) => FROM[r.retinaNodeSource ?? ""] ?? null],
+  ["Software", "retina-node Version, Other Source Says", (r) => r.retinaNodeOtherSays],
+  ["Software", "Last Update", (r) => r.lastUpdate],
+  ["Software", "Last Update Result", (r) => r.lastUpdateStatus],
+  ["Software", "Last Update (UTC)", (r) => moment(r.lastUpdateAt)],
+  ["Software", "Failed Updates", (r) => r.failedUpdates],
+  ["Software", "Last Failed Update", (r) => r.lastFailure],
+  ["Software", "Last Failed Update (UTC)", (r) => moment(r.lastFailureAt)],
+  ["Software", "Mender Check-in (UTC)", (r) => moment(r.menderCheckin)],
+  ["Software", "Update Poll (s)", (r) => r.updatePollS],
+  ["Software", "Inventory Poll (s)", (r) => r.inventoryPollS],
   ["Software", "OS Updated (UTC)", (r) => moment(r.osUpdated)],
   ["Software", "Inventory Updated (UTC)", (r) => moment(r.inventoryUpdated)],
   ["Software", "Device", (r) => r.device],

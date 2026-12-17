@@ -35,6 +35,7 @@ import {
   type FleetDataRow,
   type FleetDataSources,
   type ServerStatus,
+  type ValueSource,
 } from "./fleetData/fleetData";
 import "./fleetData/fleetData.css";
 
@@ -107,7 +108,45 @@ const date = (at: number | null): ReactNode =>
 const pending = (): ReactNode => DASH;
 
 /** The page's sources, the issues among them for the Issues columns. */
-const loadWithIssues = () => loadFleetData({ issues: true, days: true });
+const loadWithIssues = () => loadFleetData({ issues: true, days: true, mender: true });
+
+/** What each dot beside a value says of where the value came from. Orange is
+ *  the colour of a Medium, which Mender's details going out of date is. */
+const SOURCE_DOT: Record<ValueSource, string> = {
+  mender: "From Mender.",
+  node: "From the node itself.",
+  "node-stale": "Mender's details for this node are out of date. This is from the node itself.",
+  stale: "Mender's details for this node are out of date. This is the last Mender had.",
+};
+const DOT_HELP = [
+  ["Green dot", "From Mender: its reading is the newer, or the node has not said."],
+  ["Yellow dot", "From the node itself: its reading is the newer, or Mender has nothing for this node."],
+  ["Orange dot", "Mender's details for the node are out of date. Hover the dot for where the value is from."],
+] as const;
+
+/** A value with the dot that says where it came from. Where the other source
+ *  says something else, the hover text gives that too. */
+const sourced = (value: ReactNode, source: ValueSource | null, otherSays: string | null = null): ReactNode =>
+  value === null || source === null ? (
+    (value ?? DASH)
+  ) : (
+    <span className="fleet-data-sourced">
+      <span
+        className="fleet-data-source-dot"
+        data-from={source}
+        title={
+          otherSays === null
+            ? SOURCE_DOT[source]
+            : `${SOURCE_DOT[source]} ${source === "mender" || source === "stale" ? "The node says" : "Mender says"} ${otherSays}.`
+        }
+      />
+      {value}
+    </span>
+  );
+
+/** A span of seconds as a node's settings give it: 60 s, 10 min, 8 h. */
+const every = (s: number): string =>
+  s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 && s >= 600 ? `${s / 60} min` : `${s} s`;
 
 /** A severity as a chip, coloured as it is on the Fleet Issues page. */
 const severityChip = (severity: string, text: string): ReactNode => (
@@ -555,8 +594,98 @@ const COLUMNS: readonly Column[] = [
     source: "mender",
     align: "left",
     value: (r) => r.osVersion,
-    render: (r) => r.osVersion ?? DASH,
-    help: { text: "The OWL OS release installed on the node." },
+    render: (r) => sourced(r.osVersion, r.osSource, r.osOtherSays),
+    help: { text: "The OWL OS release installed on the node.", options: DOT_HELP },
+  },
+  {
+    id: "retinaNode",
+    label: "retina-node Version",
+    group: "Software",
+    source: "mender",
+    align: "left",
+    value: (r) => r.retinaNode,
+    render: (r) => sourced(r.retinaNode, r.retinaNodeSource, r.retinaNodeOtherSays),
+    help: {
+      text: "The retina-node release installed on the node: its radar software, apart from the OS.",
+      options: DOT_HELP,
+    },
+  },
+  {
+    id: "lastUpdate",
+    label: "Last Update",
+    sub: "Result, Date (UTC)",
+    group: "Software",
+    source: "mender",
+    align: "left",
+    value: (r) => r.lastUpdateAt,
+    render: (r) =>
+      r.lastUpdate === null ? (
+        DASH
+      ) : (
+        <div className="fleet-data-who">
+          {sourced(r.lastUpdate, r.lastUpdateSource)}
+          <span className="fleet-data-sub" data-result={r.lastUpdateStatus ?? undefined}>
+            {[r.lastUpdateStatus, r.lastUpdateAt === null ? null : new Date(r.lastUpdateAt * 1000).toISOString().slice(0, 10)]
+              .filter(Boolean)
+              .join(", ")}
+          </span>
+        </div>
+      ),
+    help: {
+      text: "The last update Mender sent the node, how it ended and when. Sorts by the date.",
+      options: DOT_HELP,
+    },
+  },
+  {
+    id: "failedUpdates",
+    label: "Failed Updates",
+    group: "Software",
+    source: "mender",
+    value: (r) => r.failedUpdates,
+    render: (r) =>
+      r.failedUpdates === null ? (
+        DASH
+      ) : (
+        <span
+          title={
+            r.lastFailure
+              ? `${r.lastFailureAt === null ? "" : `${new Date(r.lastFailureAt * 1000).toISOString().slice(0, 10)} `}${r.lastFailure}`
+              : undefined
+          }
+        >
+          {count(r.failedUpdates)}
+        </span>
+      ),
+    help: { text: "How many of the node's updates have failed. Hover a count for the last one that did." },
+  },
+  {
+    id: "menderCheckin",
+    label: "Mender Check-in (UTC)",
+    group: "Software",
+    source: "mender",
+    value: (r) => r.menderCheckin,
+    render: (r) => date(r.menderCheckin),
+    help: { text: "When the node last asked Mender for an update." },
+  },
+  {
+    id: "polls",
+    label: "Mender Polling",
+    sub: "Updates, Inventory",
+    group: "Software",
+    source: "mender",
+    value: (r) => r.updatePollS,
+    render: (r) =>
+      r.updatePollS === null && r.inventoryPollS === null ? (
+        DASH
+      ) : (
+        <div className="fleet-data-who fleet-data-who--centred">
+          <span>{r.updatePollS === null ? DASH : every(r.updatePollS)}</span>
+          <span className="fleet-data-sub">{r.inventoryPollS === null ? DASH : every(r.inventoryPollS)}</span>
+        </div>
+      ),
+    help: {
+      text: "How often the node asks Mender for an update, and how often it sends its inventory. Sorts by the first.",
+    },
   },
   {
     id: "osUpdated",
@@ -861,7 +990,7 @@ const ALL: readonly Column[] = GROUPS.flatMap((g) => [
 
 /** What a column's source adds to its explanation. */
 const SOURCE_NOTE: Record<Exclude<Source, "server">, string> = {
-  mender: "From Mender. Blank until the Mender snapshot reaches the server.",
+  mender: "From Mender. Blank until Mender's details reach the server.",
   manual: "Kept by hand. Change it with the row's Edit.",
   pending: "Not built yet.",
 };
@@ -953,6 +1082,7 @@ function haystack(row: FleetDataRow): string {
     row.type,
     row.account,
     row.osVersion,
+    row.retinaNode,
     row.station,
     row.state,
     row.serverStatus,
@@ -1542,7 +1672,7 @@ export default function FleetDataPage() {
                           key={c.id}
                           className={cellClass(c)}
                           data-source={
-                            c.source === "mender" || c.source === "pending"
+                            (c.source === "mender" || c.source === "pending") && c.value(row) === null
                               ? c.source
                               : undefined
                           }

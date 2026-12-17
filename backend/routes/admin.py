@@ -44,7 +44,7 @@ from core.users import (
     require_admin,
     user_to_dict,
 )
-from services import account_email, fleet_data, fleet_history, fleet_issue_rules, performance_views
+from services import account_email, fleet_data, fleet_history, fleet_issue_rules, fleet_mender, performance_views
 from services.fleet import build_fleet
 from services.node_claim_store import claim_status, read_owner, set_owner
 from services.node_config import carrier_hz
@@ -535,7 +535,8 @@ async def admin_sync_fleet_check(
     """Bring the issues in line with one run of the fleet check, which finds what the server cannot (Mender,
     Cloudflare): its new issues are opened, the ones it still has are kept going, and the ones it no longer has are
     closed. The kinds the server judges itself, on the nodes it hears from, are left to the daily check. The body is
-    the run: its date and every issue it has open."""
+    the run: its date and every issue it has open, and under `mender`, where it has one, a batch of what Mender knows
+    about each device (as POST /api/admin/fleet-mender takes)."""
     fleet = await build_fleet(session, datetime.now(timezone.utc))
     heard = {
         row.get("node_id")
@@ -543,16 +544,68 @@ async def admin_sync_fleet_check(
         if row.get("node_id") and row.get("status") != "retired" and row.get("presence") != "mender_only"
     }
     try:
+        # A body that is not JSON is refused like any other that is not a run:
+        # json.JSONDecodeError is a ValueError.
+        document = await request.json()
+        # The run may bring what it read from Mender about each device. Stored
+        # with the issues or not at all: nothing is committed until both hold.
+        devices = document.get("mender") if isinstance(document, dict) else None
+        stored = await fleet_mender.store(session, devices, datetime.now(timezone.utc)) if devices is not None else None
         result = fleet_data.sync_check(
-            await request.json(),
+            document,
             lambda node_id, kind: kind in fleet_issue_rules.JUDGED_HERE and node_id in heard,
         )
     except ValueError as error:
+        await session.rollback()
         raise HTTPException(422, str(error)) from error
     except fleet_data.FleetDataUnreadable as error:
+        await session.rollback()
         logger.error("fleet issues file is unreadable: %s", error)
         raise HTTPException(500, "The fleet issues file is unreadable") from error
+    if stored is not None:
+        await session.commit()
+        result = result | {"mender": stored["stored"], "mender_rejected": len(stored["rejected"])}
     log_event("fleet", "Fleet check synced", "info", result)
+    return result
+
+
+@router.get("/fleet-mender")
+async def admin_fleet_mender(
+    limit: int = Query(fleet_mender.MAX_PAGE, ge=1, le=fleet_mender.MAX_PAGE),
+    offset: int = Query(0, ge=0),
+    sort: str = "node_id",
+    order: str = "asc",
+    session: AsyncSession = Depends(get_async_session),
+    _admin=Depends(require_admin),
+):
+    """What Mender knows about each device, a page at a time, sorted in the database by the column asked for, with
+    how many devices there are and when the last one was reported."""
+    try:
+        return await fleet_mender.page(session, limit=limit, offset=offset, sort=sort, descending=order == "desc")
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/fleet-mender")
+async def admin_store_fleet_mender(
+    request: Request,
+    session: AsyncSession = Depends(get_async_session),
+    _admin=Depends(require_admin),
+):
+    """Store one batch of what Mender knows about its devices: the same body a sender posts with a token at
+    /api/internal/fleet/mender. Only the devices it names are changed."""
+    try:
+        result = await fleet_mender.store(session, await request.json(), datetime.now(timezone.utc))
+    except ValueError as error:
+        await session.rollback()
+        raise HTTPException(422, str(error)) from error
+    await session.commit()
+    log_event(
+        "fleet",
+        "Mender fleet data stored",
+        "info",
+        {"stored": result["stored"], "unchanged": result["unchanged"], "rejected": len(result["rejected"])},
+    )
     return result
 
 

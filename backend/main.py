@@ -103,6 +103,7 @@ from routes.custody import router as custody_router
 from routes.data_stream import router as data_stream_router
 from routes.data_v1 import router as data_v1_router
 from routes.detections_archive import router as detections_archive_router
+from routes.fleet_mender_sync import router as fleet_mender_sync_router
 from routes.health import router as health_router
 from routes.map_nodes import router as map_nodes_router
 from routes.mender_sync import router as mender_sync_router
@@ -609,6 +610,7 @@ for router in (
     data_stream_router,
     nodes_router,
     mender_sync_router,
+    fleet_mender_sync_router,
     reference_router,
 ):
     app.include_router(router)

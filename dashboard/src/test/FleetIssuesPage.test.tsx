@@ -358,6 +358,17 @@ describe("the Fleet Issues page", () => {
       await waitFor(() => expect(vi.mocked(api.adminFleetIssues)).toHaveBeenCalledTimes(2));
     });
 
+    it("says how many devices' Mender details the run brought, where it brought any", async () => {
+      vi.mocked(api.adminSyncFleetCheck).mockResolvedValue({ opened: 1, kept: 2, closed: 0, left: 0, mender: 32 });
+      open();
+      await screen.findByText("Tracker: no data");
+      choose('{"date":"2026-12-14","issues":[]}');
+
+      expect(
+        await screen.findByText("Fleet check synced: 1 opened, 2 kept, 0 closed. Mender details stored for 32 devices."),
+      ).toBeTruthy();
+    });
+
     it("says why when it is refused, and when the file is not JSON", async () => {
       vi.mocked(api.adminSyncFleetCheck).mockRejectedValue(new Error("the run has no issues"));
       open();

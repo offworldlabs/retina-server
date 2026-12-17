@@ -31,6 +31,7 @@ def _target_metadata():
         return None
     from core import (  # noqa: F401  registers their tables on Base.metadata
         api_access,
+        fleet_mender,
         mail_outbox,
         mender_mirror,
         nodes,
