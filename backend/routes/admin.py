@@ -543,11 +543,13 @@ async def admin_sync_fleet_check(
         for row in fleet["rows"]
         if row.get("node_id") and row.get("status") != "retired" and row.get("presence") != "mender_only"
     }
-    document = await request.json()
-    # The run may bring what it read from Mender about each device. Stored
-    # with the issues or not at all: nothing is committed until both hold.
-    devices = document.get("mender") if isinstance(document, dict) else None
     try:
+        # A body that is not JSON is refused like any other that is not a run:
+        # json.JSONDecodeError is a ValueError.
+        document = await request.json()
+        # The run may bring what it read from Mender about each device. Stored
+        # with the issues or not at all: nothing is committed until both hold.
+        devices = document.get("mender") if isinstance(document, dict) else None
         stored = await fleet_mender.store(session, devices, datetime.now(timezone.utc)) if devices is not None else None
         result = fleet_data.sync_check(
             document,

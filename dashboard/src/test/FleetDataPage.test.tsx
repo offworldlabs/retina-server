@@ -26,7 +26,7 @@ import {
   buildRows,
   errorsText,
   polygonAreaSqMi,
-  preferMender,
+  newerReading,
   summarise,
   type FleetDataSources,
   type MenderDevice,
@@ -309,29 +309,73 @@ describe("the Fleet Data rows", () => {
     expect(row!.menderStatus).toBe("accepted");
   });
 
-  it("prefers Mender's word while it is fresh, then the node's own, then Mender's old one", () => {
-    expect(preferMender("v2", "fresh", "v2")).toEqual({ value: "v2", source: "mender", nodeSays: null });
-    expect(preferMender("v2", "fresh", null)).toEqual({ value: "v2", source: "mender", nodeSays: null });
-    expect(preferMender(null, "fresh", "v1")).toEqual({ value: "v1", source: "node", nodeSays: null });
-    expect(preferMender(null, "none", "v1")).toEqual({ value: "v1", source: "node", nodeSays: null });
-    expect(preferMender(null, "none", null)).toEqual({ value: null, source: null, nodeSays: null });
-  });
+  describe("which of Mender's reading and the node's own is shown", () => {
+    const at = (value: string | null, when: number | null) => ({ value, at: when });
 
-  it("marks a value as shown because Mender's details are out of date, whichever it then shows", () => {
-    expect(preferMender("v2", "stale", "v1")).toEqual({ value: "v1", source: "node-stale", nodeSays: null });
-    expect(preferMender(null, "stale", "v1")).toEqual({ value: "v1", source: "node-stale", nodeSays: null });
-    expect(preferMender("v2", "stale", null)).toEqual({ value: "v2", source: "stale", nodeSays: null });
-  });
+    it("is the newer of the two, and says what the other one says where it differs", () => {
+      // The node updated after Mender's daily copy was taken: the node's is right.
+      expect(newerReading(at("v1", 100), "fresh", at("v2", 200))).toEqual({
+        value: "v2",
+        source: "node",
+        otherSays: "v1",
+      });
+      expect(newerReading(at("v2", 200), "fresh", at("v1", 100))).toEqual({
+        value: "v2",
+        source: "mender",
+        otherSays: "v1",
+      });
+      expect(newerReading(at("v2", 100), "fresh", at("v2", 200)).otherSays).toBeNull();
+    });
 
-  it("keeps Mender's word and carries the node's where the two disagree", () => {
-    expect(preferMender("v2", "fresh", "v1")).toEqual({ value: "v2", source: "mender", nodeSays: "v1" });
-    const reports = [
-      { ...SOURCES.reports![0]!, versions: { owl_os: "v0.19.0", retina_node: "retina-node-v0.4.9.0" } },
-    ];
-    const [row] = buildRows({ ...SOURCES, reports, mender: [mender("ret1111")] }, now);
-    expect(row).toMatchObject({ osVersion: "v0.20.0", osSource: "mender", osNodeSays: "v0.19.0" });
-    // The node agrees on retina-node, so nothing is carried for it.
-    expect(row).toMatchObject({ retinaNode: "retina-node-v0.4.9.0", retinaNodeNodeSays: null });
+    it("is whichever one there is, where only one has spoken", () => {
+      expect(newerReading(at("v2", 100), "fresh", at(null, 200))).toMatchObject({ value: "v2", source: "mender" });
+      expect(newerReading(at(null, 200), "fresh", at("v1", 100))).toMatchObject({ value: "v1", source: "node" });
+      expect(newerReading(at("v2", 100), "none", at("v1", 50))).toMatchObject({ value: "v1", source: "node" });
+      expect(newerReading(at(null, null), "none", at(null, null))).toEqual({
+        value: null,
+        source: null,
+        otherSays: null,
+      });
+    });
+
+    it("takes a reading with a time over one without, and the node's own where neither has one", () => {
+      expect(newerReading(at("v2", null), "fresh", at("v1", 100))).toMatchObject({ value: "v1", source: "node" });
+      expect(newerReading(at("v2", 100), "fresh", at("v1", null))).toMatchObject({ value: "v2", source: "mender" });
+      expect(newerReading(at("v2", null), "fresh", at("v1", null))).toMatchObject({ value: "v1", source: "node" });
+    });
+
+    it("marks either as shown while Mender's details are out of date", () => {
+      expect(newerReading(at("v2", 100), "stale", at("v1", 200))).toMatchObject({ value: "v1", source: "node-stale" });
+      expect(newerReading(at("v2", 300), "stale", at("v1", 200))).toMatchObject({ value: "v2", source: "stale" });
+      expect(newerReading(at("v2", 100), "stale", at(null, null))).toMatchObject({ value: "v2", source: "stale" });
+    });
+
+    it("shows the node's version after an update, not Mender's day-old copy of the one before", () => {
+      // Mender last heard the node's inventory 15 minutes ago; the heartbeat is a minute old.
+      const reports = [
+        {
+          ...SOURCES.reports![0]!,
+          received_at: new Date((now - 60) * 1000).toISOString(),
+          versions: { owl_os: "v0.21.0", retina_node: "retina-node-v0.4.9.0" },
+        },
+      ];
+      const [row] = buildRows({ ...SOURCES, reports, mender: [mender("ret1111")] }, now);
+      expect(row).toMatchObject({ osVersion: "v0.21.0", osSource: "node", osOtherSays: "v0.20.0" });
+      // They agree on retina-node, so nothing is carried for it.
+      expect(row).toMatchObject({ retinaNode: "retina-node-v0.4.9.0", retinaNodeOtherSays: null });
+    });
+
+    it("shows Mender's where the heartbeat is the older, as for a node that has gone quiet", () => {
+      const reports = [
+        {
+          ...SOURCES.reports![0]!,
+          received_at: new Date((now - 7200) * 1000).toISOString(),
+          versions: { owl_os: "v0.19.0", retina_node: "" },
+        },
+      ];
+      const [row] = buildRows({ ...SOURCES, reports, mender: [mender("ret1111")] }, now);
+      expect(row).toMatchObject({ osVersion: "v0.20.0", osSource: "mender", osOtherSays: "v0.19.0" });
+    });
   });
 
   it("reads a node's versions and its last update from Mender", () => {
@@ -356,9 +400,15 @@ describe("the Fleet Data rows", () => {
     });
   });
 
-  it("falls back to what the node sent once Mender's word is out of date", () => {
+  it("marks what it shows as out of date once Mender's details stop arriving", () => {
     const old = new Date((now - MENDER_FRESH_S - 60) * 1000).toISOString();
-    const reports = [{ ...SOURCES.reports![0]!, versions: { owl_os: "v0.21.0", retina_node: "" } }];
+    const reports = [
+      {
+        ...SOURCES.reports![0]!,
+        received_at: new Date((now - 60) * 1000).toISOString(),
+        versions: { owl_os: "v0.21.0", retina_node: "" },
+      },
+    ];
     const [row] = buildRows({ ...SOURCES, reports, mender: [mender("ret1111", { reported_at: old })] }, now);
     expect(row).toMatchObject({ osVersion: "v0.21.0", osSource: "node-stale" });
     // The node did not say, so Mender's old word stands, marked as such.
@@ -379,6 +429,19 @@ describe("the Fleet Data rows", () => {
     const rows = buildRows({ ...SOURCES, mender: [mender("ret9c0d1e2f"), mender(null)] }, now);
     expect(rows.map((r) => r.nodeId)).toEqual(["ret1111", "ret2222", "ret3333", "ret9c0d1e2f"]);
     expect(rows[3]).toMatchObject({ serverStatus: "Not registered", menderStatus: "accepted", osVersion: "v0.20.0" });
+  });
+
+  it("drops a node only Mender knows once Mender has stopped reporting it", () => {
+    // Rows are never deleted on the server, so a device removed from Mender
+    // would otherwise stay listed, as accepted, for good.
+    const gone = new Date((now - MENDER_FRESH_S - 60) * 1000).toISOString();
+    const rows = buildRows(
+      { ...SOURCES, mender: [mender("ret9c0d1e2f", { reported_at: gone }), mender("ret1111", { reported_at: gone })] },
+      now,
+    );
+    expect(rows.map((r) => r.nodeId)).toEqual(["ret1111", "ret2222", "ret3333"]);
+    // A node the server has keeps its row, and its out-of-date Mender values.
+    expect(rows[0]).toMatchObject({ osVersion: "v0.20.0", osSource: "stale" });
   });
 
   it("counts each node's open issues by severity, and names the worst", () => {
@@ -608,34 +671,38 @@ describe("the Fleet Data page", () => {
     expect(quiet.querySelectorAll("td[data-source='mender']").length).toBeGreaterThan(0);
     fireEvent.mouseEnter(screen.getByRole("button", { name: "About OS Version" }));
     const about = screen.getByRole("tooltip").textContent;
-    expect(about).toContain("Green dotFrom Mender.");
-    expect(about).toContain("Yellow dotFrom the node itself: Mender has nothing for this node.");
+    expect(about).toContain("Green dotFrom Mender: its reading is the newer, or the node has not said.");
+    expect(about).toContain("Yellow dotFrom the node itself: its reading is the newer, or Mender has nothing for this node.");
     expect(about).toContain("Orange dotMender's details for the node are out of date.");
   });
 
-  it("turns the dot red for an OS the node disagrees on, orange for retina-node, and names the node's", async () => {
+  it("shows the newer reading with its own dot, and the other one in the hover text, with no alarm", async () => {
     vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111")] });
     vi.mocked(api.adminNodeReports).mockResolvedValue([
-      { ...SOURCES.reports![0]!, versions: { owl_os: "v0.19.0", retina_node: "retina-node-v0.4.8.0" } },
+      {
+        ...SOURCES.reports![0]!,
+        received_at: new Date((now - 60) * 1000).toISOString(),
+        versions: { owl_os: "v0.21.0", retina_node: "" },
+      },
     ]);
     await open();
     const row = screen.getByText("ret1111").closest("tr")!;
-    const os = within(row).getByText("v0.20.0").parentElement!.querySelector(".fleet-data-source-dot")!;
+    const os = within(row).getByText("v0.21.0").parentElement!.querySelector(".fleet-data-source-dot")!;
+    expect(os.getAttribute("data-from")).toBe("node");
+    expect(os.getAttribute("title")).toBe("From the node itself. Mender says v0.20.0.");
+    // The node did not give a retina-node release, so Mender's is shown.
     const stack = within(row).getByText("retina-node-v0.4.9.0").parentElement!.querySelector(".fleet-data-source-dot")!;
-    expect([os.getAttribute("data-from"), os.getAttribute("data-level")]).toEqual(["differs", "high"]);
-    expect(os.getAttribute("title")).toBe("Mender and the node disagree. The node says v0.19.0.");
-    expect([stack.getAttribute("data-from"), stack.getAttribute("data-level")]).toEqual(["differs", "medium"]);
-    expect(stack.getAttribute("title")).toBe("Mender and the node disagree. The node says retina-node-v0.4.8.0.");
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "About OS Version" }));
-    expect(screen.getByRole("tooltip").textContent).toContain("Red dotMender and the node disagree.");
+    expect(stack.getAttribute("title")).toBe("From Mender.");
+    expect(document.querySelector(".fleet-data-source-dot[data-from='differs']")).toBeNull();
   });
 
   it("turns the dots orange once Mender's details are out of date, and yellow where Mender has nothing", async () => {
     const old = new Date((now - MENDER_FRESH_S - 60) * 1000).toISOString();
     vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111", { reported_at: old })] });
+    const heard = new Date((now - 60) * 1000).toISOString();
     vi.mocked(api.adminNodeReports).mockResolvedValue([
-      { ...SOURCES.reports![0]!, versions: { owl_os: "v0.21.0", retina_node: "" } },
-      { ...SOURCES.reports![0]!, node_id: "ret2222", versions: { owl_os: "v0.18.0", retina_node: "" } },
+      { ...SOURCES.reports![0]!, received_at: heard, versions: { owl_os: "v0.21.0", retina_node: "" } },
+      { ...SOURCES.reports![0]!, node_id: "ret2222", received_at: heard, versions: { owl_os: "v0.18.0", retina_node: "" } },
     ]);
     await open();
     const dotOf = (shown: string) =>
@@ -643,7 +710,7 @@ describe("the Fleet Data page", () => {
     // The node's word, shown because Mender's is out of date: orange.
     expect(dotOf("v0.21.0").getAttribute("data-from")).toBe("node-stale");
     expect(dotOf("v0.21.0").getAttribute("title")).toBe(
-      "Mender's details for this node are out of date. This is from the node itself.",
+      "Mender's details for this node are out of date. This is from the node itself. Mender says v0.20.0.",
     );
     // Mender's old word, where the node has not said: orange too.
     expect(dotOf("retina-node-v0.4.9.0").getAttribute("data-from")).toBe("stale");

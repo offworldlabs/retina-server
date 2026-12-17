@@ -18,7 +18,8 @@ mirror that answers registration. The two share no route, token or table.
 | `GET /api/admin/fleet-mender` | the Fleet Data page | the admin console's sign-in |
 
 The token route answers 404 until `FLEET_MENDER_TOKEN` is set to at least 32
-characters, 401 to any other caller, and 413 to a body over 2 MiB.
+characters, 401 to any other caller, and 413 to a body over 1 MiB, which is
+also where nginx stops a request to any of these routes.
 
 ## Body
 
@@ -67,7 +68,9 @@ characters, 401 to any other caller, and 413 to a body over 2 MiB.
 - `generated_at`: when the sender read Mender, ISO 8601 with a timezone, no
   more than 300 s ahead of the server's clock.
 - `source`: 1 to 128 characters naming the sender.
-- `devices`: at most 500. A larger fleet is sent as more batches.
+- `devices`: at most 500, and the whole body at most 1 MiB, whichever is
+  reached first. A larger fleet is sent as more batches; a device with its
+  deployments can run past 2 kB, so 250 to a batch is a safe size.
 - Only `mender_device_id` is required of a device. Every other key may be
   absent or null. Times are ISO 8601 with a timezone; the two poll intervals
   are whole seconds.

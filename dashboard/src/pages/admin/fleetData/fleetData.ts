@@ -152,11 +152,10 @@ export interface MenderDevice {
 }
 
 /** Where a value on the page came from:
- *  - `mender`: Mender, reported recently.
- *  - `node`: the node's own report, for a node Mender has nothing on.
- *  - `node-stale`: the node's own report, because Mender's is out of date.
- *  - `stale`: Mender's out-of-date one, because the node has not said.
- *  The last two mean Mender's details have stopped arriving for the node. */
+ *  - `mender`: Mender, whose reading is the newer, or the only one.
+ *  - `node`: the node's own report, which is the newer, or the only one.
+ *  - `node-stale`, `stale`: the same two, while Mender's details for the node
+ *    have stopped arriving. */
 export type ValueSource = "mender" | "node" | "node-stale" | "stale";
 
 /** What the server holds from Mender for a node: reported recently, reported
@@ -167,20 +166,36 @@ export type MenderState = "fresh" | "stale" | "none";
  *  sender reports once a day; this allows it one late run. */
 export const MENDER_FRESH_S = 36 * 3600;
 
-/** Mender's value while it is fresh, else the node's own, else Mender's old one.
- *  Where Mender's is fresh and the node says something else, Mender's is still
- *  the value, and `nodeSays` carries the node's: the two disagree. */
-export function preferMender(
-  mender: string | null,
+/** One source's word on a value, and when the node last gave it. */
+export interface Reading {
+  value: string | null;
+  at: number | null;
+}
+
+/** The newer of Mender's reading and the node's own.
+ *
+ *  Both are the node speaking: its inventory, relayed by Mender and copied
+ *  here once a day, and its heartbeat, every minute. So neither outranks the
+ *  other, and the later one is what the node is running now. Preferring
+ *  Mender's would show the old version for up to a day after every update.
+ *  A reading with no time loses to one with a time; with no way to choose,
+ *  the node's own stands. `otherSays` is the other source's value where it
+ *  differs, for the dot's hover text: it is not an alarm. Whether the two
+ *  truly disagree is for the nightly check, once Mender's copy has had two
+ *  nights to catch up. */
+export function newerReading(
+  mender: Reading,
   state: MenderState,
-  node: string | null,
-): { value: string | null; source: ValueSource | null; nodeSays: string | null } {
-  if (mender && state === "fresh") {
-    return { value: mender, source: "mender", nodeSays: node && node !== mender ? node : null };
+  node: Reading,
+): { value: string | null; source: ValueSource | null; otherSays: string | null } {
+  const theirs = state === "none" ? null : mender.value;
+  const own = node.value;
+  if (!theirs && !own) return { value: null, source: null, otherSays: null };
+  const stale = state === "stale";
+  if (own && (!theirs || (node.at ?? -Infinity) >= (mender.at ?? -Infinity))) {
+    return { value: own, source: stale ? "node-stale" : "node", otherSays: theirs && theirs !== own ? theirs : null };
   }
-  if (node) return { value: node, source: state === "stale" ? "node-stale" : "node", nodeSays: null };
-  if (mender) return { value: mender, source: "stale", nodeSays: null };
-  return { value: null, source: null, nodeSays: null };
+  return { value: theirs, source: stale ? "stale" : "mender", otherSays: own && own !== theirs ? own : null };
 }
 
 /** How many open issues a node has at each severity. */
@@ -247,12 +262,12 @@ export interface FleetDataRow {
   osVersion: string | null;
   /** Where that came from, as for every value that has a `…Source`. */
   osSource: ValueSource | null;
-  /** What the node itself says its OS is, where that is not what Mender says. */
-  osNodeSays: string | null;
+  /** What the other source says the OS is, where it is not the one shown. */
+  osOtherSays: string | null;
   /** The retina-node release: the node's software, apart from its OS. */
   retinaNode: string | null;
   retinaNodeSource: ValueSource | null;
-  retinaNodeNodeSays: string | null;
+  retinaNodeOtherSays: string | null;
   /** The last update Mender sent the node: what, how it ended, and when. */
   lastUpdate: string | null;
   lastUpdateStatus: string | null;
@@ -419,10 +434,13 @@ export function buildRows(
   );
 
   const mender = menderByNode(sources.mender ?? []);
-  // A device Mender has that the server has no row for is still a node.
+  // A device Mender has that the server has no row for is still a node, for
+  // as long as Mender goes on reporting it. Rows are never deleted, so one
+  // that has stopped being reported is a device removed from Mender (or a
+  // sender that has stopped), and nothing else says the node exists.
   const listed = new Set(sources.fleet.rows.map((row) => row.node_id));
   const menderOnly = [...mender.entries()]
-    .filter(([nodeId]) => !listed.has(nodeId))
+    .filter(([nodeId, device]) => !listed.has(nodeId) && now - (epoch(device.reported_at) ?? 0) <= MENDER_FRESH_S)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([nodeId, device]) => menderOnlyRow(nodeId, device));
 
@@ -435,8 +453,20 @@ export function buildRows(
         ? "fresh"
         : "stale";
     const source = held === "none" ? null : held === "fresh" ? "mender" : "stale";
-    const os = preferMender(text(device?.os_version), held, text(report?.versions?.owl_os));
-    const retinaNode = preferMender(text(device?.retina_node), held, text(report?.versions?.retina_node));
+    // When each last heard it from the node: Mender at the node's last
+    // inventory, the server at its last heartbeat.
+    const menderAt = epoch(device?.inventory_updated_at);
+    const nodeAt = epoch(report?.received_at);
+    const os = newerReading(
+      { value: text(device?.os_version), at: menderAt },
+      held,
+      { value: text(report?.versions?.owl_os), at: nodeAt },
+    );
+    const retinaNode = newerReading(
+      { value: text(device?.retina_node), at: menderAt },
+      held,
+      { value: text(report?.versions?.retina_node), at: nodeAt },
+    );
     const perf = row.node_id ? performance.get(row.node_id) : undefined;
     const node = row.node_ref ? sources.nodes?.[row.node_ref] : undefined;
     const stats = row.node_ref ? sources.analytics?.[row.node_ref] : undefined;
@@ -515,14 +545,14 @@ export function buildRows(
       worstSeverity: open ? (SEVERITIES.find((s) => open[s] > 0) ?? null) : null,
       lastError: recent?.length ? recent[recent.length - 1]!.message : null,
       errors: recent ?? [],
-      // Mender's word while it is fresh, then the node's own, then the
-      // artifact the mirror last saw.
+      // The newer of Mender's word and the node's own, then the artifact the
+      // mirror last saw.
       osVersion: os.value ?? row.artifact_name,
       osSource: os.source ?? (row.artifact_name ? "mender" : null),
-      osNodeSays: os.nodeSays,
+      osOtherSays: os.otherSays,
       retinaNode: retinaNode.value,
       retinaNodeSource: retinaNode.source,
-      retinaNodeNodeSays: retinaNode.nodeSays,
+      retinaNodeOtherSays: retinaNode.otherSays,
       lastUpdate: text(device?.last_deployment_artifact),
       lastUpdateStatus: text(device?.last_deployment_status),
       lastUpdateAt: epoch(device?.last_deployment_at),

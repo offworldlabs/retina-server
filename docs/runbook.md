@@ -2061,20 +2061,21 @@ Give the same token to the sender (node-infra README, "Daily fleet report to
 retina-server"). To rotate it, change both and restart the server; the sender
 reads its `.env` on every run.
 
-**What the page does with it.** A value Mender reported in the last 36 hours
-is shown with a green dot. A dot otherwise takes the colour of the severity
-its state is an issue at:
+**What the page does with it.** Versions come from two places, and both are
+the node speaking: its Mender inventory, copied here once a day, and its
+heartbeat (`versions`), every minute. The page shows whichever the node gave
+last, by Mender's `inventory_updated_at` against the heartbeat's
+`received_at`, so an update shows as soon as the node reports it. The dot says
+which: green for Mender, yellow for the node itself. Where the other source
+says something else, the dot's hover text gives that too. That is not an
+alarm; whether the two really disagree is for the nightly check to judge over
+two nights.
 
-- Orange (Medium): Mender's details for the node are more than 36 hours old.
-  The page shows what the node itself reports on its heartbeat (`versions`),
-  or Mender's old value where the node does not say; the dot's hover text says
-  which.
-- Red (High): Mender's value is fresh and the node reports a different OS.
-  Mender's is shown, with the node's in the hover text.
-- Orange (Medium): the same for retina-node.
-- Yellow: the node's own value, for a node Mender has nothing on.
-
-A device Mender has and the registry does not is listed as Not registered.
+Once Mender's details for a node are more than 36 hours old the dot is orange,
+the colour of a Medium, whichever value is shown. A device Mender has and the
+registry does not is listed as Not registered, until Mender's details for it
+are that old: rows are never deleted, so a device removed from Mender would
+otherwise stay listed.
 
 **Reading it.** `GET /api/admin/fleet-mender?sort=<column>&order=asc|desc&limit=&offset=`
 gives a page of at most 500, sorted in the database, with `total` and the

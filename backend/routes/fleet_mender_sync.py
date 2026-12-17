@@ -28,7 +28,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 BATCH_PATH = "/api/internal/fleet/mender"
-MAX_BODY_BYTES = 2 * 1024 * 1024
+# nginx refuses a body over 1 MiB before it reaches here (client_max_body_size
+# is left at its default for this path), so a larger cap would promise what
+# the deployment does not deliver. A sender with more sends more batches.
+MAX_BODY_BYTES = 1024 * 1024
 MIN_TOKEN_CHARS = 32
 
 

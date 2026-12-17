@@ -353,6 +353,13 @@ class TestWithTheFleetCheck:
         assert client.post(self.URL, json=run, headers=AS_ADMIN).status_code == 422
         assert fleet_data.issues()["issues"] == []
 
+    @pytest.mark.parametrize("body", [b"not json", b"", b"[1, 2]", b'"a run"', b"null"])
+    def test_a_body_that_is_not_a_run_is_a_422_not_an_error(self, client, body):
+        refused = client.post(self.URL, content=body, headers={**AS_ADMIN, "Content-Type": "application/json"})
+        assert refused.status_code == 422, refused.text
+        assert fleet_data.issues()["issues"] == []
+        assert rows() == {}
+
     def test_a_run_that_is_refused_stores_no_devices(self, client):
         run = {"date": "2026-12-14", "issues": [], "mender": batch(FULL)}
         assert client.post(self.URL, json=run, headers=AS_ADMIN).status_code == 422

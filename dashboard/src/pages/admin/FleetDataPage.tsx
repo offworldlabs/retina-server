@@ -110,47 +110,35 @@ const pending = (): ReactNode => DASH;
 /** The page's sources, the issues among them for the Issues columns. */
 const loadWithIssues = () => loadFleetData({ issues: true, days: true, mender: true });
 
-/** What each dot beside a value says of where the value came from. A dot
- *  takes the colour of the severity its state is an issue at: orange for a
- *  Medium, red for a High. */
+/** What each dot beside a value says of where the value came from. Orange is
+ *  the colour of a Medium, which Mender's details going out of date is. */
 const SOURCE_DOT: Record<ValueSource, string> = {
   mender: "From Mender.",
-  node: "From the node itself: Mender has nothing for this node.",
+  node: "From the node itself.",
   "node-stale": "Mender's details for this node are out of date. This is from the node itself.",
-  stale: "Mender's details for this node are out of date, and the node has not said. This is Mender's old value.",
+  stale: "Mender's details for this node are out of date. This is the last Mender had.",
 };
-const OUT_OF_DATE = "Mender's details for the node are out of date. Hover the dot for where the value is from.";
-const DISAGREE = "Mender and the node disagree. Mender's is shown; hover the dot for the node's.";
 const DOT_HELP = [
-  ["Green dot", SOURCE_DOT.mender],
-  ["Yellow dot", SOURCE_DOT.node],
-  ["Orange dot", OUT_OF_DATE],
+  ["Green dot", "From Mender: its reading is the newer, or the node has not said."],
+  ["Yellow dot", "From the node itself: its reading is the newer, or Mender has nothing for this node."],
+  ["Orange dot", "Mender's details for the node are out of date. Hover the dot for where the value is from."],
 ] as const;
-/** The same, for a column where the node's own word can contradict Mender's:
- *  a High, in red, or a Medium, which shares the orange. */
-const dotHelp = (level: "high" | "medium") =>
-  level === "high"
-    ? ([...DOT_HELP, ["Red dot", DISAGREE]] as const)
-    : ([...DOT_HELP.slice(0, 2), ["Orange dot", `${OUT_OF_DATE} Or: ${DISAGREE}`]] as const);
 
-/** A value with the dot that says where it came from. Where the node says
- *  something other than Mender does, the dot takes the colour of how serious
- *  that is and names both. */
-const sourced = (
-  value: ReactNode,
-  source: ValueSource | null,
-  nodeSays: string | null = null,
-  level: "high" | "medium" = "high",
-): ReactNode =>
+/** A value with the dot that says where it came from. Where the other source
+ *  says something else, the hover text gives that too. */
+const sourced = (value: ReactNode, source: ValueSource | null, otherSays: string | null = null): ReactNode =>
   value === null || source === null ? (
     (value ?? DASH)
   ) : (
     <span className="fleet-data-sourced">
       <span
         className="fleet-data-source-dot"
-        data-from={nodeSays === null ? source : "differs"}
-        data-level={nodeSays === null ? undefined : level}
-        title={nodeSays === null ? SOURCE_DOT[source] : `Mender and the node disagree. The node says ${nodeSays}.`}
+        data-from={source}
+        title={
+          otherSays === null
+            ? SOURCE_DOT[source]
+            : `${SOURCE_DOT[source]} ${source === "mender" || source === "stale" ? "The node says" : "Mender says"} ${otherSays}.`
+        }
       />
       {value}
     </span>
@@ -606,8 +594,8 @@ const COLUMNS: readonly Column[] = [
     source: "mender",
     align: "left",
     value: (r) => r.osVersion,
-    render: (r) => sourced(r.osVersion, r.osSource, r.osNodeSays, "high"),
-    help: { text: "The OWL OS release installed on the node.", options: dotHelp("high") },
+    render: (r) => sourced(r.osVersion, r.osSource, r.osOtherSays),
+    help: { text: "The OWL OS release installed on the node.", options: DOT_HELP },
   },
   {
     id: "retinaNode",
@@ -616,10 +604,10 @@ const COLUMNS: readonly Column[] = [
     source: "mender",
     align: "left",
     value: (r) => r.retinaNode,
-    render: (r) => sourced(r.retinaNode, r.retinaNodeSource, r.retinaNodeNodeSays, "medium"),
+    render: (r) => sourced(r.retinaNode, r.retinaNodeSource, r.retinaNodeOtherSays),
     help: {
       text: "The retina-node release installed on the node: its radar software, apart from the OS.",
-      options: dotHelp("medium"),
+      options: DOT_HELP,
     },
   },
   {
