@@ -63,6 +63,12 @@ services:
       # replay put 20 at a tenth of the turning breaks for 20% worse Doppler RMS;
       # main keeps the library's 0.5 until this measures the same live.
       - TRACKER_PROCESS_NOISE_DOPPLER=20
+      # Delay-and-Doppler cross-check (retina_geolocator.crosscheck), shadow
+      # only: records what it would keep, drop and adopt for each solver
+      # candidate (crosscheck_meta on the solve-history record), so its gates
+      # can be set from this droplet's data. Nothing published changes; it
+      # costs one extra solver-pool call per candidate.
+      - SOLVER_CROSSCHECK_MODE=shadow
       # This environment's Access application, on test-admin.retina.fm.
       - CF_ACCESS_AUD=e5ff9de8d1ca5fbc62b38d102d92a1fc7d910d5f89ef388caf63c83e828493b3
       # The simulation subsystem, likewise asked for by name rather than

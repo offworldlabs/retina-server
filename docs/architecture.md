@@ -399,6 +399,7 @@ gitignored `backend/.env`; unset = the safe default):
 | Env | Values | Default | Staging | Gates |
 |-----|--------|---------|---------|-------|
 | `SOLVER_CONSENSUS_MODE` | `off/shadow/active` | `off` | `active` | n≥3 consensus-refine hypothesis stage |
+| `SOLVER_CROSSCHECK_MODE` | `off/shadow` | `off` | `off` (test: `shadow`) | delay-and-Doppler cross-check: which of a solver candidate's nodes see one aircraft, recorded as `crosscheck_meta` on the solve-history record; nothing that publishes changes |
 | `ASSOC_CLAIM_MODE` | `off/shadow/active` | `off` | `active` | top-down tracklet claiming from global tracks |
 | `FOV_MODE` | `off/shadow/active` | `off` | `active` | learned empirical FOV as association grid + solver beam gate |
 | `ADSB_SEED_MODE` | `off/shadow/active` | `off` | `active` | ADS-B-seeded detection assignment: verified lit tracklets leave dark pairing, re-emitted as `mn-adsb-*` seeded solves |
@@ -411,7 +412,9 @@ gitignored `backend/.env`; unset = the safe default):
 `shadow` computes and counts a stage's verdicts (exposed in
 `/api/test/solver-stats`) without letting them bind — the standard soak step
 before flipping `active`. Production sets none of the `off/shadow/active`
-flags (all `off`). `KNOWN_LANE_MODE` differs from its siblings on both axes by
+flags (all `off`). `SOLVER_CROSSCHECK_MODE` has no acting value yet: the test
+droplet's compose overlay sets it to `shadow`, and staging and production
+leave it `off`. `KNOWN_LANE_MODE` differs from its siblings on both axes by
 design: its acting value is named `binding` (a claim *binds* a detection to a
 transponder identity), and its code default is that acting value, because
 three consumers depend on the registry it fills (the known-lane solver, the

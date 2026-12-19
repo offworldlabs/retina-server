@@ -1463,7 +1463,9 @@ the Feature gates table in [`architecture.md`](architecture.md). To flip one:
 edit `backend/.env`, then `docker compose up -d` (env-only, no `--build`).
 Standard rollout is `shadow` first: shadow counters accumulate in
 `/api/test/solver-stats` (`fov`, `claiming`, `consensus` blocks) without the
-stage binding; flip to `active` only after the shadow soak looks sane. Read it
+stage binding; flip to `active` only after the shadow soak looks sane.
+`SOLVER_CROSSCHECK_MODE` has only `off` and `shadow`: its `crosscheck` block
+is read to set its gates, not to bind it. Read it
 on the admin host, where Cloudflare Access signs you in
 (`admin.retina.fm/api/test/solver-stats`), or on the droplet with
 `tst /api/test/solver-stats`.
