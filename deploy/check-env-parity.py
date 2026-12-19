@@ -152,6 +152,11 @@ ALLOWED_DIVERGENCE = (
         r"|TRACK_MAX_STALE_S|DARK_FOLLOW_MODE|DARK_FOLLOW_MIN_SOLVES"
         r"|TRACKER_PROCESS_NOISE_DOPPLER)$",
     ),
+    # The test droplet alone runs the solver's delay-and-Doppler cross-check,
+    # in shadow: it records a verdict per candidate and changes nothing that
+    # publishes, so the stage's gates can be set from that droplet's data.
+    # Production and staging leave it off.
+    ("test", r"^services\.server\.environment\.SOLVER_CROSSCHECK_MODE$"),
     # The test droplet mails only the addresses it lists and writes the rest to
     # its own log. It is the box that gets deployed to on a whim, from any
     # branch, and it holds real owners' addresses through the registry mirror,
