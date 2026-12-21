@@ -267,3 +267,15 @@ def test_the_seventh_request_in_a_minute_is_429(sky):
     r = client.get(URL)
     assert (r.status_code, r.json()) == (429, {"detail": "Too many sky requests"})
     assert int(r.headers["Retry-After"]) >= 1
+
+
+def test_sources_say_which_sky_sources_are_switched_on(client, monkeypatch):
+    real_sessions(monkeypatch)
+    as_user(client, sign_in(client, "ada@example.com"))
+    monkeypatch.setenv("SKY_SATELLITES_ENABLED", "1")
+    monkeypatch.delenv("SKY_BALLOONS_ENABLED", raising=False)
+    monkeypatch.setenv("SKY_LAUNCHES_ENABLED", "0")
+    r = client.get("/api/auth/me/sky/sources")
+    assert (r.status_code, r.json()) == (200, {"satellites": True, "balloons": False, "launches": False})
+    as_user(client, None)
+    assert client.get("/api/auth/me/sky/sources").status_code == 401

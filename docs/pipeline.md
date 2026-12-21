@@ -572,6 +572,15 @@ A bad `LAUNCH_LIBRARY_URL` falls back to the default with one warning. The flag
 is `SKY_LAUNCHES_ENABLED=0` in `docker-compose.yml` and in every
 `deploy/env.*.example`, and is turned on through the repo-root `.env`.
 
+### Sky sources for the app
+
+`GET /api/auth/me/sky/sources` answers a signed-in app account (the account
+cookie, 401 otherwise) with `{"satellites", "balloons", "launches"}`, each true
+when that source's flag is on (exactly `1`) and false when it is off. It has no
+body, costs no rate, and reads no database and no provider. The app reads it so
+that it asks only the sources that are on, and never sends its place to the
+balloons route while that route is off.
+
 ---
 
 ## 6. Aircraft JSON Builder (`build_combined_aircraft_json`)

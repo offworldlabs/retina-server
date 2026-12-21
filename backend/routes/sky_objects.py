@@ -153,3 +153,23 @@ async def sky_upcoming_launches(account: CookieAccount):
     if answer is None:
         answer = sky_launches.off_answer()
     return _json(answer)
+
+
+class SkySources(BaseModel):
+    satellites: bool
+    balloons: bool
+    launches: bool
+
+
+@router.get("/sky/sources", response_model=SkySources)
+async def sky_sources(account: CookieAccount):
+    """Which sky sources this server has switched on.
+
+    The app asks only the sources that are on, and never sends a place to one
+    that is off. It costs no rate and touches no database or upstream.
+    """
+    return SkySources(
+        satellites=sky_satellites.enabled(),
+        balloons=sky_balloons.enabled(),
+        launches=sky_launches.enabled(),
+    )
