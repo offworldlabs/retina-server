@@ -896,7 +896,8 @@ SKY_SATELLITES_REFUSED_RETRY_S = 2 * 3600
 # leaves an outcome nobody knows, which is waited out as a timeout is.
 SKY_SATELLITES_FAILED_RETRY_S = 15 * 60
 SKY_SATELLITES_LEASE_S = SKY_SATELLITES_FAILED_RETRY_S
-# How long a request waits for the first fetch when nothing is stored yet.
+# How long a request waits for this process's fetch when it has no copy it may serve:
+# nothing stored, or the stored one older than SKY_SATELLITES_UNAVAILABLE_S.
 SKY_SATELLITES_FIRST_WAIT_S = 10.0
 # A stored copy older than STALE_S is served marked stale, and one older than
 # UNAVAILABLE_S is not served at all.
