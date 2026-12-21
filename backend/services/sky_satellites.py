@@ -4,9 +4,9 @@ The query (GROUP=visual, clients/celestrak.py) is stored in the provider_snapsho
 table under KEY, together with the earliest time it may be fetched again
 (services/provider_snapshots.py). A request is answered from that stored copy at
 once. When the copy is due, the request starts one refresh in the background
-and still answers from what is stored; only a request that finds nothing stored
-waits for the refresh, up to SKY_SATELLITES_FIRST_WAIT_S. Nothing fetches on a
-timer.
+and still answers from what is stored; only a request that finds no copy it may
+serve (nothing stored, or a copy older than SKY_SATELLITES_UNAVAILABLE_S) waits
+for the refresh, up to SKY_SATELLITES_FIRST_WAIT_S. Nothing fetches on a timer.
 
 Requests in this process share one refresh task, and the fetch lease on the row
 keeps every other process, and this one after a restart, from fetching inside
@@ -184,22 +184,27 @@ def _answer(snapshot: Snapshot | None, now: datetime) -> SkySatellitesAnswer:
 async def satellites() -> SkySatellitesAnswer:
     """The stored element sets, with a refresh started in the background when they are due.
 
-    Only a request that finds nothing stored waits, for this process's refresh
-    and at most SKY_SATELLITES_FIRST_WAIT_S. When another process holds the
-    lease there is no refresh here to wait for, and the answer is the off one.
+    Only a request that finds no copy it may serve (nothing stored, or a copy
+    older than SKY_SATELLITES_UNAVAILABLE_S) waits, for this process's refresh
+    and at most SKY_SATELLITES_FIRST_WAIT_S, so the first request after a quiet
+    week answers from the copy it fetched. When another process holds the lease,
+    or the key is not due yet, there is no refresh here to wait for, and the
+    answer is the off one.
     """
     if not enabled():
         return off_answer()
     snapshot = await provider_snapshots.read(KEY, maker=_maker)
     if _due(snapshot, _clock()):
         _start_refresh()
+    answer = _answer(snapshot, _clock())
     task = _inflight
-    if task is not None and (snapshot is None or snapshot.body is None):
+    # The answer is unavailable exactly when there is no copy it may serve.
+    if task is not None and not answer.available:
         # asyncio.wait never cancels what it waits on, so, as under asyncio.shield,
         # the refresh outlives a request that stops waiting or goes away.
         await asyncio.wait({task}, timeout=constants.SKY_SATELLITES_FIRST_WAIT_S)
-        snapshot = await provider_snapshots.read(KEY, maker=_maker)
-    return _answer(snapshot, _clock())
+        answer = _answer(await provider_snapshots.read(KEY, maker=_maker), _clock())
+    return answer
 
 
 def reset() -> None:

@@ -402,8 +402,9 @@ ran out).
   processes.
 
 A request is answered from the stored copy at once. When the copy is due, one
-background refresh starts. The very first request, with nothing stored, waits up
-to 10 s for the fetch and answers `available: false` if it is not back.
+background refresh starts. A request that finds no copy it may serve (nothing
+stored, or one older than 7 days) waits up to 10 s for that refresh
+(`SKY_SATELLITES_FIRST_WAIT_S`) and answers `available: false` if it is not back.
 
 Logs carry no URL, no position and no text of an upstream exception.
 

@@ -255,6 +255,12 @@ async def test_a_copy_is_stale_after_4_hours_and_unavailable_after_7_days(world)
     assert world.up.calls == 3
 
 
+async def test_the_first_request_after_a_week_without_requests_waits_for_the_refresh(world):
+    await _ask(world)
+    answer = await _ask(world, timedelta(days=7, seconds=1))
+    assert (answer.available, answer.fetched_at, world.up.calls) == (True, "2026-12-18T08:36:04Z", 2)
+
+
 @pytest.fixture
 def signed_in(world, client, monkeypatch):
     """Ada signed in, the rate cap 6, every counter empty."""
