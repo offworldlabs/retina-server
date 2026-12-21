@@ -23,6 +23,7 @@ _USSF_321 = {
     "id": "204d06d4-dc38-4551-9f8b-129db30504c5",
     "name": "Falcon 9 Block 5 | USSF-321",
     "net": "2026-12-14T00:11:00Z",
+    "net_precision": {"name": "Minute"},
     "window_start": "2026-12-14T00:11:00Z",
     "window_end": "2026-12-14T04:11:00Z",
     "status": {"abbrev": "Go"},
@@ -39,6 +40,7 @@ _LEIDOS_5 = {
     "id": "71489c66-8ecd-4610-9847-3620a543fd75",
     "name": "HASTE | Leidos-5",
     "net": "2026-12-31T00:00:00Z",
+    "net_precision": {"name": "Year"},
     "window_start": "2026-12-31T00:00:00Z",
     "window_end": "2026-12-31T00:00:00Z",
     "status": {"abbrev": "TBD"},
@@ -107,13 +109,15 @@ async def _calls_at(world, *asks):
     return calls
 
 
-def test_a_real_answer_parses_every_field_and_a_launch_without_a_mission_has_no_orbit():
-    launches, dropped = launch_library.parse_launches(_body(_USSF_321, _LEIDOS_5))
+def test_a_real_answer_parses_every_field_and_a_missing_or_unknown_orbit_is_null():
+    unknown_orbit = {**_USSF_321, "mission": {"orbit": {"name": "Unknown"}}}
+    launches, dropped = launch_library.parse_launches(_body(_USSF_321, _LEIDOS_5, unknown_orbit))
     assert dropped == 0
     assert launches[0].model_dump() == {
         "id": "204d06d4-dc38-4551-9f8b-129db30504c5",
         "name": "Falcon 9 Block 5 | USSF-321",
         "net": "2026-12-14T00:11:00Z",
+        "net_precision": "Minute",
         "window_start": "2026-12-14T00:11:00Z",
         "window_end": "2026-12-14T04:11:00Z",
         "status": "Go",
@@ -124,11 +128,10 @@ def test_a_real_answer_parses_every_field_and_a_launch_without_a_mission_has_no_
         "rocket": "Falcon 9 Block 5",
         "mission_orbit": "Polar Orbit",
     }
-    assert (launches[1].id, launches[1].rocket, launches[1].mission_orbit) == (
-        "71489c66-8ecd-4610-9847-3620a543fd75",
-        "Electron",
-        None,
-    )
+    assert [(launch.id, launch.rocket, launch.net_precision, launch.mission_orbit) for launch in launches[1:]] == [
+        ("71489c66-8ecd-4610-9847-3620a543fd75", "Electron", "Year", None),
+        ("204d06d4-dc38-4551-9f8b-129db30504c5", "Falcon 9 Block 5", "Minute", None),
+    ]
 
 
 async def test_a_second_request_and_a_restart_inside_15_minutes_fetch_nothing(world):
@@ -194,6 +197,7 @@ _LAUNCH = {
     "id": "204d06d4-dc38-4551-9f8b-129db30504c5",
     "name": "Falcon 9 Block 5 | USSF-321",
     "net": "2026-12-14T00:11:00Z",
+    "net_precision": "Minute",
     "window_start": "2026-12-14T00:11:00Z",
     "window_end": "2026-12-14T04:11:00Z",
     "status": "Go",

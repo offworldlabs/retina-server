@@ -53,11 +53,18 @@ class Launch(BaseModel):
     abbreviation ("Go", "TBC", "TBD", "Success"). `rocket` is the launcher's full
     name, `mission_orbit` the target orbit's name; either is null when the
     answer has none, and so is `location_name`.
+
+    `net_precision` is Launch Library 2's name for how exact `net` is, as given:
+    "Second", "Minute", "Hour", "Day", "Month", "Quarter 1" to "Quarter 4",
+    "Year" and others. Only "Second" and "Minute" make `net` the launch time;
+    with any other name `net` is a placeholder inside that span, and null means
+    the answer gave no precision, so `net` is not known to be exact either.
     """
 
     id: str
     name: str
     net: str
+    net_precision: str | None
     window_start: str
     window_end: str
     status: str
@@ -230,13 +237,17 @@ def _launch(result: object) -> Launch:
 
     The rocket is the launcher configuration's full name ("Falcon 9 Block 5"),
     else its short name ("Falcon 9"). A result with no mission, which Launch
-    Library 2 sends as null, has no orbit.
+    Library 2 sends as null, has no orbit, and neither has one whose orbit
+    Launch Library 2 names "Unknown". A precision that is missing or has no
+    name is null; it never drops the result.
     """
     configuration = _field(result, "rocket", "configuration")
+    orbit = _text(_field(result, "mission", "orbit", "name"))
     return Launch(
         id=_required_text(_field(result, "id")),
         name=_required_text(_field(result, "name")),
         net=_utc_time(_field(result, "net")),
+        net_precision=_text(_field(result, "net_precision", "name")),
         window_start=_utc_time(_field(result, "window_start")),
         window_end=_utc_time(_field(result, "window_end")),
         status=_required_text(_field(result, "status", "abbrev")),
@@ -245,7 +256,7 @@ def _launch(result: object) -> Launch:
         pad_lon=_coordinate(_field(result, "pad", "longitude"), 180),
         location_name=_text(_field(result, "pad", "location", "name")),
         rocket=_text(_field(configuration, "full_name")) or _text(_field(configuration, "name")),
-        mission_orbit=_text(_field(result, "mission", "orbit", "name")),
+        mission_orbit=None if orbit == "Unknown" else orbit,
     )
 
 

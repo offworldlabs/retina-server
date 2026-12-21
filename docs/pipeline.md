@@ -509,13 +509,16 @@ carries no position. The checks run in this order: account (401), flag, the
 account's rate (429 with `Retry-After`), answer. The answer is
 `{"available", "stale", "fetched_at", "source": "Launch Library 2 (The Space
 Devs)", "launches"}`. `fetched_at` is ISO 8601 UTC to the second, with a `Z`.
-Each launch is `{"id", "name", "net", "window_start", "window_end", "status",
-"pad_name", "pad_lat", "pad_lon", "location_name", "rocket", "mission_orbit"}`.
-The times are ISO 8601 UTC with a `Z`, `status` is Launch Library 2's
-abbreviation (`Go`, `TBC`), and `location_name`, `rocket` and `mission_orbit` can
-be null. The list holds the launches whose `net` is from 1 h ago to 7 days
-ahead (`SKY_LAUNCHES_WINDOW_BEFORE_S`, `SKY_LAUNCHES_WINDOW_AFTER_S`), sorted by
-`net`, then `id`.
+Each launch is `{"id", "name", "net", "net_precision", "window_start",
+"window_end", "status", "pad_name", "pad_lat", "pad_lon", "location_name",
+"rocket", "mission_orbit"}`. The times are ISO 8601 UTC with a `Z`, `status` is
+Launch Library 2's abbreviation (`Go`, `TBC`), and `location_name`, `rocket` and
+`mission_orbit` can be null. An orbit Launch Library 2 names `Unknown` is sent as
+null. `net_precision` is Launch Library 2's name for how exact `net` is, as given
+(`Minute`, `Day`, `Month`, `Year` and others), or null when it gives none; only
+`Second` and `Minute` make `net` the launch time. The list holds the launches
+whose `net` is from 1 h ago to 7 days ahead (`SKY_LAUNCHES_WINDOW_BEFORE_S`,
+`SKY_LAUNCHES_WINDOW_AFTER_S`), sorted by `net`, then `id`.
 
 `stale` is true when the stored copy is older than 1 h (`SKY_LAUNCHES_STALE_S`).
 `available` is false when nothing is stored, when the copy is older than 24 h
