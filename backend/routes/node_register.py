@@ -118,9 +118,10 @@ answer the same `403`, at the same latency, with the same `Retry-After`. Rate li
 answers it too. Each response carries `x-retry`, which is the field to act on.
 
 Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
-handful of attempts in its lifetime, so this only bites a retry loop with no backoff, and
-the backoff is worth making real and jittered: a CGNAT pool rebooting together is a case
-the server is sized for, but a hot loop is not.
+handful of attempts in its lifetime. One waiting to be allowed to register again can use
+them all, and gets them back when it is allowed. The backoff is worth making real and
+jittered: a CGNAT pool rebooting together is a case the server is sized for, but a hot
+loop is not.
 
 ## Recovering a node that has lost its token
 
