@@ -20,6 +20,7 @@ from core.users import async_session_maker
 from services import node_auth, node_refs, owner_nodes, performance_store, public_location, publication
 from services.node_claim_store import mark_verified, set_claim_address
 from services.node_config import canonical_config
+from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
 from tests.owner_helpers import as_user, real_sessions, sign_in, user_id_of
 from tests.ownership_helpers import get_node_owner, own, register_node_row, set_node_owner
 from tests.route_helpers import entitled_key_headers
@@ -705,18 +706,32 @@ class TestEditPublication:
         assert _node_row().publication_chosen_at == chosen
 
 
+@pytest.fixture
+def limiter():
+    registration_limiter.reset()
+    yield
+    registration_limiter.reset()
+
+
+def _register(client):
+    record = {"version": "2026-07-01", "accepted_at": "2026-07-31T09:12:00Z"}
+    body = {
+        "node_id": MINE,
+        "board_model": "raspberrypi5-4gb",
+        "agreements": {
+            "licence": record,
+            "remote_management": record,
+            "publication": record | {"choice": "public"},
+        },
+        "config": CONFIG,
+    }
+    return client.post("/v1/nodes/register", json=body)
+
+
 class TestReregistration:
     """A reflash registers again and carries the node's own publication record,
     which replaces whatever was chosen before it, a console choice included,
     as it replaces any earlier registration's (routes/node_register.py)."""
-
-    @pytest.fixture
-    def limiter(self):
-        from services.node_rate_limits import registration_limiter
-
-        registration_limiter.reset()
-        yield
-        registration_limiter.reset()
 
     def test_the_nodes_own_record_replaces_the_owners_choice(
         self, client, mine, ada, accepted_in_mender, alerts, limiter
@@ -724,19 +739,8 @@ class TestReregistration:
         _patch(client, {"name": "Shed", "location_private": True})
         assert publication.is_private(MINE) is True
         accepted_in_mender(MINE)
-        record = {"version": "2026-07-01", "accepted_at": "2026-07-31T09:12:00Z"}
-        body = {
-            "node_id": MINE,
-            "board_model": "raspberrypi5-4gb",
-            "agreements": {
-                "licence": record,
-                "remote_management": record,
-                "publication": record | {"choice": "public"},
-            },
-            "config": CONFIG,
-        }
 
-        assert client.post("/v1/nodes/register", json=body).status_code == 200
+        assert _register(client).status_code == 200
 
         row = _node_row()
         assert (row.publication, row.publication_version) == ("public", "2026-07-01")
@@ -782,6 +786,17 @@ class TestAllowingRegistrationAgain:
         ada = user_id_of("ada@example.com")
         assert _approvals() == [(MINE, "owner", ada, "ada@example.com", "ada@example.com")]
         assert admin._events[0]["meta"] == by | {"expires_at": None}
+
+    def test_a_node_that_used_up_its_attempts_waiting_registers_once_allowed(
+        self, client, confirmed, accepted_in_mender, alerts, limiter
+    ):
+        accepted_in_mender(MINE)
+        per_hour = REGISTRATION_LIMITS[0][0]
+        assert [_register(client).status_code for _ in range(per_hour + 1)] == [403] * (per_hour + 1)
+
+        client.post(AGAIN)
+
+        assert _register(client).status_code == 200
 
     def test_an_owner_an_administrator_assigned_is_answered_as_for_an_unknown_node(self, client, mine):
         """Ada owns MINE by assignment, so she is shown it, but nobody confirmed

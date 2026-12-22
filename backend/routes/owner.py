@@ -38,6 +38,7 @@ from routes.admin import log_reregistration
 from routes.auth import _claim_mail_answer, _signed_in_session
 from services import accounts, claim_resend, owner_nodes, owner_views, performance_views, reregistration
 from services.archive_access import list_files, owner_scope, read_file
+from services.node_rate_limits import registration_limiter
 from services.snr_series import MAX_HOURS, snr_series_async
 from services.tasks.aircraft_flush import owner_bytes
 
@@ -230,12 +231,13 @@ async def my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = De
 async def allow_my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = Depends(get_async_session)):
     """Let the caller's node register again, once, until the approval expires,
     and answer with its status. An approval the node already has is replaced
-    by this one."""
+    by this one, and the node's registration attempts start over."""
     now = datetime.now(UTC)
     by = mine.user["email"]
     approval = await reregistration.allow(session, mine.node_id, role="owner", user_id=mine.user["id"], by=by, now=now)
     await _still_verified_owner(session, mine)
     await session.commit()
+    registration_limiter.refill(mine.node_id)
     log_reregistration(mine.node_id, role="owner", by=by, expires_at=approval.expires_at)
     return await reregistration.status(session, mine.node_id, now)
 

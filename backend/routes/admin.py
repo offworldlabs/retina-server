@@ -48,6 +48,7 @@ from services import account_email, fleet_data, fleet_history, fleet_issue_rules
 from services.fleet import build_fleet
 from services.node_claim_store import claim_status, read_owner, set_owner
 from services.node_config import carrier_hz
+from services.node_rate_limits import registration_limiter
 from services.node_refs import owner_identity, ref_to_id_map
 from services.node_report_store import all_reports
 from services.tasks import multinode_identity
@@ -784,13 +785,15 @@ async def admin_allow_node_reregistration(
 ):
     """Let a registered node register again, once, until the approval expires,
     whoever owns it, and answer with its status. An approval the node already
-    has, its owner's included, is replaced by this one."""
+    has, its owner's included, is replaced by this one, and its registration
+    attempts start over."""
     node_id = await _registered_id(session, node_id)
     now = datetime.now(timezone.utc)
     approval = await reregistration.allow(
         session, node_id, role="admin", user_id=admin.get("id"), by=admin["email"], now=now
     )
     await session.commit()
+    registration_limiter.refill(node_id)
     log_reregistration(node_id, role="admin", by=admin["email"], expires_at=approval.expires_at)
     return await reregistration.status(session, node_id, now)
 

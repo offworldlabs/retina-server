@@ -41,6 +41,7 @@ from core.users import (
 from services import claim_links, node_refs, registry_mirror
 from services.node_claim_store import claim_status, mark_undeliverable, put_challenge, set_claim_address
 from services.node_claiming import complete_claim
+from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
 from tests.migration_helpers import _alembic
 from tests.ownership_helpers import register_node_row, set_node_owner
 
@@ -274,9 +275,14 @@ class TestOnlyAnAdministratorMay:
 class TestRegisteringAgain:
     def test_an_administrator_allows_a_node_to_register_again_for_a_day_on_the_record(self, client, ref):
         before = time.time()
+        registration_limiter.reset()
+        while registration_limiter.admit(NODE) is None:
+            pass
 
         r = client.post(f"/api/admin/nodes/{NODE}/reregistration", headers=AS_ADMIN)
 
+        assert [registration_limiter.admit(NODE) for _ in range(REGISTRATION_LIMITS[0][0])] == [None] * 5
+        registration_limiter.reset()
         assert r.status_code == 201
         status = r.json()
         assert (status["node_id"], status["held_at"], status["approval"]["granted_by"]) == (NODE, None, "admin")

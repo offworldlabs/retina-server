@@ -579,9 +579,9 @@ approval stops counting if the node changes hands. Allow and cancel are logged a
 events in the admin console.
 
 Held attempts count against the registration limit of 5 an hour and 20 a day per
-`node_id` (fixed windows, not UTC days), so a board that kept retrying may have
-used it up: once allowed, it gets in when the allowance frees. An owner who
-expects to reflash a node can allow it beforehand.
+`node_id`. Allowing a node gives it that allowance back, so a board that kept
+retrying gets in at its next attempt, within about 6 minutes. An owner who
+expects to reflash a node can also allow it beforehand.
 
 A held attempt on a node with a verified owner also mails the owner a link to the
 node's page, at most once per node every 6 hours.
