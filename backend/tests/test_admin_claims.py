@@ -271,6 +271,24 @@ class TestOnlyAnAdministratorMay:
         assert r.json() == {"detail": "Admin access required"}
 
 
+class TestRegisteringAgain:
+    def test_an_administrator_allows_a_node_to_register_again_for_a_day_on_the_record(self, client, ref):
+        before = time.time()
+
+        r = client.post(f"/api/admin/nodes/{NODE}/reregistration", headers=AS_ADMIN)
+
+        assert r.status_code == 201
+        status = r.json()
+        assert (status["node_id"], status["held_at"], status["approval"]["granted_by"]) == (NODE, None, "admin")
+        assert _between(status["approval"]["created_at"], before)
+        assert status["approval"]["expires_at"] - status["approval"]["created_at"] == pytest.approx(86400)
+        assert client.get(f"/api/admin/nodes/{NODE}/reregistration", headers=AS_ADMIN).json() == status
+        [event] = client.get("/api/admin/events", headers=AS_ADMIN).json()
+        assert (event["category"], event["severity"]) == ("node", "info")
+        expires_at = status["approval"]["expires_at"]
+        assert event["meta"] == {"node_id": NODE, "role": "admin", "by": OPERATOR, "expires_at": expires_at}
+
+
 class TestAnOwnerAssignedByAnySpellingOfTheId:
     """uuid.UUID reads one account id in several spellings, and an
     administrator's client sends whichever it holds. node_claims is matched

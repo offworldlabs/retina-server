@@ -6,6 +6,11 @@ else owns answers exactly as one that does not exist, and the check cannot be
 left out of a route added later. services/owner_nodes.py builds what is shown,
 services/owner_views.py and services/snr_series.py what is shown beyond it.
 
+The routes that let a node register again take `VerifiedOwned` instead, which
+is narrower: the owner who confirmed the node's address, not one an
+administrator assigned (services/reregistration.py). Anyone else is answered
+as `Owned` answers them.
+
 Two answers name nodes by node_ref instead: the analytics map, keyed as the
 public one is, and the archive, whose keys are the public archive's
 (services/archive_access.py).
@@ -17,7 +22,7 @@ they name those by node_ref too, and say nothing else about them.
 import asyncio
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -27,9 +32,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import state
 from core.auth import get_user_nodes, get_user_tenures
+from core.nodes import Node
 from core.users import User, UserSession, get_async_session, get_current_user
+from routes.admin import log_reregistration
 from routes.auth import _claim_mail_answer, _signed_in_session
-from services import accounts, claim_resend, owner_nodes, owner_views, performance_views
+from services import accounts, claim_resend, owner_nodes, owner_views, performance_views, reregistration
 from services.archive_access import list_files, owner_scope, read_file
 from services.snr_series import MAX_HOURS, snr_series_async
 from services.tasks.aircraft_flush import owner_bytes
@@ -78,6 +85,36 @@ async def owned_node(request: Request, node_id: str) -> OwnedNode:
 
 #: The `{node_id}` of a route about one node, once the caller is shown to own it.
 Owned = Annotated[OwnedNode, Depends(owned_node)]
+
+
+@dataclass(frozen=True)
+class VerifiedOwnedNode:
+    """A node whose verified owner is the caller, by the id its row holds, and the caller."""
+
+    node_id: str
+    user: dict
+
+
+async def verified_owned_node(
+    node_id: str, user: SignedIn, session: AsyncSession = Depends(get_async_session)
+) -> VerifiedOwnedNode:
+    """The caller and `node_id`, having established the caller is the node's
+    verified owner. 404 otherwise, worded as owned_node's.
+
+    Narrower than owned_node, which admits an owner an administrator assigned:
+    that owner is shown the node, but only one who confirmed its address may
+    let it register again (services/reregistration.py). The id is matched
+    exactly against the node's row, and the row's is the one used.
+    """
+    node = await session.get(Node, node_id)
+    if node is None or await reregistration.verified_owner(session, node.node_id) != user["id"]:
+        raise HTTPException(status_code=404, detail="Node not found")
+    return VerifiedOwnedNode(node_id=node.node_id, user=user)
+
+
+#: The `{node_id}` of a route that lets a node register again, once the caller
+#: is shown to be its verified owner.
+VerifiedOwned = Annotated[VerifiedOwnedNode, Depends(verified_owned_node)]
 
 
 async def _view(owned: OwnedNode) -> dict:
@@ -168,6 +205,54 @@ async def release_my_node(owned: Owned):
         # what was asked for.
         raise HTTPException(status_code=404, detail="Node not found")
     return {"ok": True}
+
+
+async def _still_verified_owner(session: AsyncSession, mine: VerifiedOwnedNode) -> None:
+    """404, with the write rolled back, when the node is no longer the caller's.
+
+    Read after the write, which holds SQLite's write lock from its first
+    statement to the commit, so an assignment or a release landing since the
+    check is seen, and none can land before the commit.
+    """
+    if await reregistration.verified_owner(session, mine.node_id) != mine.user["id"]:
+        await session.rollback()
+        raise HTTPException(status_code=404, detail="Node not found")
+
+
+@router.get("/nodes/{node_id}/reregistration")
+async def my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = Depends(get_async_session)):
+    """Whether the caller's node waits to register again, and the approval that
+    would let it (services/reregistration.py, status)."""
+    return await reregistration.status(session, mine.node_id, datetime.now(UTC))
+
+
+@router.post("/nodes/{node_id}/reregistration", status_code=201)
+async def allow_my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = Depends(get_async_session)):
+    """Let the caller's node register again, once, until the approval expires,
+    and answer with its status. An approval the node already has is replaced
+    by this one."""
+    now = datetime.now(UTC)
+    by = mine.user["email"]
+    approval = await reregistration.allow(session, mine.node_id, role="owner", user_id=mine.user["id"], by=by, now=now)
+    await _still_verified_owner(session, mine)
+    await session.commit()
+    log_reregistration(mine.node_id, role="owner", by=by, expires_at=approval.expires_at)
+    return await reregistration.status(session, mine.node_id, now)
+
+
+@router.delete("/nodes/{node_id}/reregistration")
+async def cancel_my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = Depends(get_async_session)):
+    """Withdraw the approval for the caller's node to register again, whoever
+    gave it, and answer with its status. With none to withdraw, nothing
+    changes."""
+    now = datetime.now(UTC)
+    by = mine.user["email"]
+    cancelled = await reregistration.cancel(session, mine.node_id, by=by, now=now)
+    await _still_verified_owner(session, mine)
+    await session.commit()
+    if cancelled:
+        log_reregistration(mine.node_id, role="owner", by=by, expires_at=None)
+    return await reregistration.status(session, mine.node_id, now)
 
 
 @router.get("/aircraft")

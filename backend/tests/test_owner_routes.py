@@ -13,10 +13,12 @@ import orjson
 import pytest
 from sqlalchemy import select, update
 
+import routes.admin as admin
 from core import state
-from core.nodes import Node, NodeConfig, NodeEvent, NodeLabel
+from core.nodes import Node, NodeConfig, NodeEvent, NodeLabel, NodeReregisterApproval
 from core.users import async_session_maker
-from services import node_refs, owner_nodes, performance_store, public_location, publication
+from services import node_auth, node_refs, owner_nodes, performance_store, public_location, publication
+from services.node_claim_store import mark_verified, set_claim_address
 from services.node_config import canonical_config
 from tests.owner_helpers import as_user, real_sessions, sign_in, user_id_of
 from tests.ownership_helpers import get_node_owner, own, register_node_row, set_node_owner
@@ -123,6 +125,21 @@ def mine(client, ada, bob):
     _store_config(MINE)
     node_refs._reset_for_tests()
     as_user(client, ada[0])
+    return MINE
+
+
+@pytest.fixture
+def confirmed(mine):
+    """MINE as `mine` leaves it, with ada's address on it confirmed as a click
+    confirms it, which makes her its verified owner: an assignment does not."""
+
+    async def _go():
+        async with async_session_maker() as session:
+            async with session.begin():
+                await set_claim_address(session, MINE, "ada@example.com")
+                await mark_verified(session, MINE, "ada@example.com")
+
+    asyncio.run(_go())
     return MINE
 
 
@@ -363,12 +380,15 @@ ONE_NODE_ROUTES = [
     ("GET", "/api/auth/me/nodes/{}", None),
     ("PATCH", "/api/auth/me/nodes/{}", {"name": "Shed", "location_private": True}),
     ("DELETE", "/api/auth/me/nodes/{}/claim", None),
+    ("GET", "/api/auth/me/nodes/{}/reregistration", None),
+    ("POST", "/api/auth/me/nodes/{}/reregistration", None),
+    ("DELETE", "/api/auth/me/nodes/{}/reregistration", None),
 ]
 
 
 class TestWhoMayAsk:
     @pytest.mark.parametrize("method, path, body", ONE_NODE_ROUTES)
-    def test_a_signed_out_caller_is_401(self, client, mine, method, path, body):
+    def test_a_signed_out_caller_is_401(self, client, confirmed, method, path, body):
         as_user(client, None)
         r = client.request(method, path.format(MINE), json=body)
         assert (r.status_code, r.json()) == (401, {"detail": "Not authenticated"})
@@ -380,7 +400,7 @@ class TestWhoMayAsk:
         assert (r.status_code, r.json()) == (401, {"detail": "Not authenticated"})
 
     @pytest.mark.parametrize("method, path, body", ONE_NODE_ROUTES)
-    def test_somebody_elses_node_answers_exactly_as_an_unknown_one(self, client, mine, bob, method, path, body):
+    def test_somebody_elses_node_answers_exactly_as_an_unknown_one(self, client, confirmed, bob, method, path, body):
         as_user(client, bob[0])
 
         theirs = client.request(method, path.format(MINE), json=body)
@@ -726,6 +746,69 @@ class TestReregistration:
         # The owner keeps the node and the label: a registration touches neither.
         assert (node["location_private"], node["label"]) == (False, "Shed")
         assert [event[0] for event in _events()] == ["renamed", "made_private"]
+
+
+# ── Letting a node register again ────────────────────────────────────────────
+
+AGAIN = f"/api/auth/me/nodes/{MINE}/reregistration"
+
+
+def _approvals() -> list[tuple]:
+    async def _go():
+        async with async_session_maker() as session:
+            rows = await session.scalars(select(NodeReregisterApproval).order_by(NodeReregisterApproval.id))
+            return [(a.node_id, a.granted_by_role, a.granted_by_user_id, a.granted_by, a.cancelled_by) for a in rows]
+
+    return asyncio.run(_go())
+
+
+class TestAllowingRegistrationAgain:
+    def test_the_verified_owner_allows_it_for_a_day_and_withdraws_it(self, client, confirmed, monkeypatch, tmp_path):
+        monkeypatch.setattr(admin, "_EVENTS_FILE", tmp_path / "events.json")
+
+        allowed = client.post(AGAIN)
+
+        assert allowed.status_code == 201
+        status = allowed.json()
+        assert (status["node_id"], status["held_at"], status["approval"]["granted_by"]) == (MINE, None, "owner")
+        assert status["approval"]["expires_at"] - status["approval"]["created_at"] == pytest.approx(86400)
+        assert client.get(AGAIN).json() == status
+        by = {"node_id": MINE, "role": "owner", "by": "ada@example.com"}
+        assert admin._events[0]["meta"] == by | {"expires_at": status["approval"]["expires_at"]}
+
+        withdrawn = client.delete(AGAIN)
+
+        assert (withdrawn.status_code, withdrawn.json()) == (200, {"node_id": MINE, "held_at": None, "approval": None})
+        ada = user_id_of("ada@example.com")
+        assert _approvals() == [(MINE, "owner", ada, "ada@example.com", "ada@example.com")]
+        assert admin._events[0]["meta"] == by | {"expires_at": None}
+
+    def test_an_owner_an_administrator_assigned_is_answered_as_for_an_unknown_node(self, client, mine):
+        """Ada owns MINE by assignment, so she is shown it, but nobody confirmed
+        her address on it."""
+        assert client.get(f"/api/auth/me/nodes/{MINE}").status_code == 200
+
+        assigned = client.post(AGAIN)
+        unknown = client.post(f"/api/auth/me/nodes/{UNKNOWN}/reregistration")
+
+        assert assigned.status_code == unknown.status_code == 404
+        assert assigned.content == unknown.content == b'{"detail":"Node not found"}'
+        assert _approvals() == []
+
+    def test_the_nodes_own_token_is_not_a_session(self, client, confirmed):
+        async def _mint():
+            async with async_session_maker() as session:
+                async with session.begin():
+                    return await node_auth.mint_token(session, MINE)
+
+        bearer = {"Authorization": f"Bearer {asyncio.run(_mint())}"}
+        as_user(client, None)
+        assert client.get("/v1/nodes/claim", headers=bearer).status_code == 200
+
+        for path in (AGAIN, f"/api/admin/nodes/{MINE}/reregistration"):
+            r = client.post(path, headers=bearer)
+            assert (r.status_code, r.json()) == (401, {"detail": "Not authenticated"})
+        assert _approvals() == []
 
 
 class TestLabelLifetime:

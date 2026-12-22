@@ -77,10 +77,11 @@ reconciles against without a second call. Every other refusal under this prefix
 wears `Error`.
 
 `403` is deliberately opaque: unknown device, not yet accepted by Mender,
-already holding a valid token and in cooldown are one response, at one latency,
-with one `Retry-After`. Registration is limited per `node_id` and answers that
-same `403` rather than a `429`, since a distinct status would confirm to an
-unauthenticated caller that the identity it named is one the server tracks.
+registered and not yet allowed to register again, and in cooldown are one
+response, at one latency, with one `Retry-After`. Registration is limited per
+`node_id` and answers that same `403` rather than a `429`, since a distinct
+status would confirm to an unauthenticated caller that the identity it named is
+one the server tracks.
 
 A path under the prefix this server does not route, or a routed one called with
 the wrong method, answers in this same taxonomy too, as `{"error": "not_found"}`
@@ -216,11 +217,13 @@ INVALID_FRAME = _refused_body("The frame failed the schema, as `invalid_body`.")
 INVALID_BEAT = _refused_body("The heartbeat failed the schema, as `invalid_body`.")
 
 REGISTRATION_REFUSED = _response(
-    "Refused, without saying why. Unknown device, not yet accepted by Mender, already holding a "
-    "valid token, and an identity in cooldown are one response, at one latency, with one "
-    "`Retry-After`. It is also the normal answer while Mender acceptance is pending, and the "
-    "answer to a node registering too often, so a node that has just been flashed should expect "
-    "it and keep retrying.",
+    "Refused, without saying why. Unknown device, not yet accepted by Mender, and an identity in "
+    "cooldown are one response, at one latency, with one `Retry-After`. A node that is already "
+    "registered gets it too until its owner allows it to register again on the node's page in "
+    "the dashboard, or an administrator does, or, for a node with no verified owner, until it "
+    "has been silent for a while. It is also the normal answer while Mender acceptance is "
+    "pending, and the answer to a node registering too often, so a node that has just been "
+    "flashed should expect it and keep retrying.",
     retry=RETRY_AFTER_HEADER,
     headers=RETRY_AFTER,
 )

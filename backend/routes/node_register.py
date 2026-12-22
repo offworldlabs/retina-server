@@ -16,9 +16,12 @@ body. `RegisterRequest.config` is untyped for the same reason: a Pydantic model
 would 422 ahead of the handler and reintroduce the oracle from the framework
 side.
 
-The endpoint is unauthenticated, so the only thing standing between a stranger
-and a node takeover is Mender acceptance plus the registration limiter. See the
-re-registration comment below for what that buys and what it does not.
+The endpoint is unauthenticated. A node_id that is new registers once Mender
+has accepted it. One that is registered already registers again only with an
+approval from its verified owner or an administrator, or when it has no
+verified owner and nothing has been heard from it for REREGISTER_QUIET_S
+(services/reregistration.py). Any other attempt is held: it answers the 403
+every refusal shares, nothing about the node changes, and its owner is mailed.
 """
 
 from datetime import UTC, datetime
@@ -26,7 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.nodes import Node
@@ -39,7 +42,7 @@ from routes.node_responses import (
     TOO_LARGE,
 )
 from routes.node_schemas import Agreements, ErrorBody, RegisterRequest, RegisterResponse
-from services import publication
+from services import mail_outbox, publication, reregistration
 from services.mender import MenderUnreachable, lookup_device
 from services.node_auth import mint_node_ref, mint_token, revoke_tokens
 from services.node_config import ConfigInvalid, validate_config
@@ -109,7 +112,7 @@ enrolling and being accepted is refused and must retry.
 ## Failure handling
 
 Registration failures are deliberately opaque: unknown device, device not yet accepted by
-Mender, node already registered and holding a valid token, and an identity in cooldown all
+Mender, a registered node not yet allowed to register again, and an identity in cooldown all
 answer the same `403`, at the same latency, with the same `Retry-After`. Rate limiting
 answers it too. Each response carries `x-retry`, which is the field to act on.
 
@@ -120,11 +123,13 @@ the server is sized for, but a hot loop is not.
 
 ## Recovering a node that has lost its token
 
-A reflashed board comes back with the same `node_id`, a new Mender keypair and no token. On
-the wire that is indistinguishable from somebody enrolling a keypair of their own under that
-identity, so registering again revokes the previous token and is alerted on. There is
-nothing to build for it, but it is worth knowing when a reflashed board sits in a retry loop
-and the logs say nothing useful: the reason is on the server side.
+A reflashed board comes back with the same `node_id`, a new Mender keypair and no token. A
+`node_id` that is already registered registers again only once its owner has allowed it on
+the node's page in the dashboard, or an administrator has, or, for a node with no verified
+owner, once nothing has been heard from it for a while. Until then it gets the same `403`,
+and its owner is told by mail that it tried. Registering again revokes the previous token.
+There is nothing to build for it, but it is worth knowing when a reflashed board sits in a
+retry loop and the logs say nothing useful: it is waiting for that approval.
 """
 
 
@@ -220,7 +225,7 @@ async def register_node(
     # commits, so a failure part-way cannot leave a node whose previous token is
     # revoked and whose new one was never written.
     try:
-        node, reissue, version, token = await _write_registration(session, request, config)
+        written = await _write_registration(session, request, config)
     except IntegrityError:
         # Two registrations for one node_id can interleave: the Mender lookup
         # above is an await on a network call, so both can read no row, and the
@@ -231,18 +236,37 @@ async def register_node(
         #
         # Any integrity violation is read as a lost race rather than only those
         # two constraints, which is safe because the transaction's writes are
-        # known: five rows, plus the delete of the node's contact row on the
-        # reissue path, which has no dependents and so cannot violate a
-        # constraint. A write added here that could would want this revisited:
-        # it would be turned into a routine refusal rather than surfacing.
+        # known: five rows, plus on a registered node the delete of its contact
+        # row, which has no dependents, the updates that close its approvals
+        # and clear its held attempts, and the upsert of a held attempt and the
+        # owner's mail, none of which can violate a constraint. A write added
+        # here that could would want this revisited: it would be turned into a
+        # routine refusal rather than surfacing.
+        await session.rollback()
+        return _refuse()
+    except OperationalError as exc:
+        # SQLite refusing the write lock: past the busy timeout, or a read in
+        # this transaction gone stale under another writer's commit, which no
+        # wait can fix. Nothing was written, and the node's retry decides again.
+        if "database is locked" not in str(exc.orig):
+            raise
         await session.rollback()
         return _refuse()
 
     # Everything that is not a database write happens after the commit, so a
     # rolled back registration neither alerts about a revocation that did not
     # happen nor leaves the pipeline holding a node the database does not.
-    if reissue:
-        send_alert("registration_held", f"{request.node_id} re-registered; previous token revoked")
+    if written is None:
+        send_alert(
+            "registration_held",
+            f"{request.node_id} asked to register again; held until its owner or an administrator allows it",
+        )
+        # The refusal every other class answers with: only the published 403
+        # description says a registered node can be held.
+        return _refuse()
+    node, way, version, token = written
+    if way is not None:
+        send_alert("registration_held", f"{request.node_id} re-registered ({way}); previous token revoked")
     # Active nodes only, matching prime_pipeline: the pipeline entry is what puts
     # a node on the map, and its status says whether the node is live, never what
     # the row says, so handing it a blocked board would undo the block everywhere
@@ -261,16 +285,19 @@ async def _write_registration(
     session: AsyncSession,
     request: RegisterRequest,
     config: dict[str, Any],
-) -> tuple[Node, bool, int, str]:
+) -> tuple[Node, str | None, int, str] | None:
     """The node, its agreements, its configuration version and its token, once.
 
-    Returns the node, whether this was a re-registration, the version the node
-    now holds and its new bearer. Committing between any two of these would let
-    a crash leave a board whose previous token is dead and whose new one was
-    never written, so the commit is here and there is exactly one.
+    Returns the node, how a registered node came to register again (None for a
+    new one), the version the node now holds and its new bearer; or None when a
+    registered node may not register again yet, and its attempt was held.
+    Committing between any two of these would let a crash leave a board whose
+    previous token is dead and whose new one was never written, so the commit is
+    here and there is exactly one.
     """
+    now = datetime.now(UTC)
     node = await session.get(Node, request.node_id)
-    reissue = node is not None
+    way = None
     if node is None:
         node = Node(node_id=request.node_id, node_ref=mint_node_ref(), board_model=request.board_model)
         session.add(node)
@@ -278,13 +305,19 @@ async def _write_registration(
         # SQLite has PRAGMA foreign_keys=ON (core/users.py).
         await session.flush()
     else:
-        # Re-registration is allowed rather than gated on an operator
-        # reactivation, which this build has no way to trigger and which would
-        # therefore brick any reflashed board permanently. The cost is that
-        # anyone who can enrol a Mender key under a known node_id can take a node
-        # over; the alert below is what makes that visible rather than silent,
-        # and the registration limiter is what bounds the rate. See 86cb4w4uv.
-        #
+        # Decided after every await on Mender, and claimed by a conditional
+        # write that restates the decision, so a registration or heartbeat
+        # committed since the reads is seen by the write itself.
+        way = await reregistration.admit(session, request.node_id, now)
+        if way is None:
+            # Nothing of the node's is written: not its token, agreements,
+            # contact, configuration or last_seen_at, which a held retry loop
+            # would otherwise keep fresh.
+            mailed = await reregistration.hold(session, node, now)
+            await session.commit()
+            if mailed:
+                mail_outbox.wake()
+            return None
         # node.status is deliberately left alone. A board an operator blocked or
         # retired comes back blocked or retired, since the detection handler
         # derives streaming_allowed from it: resetting it to active here would
@@ -296,11 +329,12 @@ async def _write_registration(
         # the wrong person to an operator reading it as current. The new owner's
         # node reports its own on PUT /v1/nodes/contact, or nobody's is held.
         await delete_contact(session, request.node_id)
+        await reregistration.registered(session, request.node_id, now)
 
     _apply_agreements(node, request.agreements)
     # Registering is hearing from the node, and priming reads this to decide
     # whether it is online.
-    node.last_seen_at = datetime.now(UTC)
+    node.last_seen_at = now
     # The version the server holds, which is 1 only for a node it has not seen.
     # Telling a returning board 1 when the server holds 4 gives it a 409 on every
     # frame afterwards.
@@ -312,4 +346,4 @@ async def _write_registration(
     # nodes. Expire the old policy before the handler can publish this node
     # through the pipeline; a failed transaction must leave the cache alone.
     publication.invalidate()
-    return node, reissue, version, token
+    return node, way, version, token

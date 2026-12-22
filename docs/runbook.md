@@ -556,6 +556,45 @@ the way back is a redeploy of the release that still has the api code plus a new
 
 ---
 
+## Registering a node again
+
+A new `node_id` registers as usual. One that is already registered, a reflashed
+board for example, registers again in two cases:
+
+- It was allowed from the node's page, by its verified owner in the dashboard or
+  by an administrator in the admin console. An owner an administrator assigned is
+  not a verified one.
+- It has no verified owner and nothing has been heard from it (heartbeat, frame
+  or registration) for `REREGISTER_QUIET_S` seconds.
+
+Until then the register call gets the same `403` and `Retry-After` as any other
+refusal. Nothing about the node changes and its current token keeps working.
+
+An approval works once: the next successful registration uses it up and revokes
+the previous token. It expires after `REREGISTER_APPROVAL_TTL_S` seconds.
+Allowing again replaces it with a fresh one, and it can be cancelled. An owner's
+approval stops counting if the node changes hands. Allow and cancel are logged as
+events in the admin console.
+
+A held attempt on a node with a verified owner also mails the owner a link to the
+node's page, at most once per node every 6 hours.
+
+The `registration_held` alert fires on a held attempt, and again when the node
+does register, saying whether that was by owner approval, admin approval or
+quiet. The alert cooldown is per type, not per node, so not every attempt reaches
+the channel. The node's page shows the time of the latest held one.
+
+Both settings go in `backend/.env`:
+
+| Setting | Default | Allowed |
+|---|---|---|
+| `REREGISTER_QUIET_S` | 7200 (2 hours) | 0 or more |
+| `REREGISTER_APPROVAL_TTL_S` | 86400 (24 hours) | 60 or more |
+
+An invalid value logs a warning and the default is used.
+
+---
+
 ## Alert reference
 
 Alerts fire via webhook (`ALERT_WEBHOOK_URL`) with a per-alert-type cooldown of
