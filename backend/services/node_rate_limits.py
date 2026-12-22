@@ -383,10 +383,9 @@ REGISTRATION_LIMITS: tuple[tuple[int, int], ...] = ((5, 3600), (20, 86400))
 class RegistrationRateLimiter:
     """Per node_id, for the one endpoint with no token to key on.
 
-    This is the only control bounding the identity-takeover path that
-    re-registration accepts: a node Mender still accepts may register again and
-    the incumbent token is revoked, so the rate at which that can be attempted is
-    the whole of the defence.
+    It bounds how often a node_id can attempt registration, held attempts
+    included. Whether an already-registered node_id may register again is
+    decided in services/reregistration.py.
     """
 
     def __init__(self, clock: Clock = time.monotonic, max_tracked: int = MAX_REGISTRATION_KEYS) -> None:

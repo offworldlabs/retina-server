@@ -117,7 +117,8 @@ paths:
         `node_id` that is already registered registers again only once its owner has allowed it on
         the node's page in the dashboard, or an administrator has, or, for a node with no verified
         owner, once nothing has been heard from it for a while. Until then it gets the same `403`,
-        and its owner is told by mail that it tried. Registering again revokes the previous token.
+        and its verified owner, if it has one, is told by mail that it tried, at most once every
+        6 hours. Registering again revokes the previous token.
         There is nothing to build for it, but it is worth knowing when a reflashed board sits in a
         retry loop and the logs say nothing useful: it is waiting for that approval.
       operationId: registerNode

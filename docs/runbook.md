@@ -523,7 +523,9 @@ Prod and staging, in order. Steps 1 to 6 are reversible.
    that exercises the comparison. A node that never re-registers proves nothing.
 5. Set `MENDER_SOURCE=mirror` on staging and `docker compose up -d server`.
    Register or reflash a staging node and confirm it is accepted, and
-   that no `mender_unreachable` arrives.
+   that no `mender_unreachable` arrives. A node that is already registered
+   needs an approval first, or must have no verified owner and have been quiet
+   (see "Registering a node again").
 6. Same on prod.
 7. Remove the Mender token from the servers. This needs the follow-up change
    that deletes the api and shadow code. After it ships, delete `MENDER_PAT`,
@@ -575,6 +577,11 @@ the previous token. It expires after `REREGISTER_APPROVAL_TTL_S` seconds.
 Allowing again replaces it with a fresh one, and it can be cancelled. An owner's
 approval stops counting if the node changes hands. Allow and cancel are logged as
 events in the admin console.
+
+Held attempts count against the registration limit of 5 an hour and 20 a day per
+`node_id` (fixed windows, not UTC days), so a board that kept retrying may have
+used it up: once allowed, it gets in when the allowance frees. An owner who
+expects to reflash a node can allow it beforehand.
 
 A held attempt on a node with a verified owner also mails the owner a link to the
 node's page, at most once per node every 6 hours.

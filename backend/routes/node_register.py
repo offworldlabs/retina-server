@@ -21,7 +21,8 @@ has accepted it. One that is registered already registers again only with an
 approval from its verified owner or an administrator, or when it has no
 verified owner and nothing has been heard from it for REREGISTER_QUIET_S
 (services/reregistration.py). Any other attempt is held: it answers the 403
-every refusal shares, nothing about the node changes, and its owner is mailed.
+every refusal shares, nothing about the node changes, and a verified owner is
+mailed a link to the node's page, at most once every 6 hours.
 """
 
 from datetime import UTC, datetime
@@ -127,7 +128,8 @@ A reflashed board comes back with the same `node_id`, a new Mender keypair and n
 `node_id` that is already registered registers again only once its owner has allowed it on
 the node's page in the dashboard, or an administrator has, or, for a node with no verified
 owner, once nothing has been heard from it for a while. Until then it gets the same `403`,
-and its owner is told by mail that it tried. Registering again revokes the previous token.
+and its verified owner, if it has one, is told by mail that it tried, at most once every
+6 hours. Registering again revokes the previous token.
 There is nothing to build for it, but it is worth knowing when a reflashed board sits in a
 retry loop and the logs say nothing useful: it is waiting for that approval.
 """
