@@ -588,8 +588,8 @@ Both settings go in `backend/.env`:
 
 | Setting | Default | Allowed |
 |---|---|---|
-| `REREGISTER_QUIET_S` | 7200 (2 hours) | 0 or more |
-| `REREGISTER_APPROVAL_TTL_S` | 86400 (24 hours) | 60 or more |
+| `REREGISTER_QUIET_S` | 7200 (2 hours) | 0 to 8640000000 (100000 days) |
+| `REREGISTER_APPROVAL_TTL_S` | 86400 (24 hours) | 60 to 8640000000 (100000 days) |
 
 An invalid value logs a warning and the default is used.
 

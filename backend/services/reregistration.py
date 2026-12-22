@@ -10,8 +10,8 @@ node_claims row with `user_id` set and `verified` true. An owner an
 administrator assigned is not verified, and is no owner here.
 
 Both settings are read at every call, and a value that is not usable is the
-default, with a warning: REREGISTER_QUIET_S 7200 (0 or more) and
-REREGISTER_APPROVAL_TTL_S 86400 (60 or more).
+default, with a warning: REREGISTER_QUIET_S 7200 (0 to 8640000000, which is
+100000 days) and REREGISTER_APPROVAL_TTL_S 86400 (60 to 8640000000).
 
 Nothing here commits: the caller owns the transaction, and the writes flush.
 Every `now` is an aware UTC datetime.
@@ -81,6 +81,9 @@ MAIL_INTERVAL_S = 6 * 3600
 #: Who gives an approval, as NodeReregisterApproval.granted_by_role holds it.
 _ROLES = ("owner", "admin")
 
+# Far past any real wait or lifetime, and short of what a date can hold: beyond it, the date arithmetic would fail.
+_MAX_S = 100_000 * 86_400
+
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -108,12 +111,12 @@ def _setting[T](name: str, default: str, parse: Callable[[str], T], usable: Call
 def quiet_s() -> int:
     """How long nothing may have been heard from a node with no verified owner
     before it registers again without an approval."""
-    return _setting("REREGISTER_QUIET_S", "7200", int, lambda v: v >= 0)
+    return _setting("REREGISTER_QUIET_S", "7200", int, lambda v: 0 <= v <= _MAX_S)
 
 
 def approval_ttl_s() -> int:
     """How long an approval stays good after it is given."""
-    return _setting("REREGISTER_APPROVAL_TTL_S", "86400", int, lambda v: v >= 60)
+    return _setting("REREGISTER_APPROVAL_TTL_S", "86400", int, lambda v: 60 <= v <= _MAX_S)
 
 
 # ── Owner and approvals ───────────────────────────────────────────────────────

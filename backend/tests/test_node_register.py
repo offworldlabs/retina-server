@@ -675,6 +675,14 @@ async def test_a_node_with_no_verified_owner_registers_again_once_silent(
     assert [a[1] for a in alerts] == [HELD, f"{OTHER_ID} re-registered (quiet); previous token revoked"]
 
 
+def test_an_out_of_range_quiet_setting_falls_back_to_its_default(node_client, accepted_in_mender, monkeypatch):
+    monkeypatch.setenv("REREGISTER_QUIET_S", "99999999999")
+    accepted_in_mender(NODE_ID)
+    _register(node_client)
+
+    assert _register(node_client).status_code == 403
+
+
 async def test_an_approval_lets_one_registration_through(node_client, accepted_in_mender, node_session, alerts):
     accepted_in_mender(NODE_ID)
     first = _register(node_client).json()["token"]
