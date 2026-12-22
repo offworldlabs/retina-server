@@ -144,6 +144,12 @@ def confirmed(mine):
     return MINE
 
 
+@pytest.fixture(params=["mine", "confirmed"])
+def adas(request):
+    """MINE owned by ada, by an assignment and by a confirmed address."""
+    return request.getfixturevalue(request.param)
+
+
 def _store_config(node_id: str, version: int = 1, superseded: bool = False, **values) -> None:
     async def _go():
         async with async_session_maker() as session:
@@ -389,7 +395,7 @@ ONE_NODE_ROUTES = [
 
 class TestWhoMayAsk:
     @pytest.mark.parametrize("method, path, body", ONE_NODE_ROUTES)
-    def test_a_signed_out_caller_is_401(self, client, confirmed, method, path, body):
+    def test_a_signed_out_caller_is_401(self, client, adas, method, path, body):
         as_user(client, None)
         r = client.request(method, path.format(MINE), json=body)
         assert (r.status_code, r.json()) == (401, {"detail": "Not authenticated"})
@@ -401,7 +407,7 @@ class TestWhoMayAsk:
         assert (r.status_code, r.json()) == (401, {"detail": "Not authenticated"})
 
     @pytest.mark.parametrize("method, path, body", ONE_NODE_ROUTES)
-    def test_somebody_elses_node_answers_exactly_as_an_unknown_one(self, client, confirmed, bob, method, path, body):
+    def test_somebody_elses_node_answers_exactly_as_an_unknown_one(self, client, adas, bob, method, path, body):
         as_user(client, bob[0])
 
         theirs = client.request(method, path.format(MINE), json=body)

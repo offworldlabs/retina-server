@@ -293,9 +293,11 @@ async def admit(session: AsyncSession, node_id: str, now: datetime) -> str | Non
 
     An open approval is used first; with none, a node with no verified owner
     that nothing has been heard from for quiet_s() may. Each is claimed by a
-    conditional write in the caller's transaction that restates the whole
-    condition, so a second registration racing this one finds the approval
-    used or the node just heard from, and is held. That write leaves the
+    conditional write in the caller's transaction that restates what the
+    database holds of the condition, so a second registration racing this one
+    finds the approval used or the node just heard from, and is held. A frame,
+    or a heartbeat not yet stored, is only in this process's memory: one that
+    arrives between the check and the write is not seen. That write leaves the
     transaction holding SQLite's write lock, and the caller commits.
     """
     approval = await open_approval(session, node_id, now)
