@@ -11,11 +11,11 @@ the following, and this client keeps to it:
   a proxy/mirror of the data for your users": the caller (services/sky_balloons.py)
   keeps one connection for all app users and opens it only while they ask.
 - A client id with a unique prefix: `retina-server-` and random hex.
-- Per-message deflate on the websocket: the feed's JSON compresses about ten
-  times, so it should be that much smaller on the wire, and the log line at
-  each open names the extensions the server agreed to. paho-mqtt has no
-  websocket compression, so the MQTT part is the small QoS 0 subscriber subset
-  below, on `websockets`, which negotiates permessage-deflate by default.
+- Per-message deflate on the websocket: the client offers it and the log line
+  at each open names what the server agreed to. SondeHub's feed agreed to none
+  on 2026-12-22, so the mirror reads the raw stream (about 435 KB/s near the
+  12Z peak, measured 2026-12-11). paho-mqtt has no websocket compression, hence
+  the small QoS 0 MQTT subscriber below, on `websockets`, which offers it.
 
 The data is CC BY-SA 2.0; the caller serves the attribution. Logs carry the
 step that failed and an exception's class name: never the address, a host, a

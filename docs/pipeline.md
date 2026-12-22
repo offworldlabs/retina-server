@@ -455,8 +455,8 @@ written to the database. The limits below are fixed in the code.
 
 - The mirror subscribes to the topic `batch`, which carries every live sonde in
   the world. The websocket address comes from `GET {SONDEHUB_URL}/sondes/websocket`
-  at each connect. The client id starts with `retina-server-` and
-  permessage-deflate is on.
+  at each connect. The client id starts with `retina-server-`. The client offers
+  permessage-deflate; on 2026-12-22 SondeHub's feed agreed to no extension.
 - At most one feed connection per server process. It opens only when a signed-in
   account asks with the flag on, and closes 10 min after the last ask
   (`SKY_BALLOONS_IDLE_S`, 600). With nobody asking there is no traffic.
@@ -483,10 +483,11 @@ limit.
 
 Measured on 2026-12-11 at 12:39Z, one 55 s sample of `batch` near the 12Z launch
 peak: 57.7 messages a second carrying 568 telemetry frames, 186 live sondes,
-435 KB/s of JSON. The payloads compress 10.4 times as one zlib stream, so the
-wire should carry about 42 KB/s with permessage-deflate. That figure is an
-estimate: the sample ran without deflate. The log line at each connect names
-the websocket extensions the server agreed to.
+435 KB/s of JSON. SondeHub's feed agreed to no websocket extension on
+2026-12-22, so while the mirror is open the wire carries the raw stream, about
+435 KB/s near the 12Z peak. The payloads compress 10.4 times as one zlib stream,
+so deflate would bring that to about 42 KB/s if SondeHub ever agreed to it. The
+log line at each connect names the websocket extensions the server agreed to.
 The client is a small MQTT 3.1.1 subscriber (QoS 0) over `websockets`, now a
 direct dependency; `paho-mqtt` and `aiomqtt` have no permessage-deflate.
 
