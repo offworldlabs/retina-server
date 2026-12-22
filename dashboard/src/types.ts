@@ -596,6 +596,23 @@ export interface AdminUserPage {
   total: number;
 }
 
+/** An open approval for a registered node to register again. Times are epoch
+ *  seconds. */
+export interface ReregistrationApproval {
+  created_at: number;
+  expires_at: number;
+  granted_by: "owner" | "admin";
+}
+
+/** Whether a node may register again, as its owner and an administrator read
+ *  it. Times are epoch seconds. */
+export interface ReregistrationStatus {
+  node_id: string;
+  /** The latest attempt held for want of an approval, if any. */
+  held_at: number | null;
+  approval: ReregistrationApproval | null;
+}
+
 /** What a node is told about its own claim. An expired link reads unclaimed. */
 export type AdminClaimStatus = "owned" | "pending" | "unclaimed";
 
