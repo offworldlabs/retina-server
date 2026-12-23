@@ -403,7 +403,7 @@ ran out).
 
 A request is answered from the stored copy at once. When the copy is due, one
 background refresh starts. A request that finds no copy it may serve (nothing
-stored, or one older than 7 days) waits up to 10 s for that refresh
+stored, or one older than 7 days) waits up to 8 s for that refresh
 (`SKY_SATELLITES_FIRST_WAIT_S`) and answers `available: false` if it is not back.
 
 Logs carry no URL, no position and no text of an upstream exception.
@@ -463,7 +463,7 @@ written to the database. The limits below are fixed in the code.
 - A failed connection is retried only on a later ask, after 30 s, doubling to
   10 min (`SKY_BALLOONS_RETRY_MIN_S`, `SKY_BALLOONS_RETRY_MAX_S`). A connection
   that lived 5 min resets the wait (`SKY_BALLOONS_HEALTHY_S`, 300). An ask that
-  finds nothing live held waits for the connection's first batch until 10 s after
+  finds nothing live held waits for the connection's first batch until 8 s after
   that connection started (`SKY_BALLOONS_FIRST_WAIT_S`); later asks answer at once.
 - At most 5000 sondes are kept, the latest frame of each (`SKY_BALLOONS_MAX_SONDES`).
   A frame older than 30 min is refused or dropped (`SKY_BALLOONS_LIVE_S`); one
@@ -474,7 +474,7 @@ written to the database. The limits below are fixed in the code.
 `stale` is true when the feed is not live right now: it is reconnecting, silent
 for 60 s, or receiving for less than 60 s, so the list may be incomplete.
 `available` is false when the flag is off, or when no batch has arrived in the
-last 30 min (for example the first ask's 10 s wait ran out, or SondeHub has been
+last 30 min (for example the first ask's 8 s wait ran out, or SondeHub has been
 down that long). `fetched_at` is when the last batch arrived, and null whenever
 `available` is false. With the flag off the answer is 200 `{available: false,
 stale: false, fetched_at: null, attribution: "Radiosonde data from SondeHub, CC
@@ -559,7 +559,7 @@ the 7 days kept; about 60 KB gzip on the wire.
 
 A request is answered from the stored copy at once. When the copy is due, one
 background refresh starts. A request that finds no copy it may serve (nothing
-stored, or one older than 24 h) waits up to 10 s for that refresh
+stored, or one older than 24 h) waits up to 8 s for that refresh
 (`SKY_LAUNCHES_FIRST_WAIT_S`) and answers `available: false` if it is not back.
 Logs carry no URL and no text of an upstream exception.
 
