@@ -436,7 +436,18 @@ def _send(client, body: bytes, headers: list[tuple[str, str]]) -> httpx.Response
     return client.post("/v1/nodes/register", content=body, headers=headers)
 
 
-def test_a_registration_signed_with_any_supported_key_is_accepted(node_client, accepted_in_mender):
+def _register_signed(client, key) -> httpx.Response:
+    body = json.dumps(_body()).encode()
+    return _send(client, body, _signed(key, body))
+
+
+def _fingerprint(key) -> str:
+    return hashlib.sha256(key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+
+
+def test_a_registration_signed_with_any_supported_key_is_accepted_and_the_key_recorded(
+    node_client, accepted_in_mender, node_session
+):
     """Over the bytes sent, which here are laid out as no serialiser of the
     server's own would write them."""
     keys = {
@@ -449,6 +460,9 @@ def test_a_registration_signed_with_any_supported_key_is_accepted(node_client, a
         body = json.dumps(_body(node_id), indent=3, sort_keys=True).encode()
 
         assert _send(node_client, body, _signed(key, body, node_id)).status_code == 200, type(key)
+
+    recorded = dict(_committed(node_session, "SELECT node_id, proved_key_fingerprint FROM nodes"))
+    assert recorded == {node_id: _fingerprint(key) for node_id, key in keys.items()}
 
 
 def test_a_signature_that_does_not_verify_is_refused_and_registers_nothing(
@@ -487,6 +501,22 @@ def test_a_signature_is_good_within_ten_minutes_of_the_servers_clock(node_client
     # A few seconds of room on the side the test's own running time eats into.
     for offset_s, status in ((-601, 403), (610, 403), (-590, 200)):
         assert _send(node_client, body, _signed(key, body, offset_s=offset_s)).status_code == status, offset_s
+
+
+def test_with_signatures_required_an_unsigned_new_node_is_refused_and_leaves_nothing(
+    node_client, accepted_in_mender, node_session, alerts, monkeypatch, caplog
+):
+    monkeypatch.setenv("NODE_REGISTER_PROOF_REQUIRED", "True")
+    accepted_in_mender(NODE_ID)
+
+    # Refused before the configuration is looked at, which would answer 400.
+    response = _register(node_client, config={})
+
+    assert (response.status_code, response.json()) == (403, {"error": "forbidden"})
+    assert _committed(node_session, "SELECT node_id FROM nodes") == []
+    assert alerts == []
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "routes.node_register"]
+    assert logged == [("WARNING", f"registration of {NODE_ID} refused: not signed, and a signature is required")]
 
 
 # ── The two orderings ────────────────────────────────────────────────────────
@@ -800,6 +830,70 @@ async def test_an_expired_approval_lets_nothing_through(node_client, accepted_in
 
     assert _register(node_client).status_code == 403
     assert await _resolves(node_session, token)
+
+
+async def test_a_node_that_has_proved_a_key_is_refused_unsigned_and_nobody_is_mailed(
+    node_client, accepted_in_mender, node_session, alerts, monkeypatch, tmp_path
+):
+    """An approval could not admit such an attempt, so its owner is not asked for one."""
+    configure_mail(monkeypatch, tmp_path)
+    outbox = Outbox(monkeypatch, node_session)
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    assert _register_signed(node_client, key).status_code == 200
+    await _give_verified_owner(node_session)
+
+    # Refused before the configuration is looked at, which would answer 400.
+    response = _register(node_client, config={})
+
+    assert (response.status_code, response.json()) == (403, {"error": "forbidden"})
+    assert alerts == [("registration_held", f"{NODE_ID} asked to register again without proving its key; held", None)]
+    assert _committed(node_session, "SELECT last_held_at IS NULL FROM node_reregister_holds") == [(0,)]
+    assert await outbox.rows() == []
+
+
+async def _allow_as_admin(session) -> None:
+    await reregistration.allow(
+        session, NODE_ID, role="admin", user_id=None, by="admin@example.com", now=datetime.now(UTC)
+    )
+    await session.commit()
+
+
+async def test_an_approval_given_after_a_signed_attempt_admits_only_its_key(
+    node_client, accepted_in_mender, node_session, monkeypatch
+):
+    """Nor does silence admit another while that approval is open."""
+    key, other = ed25519.Ed25519PrivateKey.generate(), ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    token = _register(node_client).json()["token"]
+    assert _register_signed(node_client, key).status_code == 403
+    await _allow_as_admin(node_session)
+    monkeypatch.setenv("REREGISTER_QUIET_S", "0")
+
+    unsigned = _register(node_client)
+    accepted_in_mender(NODE_ID, _public_pem(other))
+    another = _register_signed(node_client, other)
+
+    assert (unsigned.status_code, another.status_code) == (403, 403)
+    assert await _resolves(node_session, token)
+    assert _committed(node_session, "SELECT used_at, cancelled_at FROM node_reregister_approvals") == [(None, None)]
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    assert _register_signed(node_client, key).status_code == 200
+    assert _committed(node_session, "SELECT proved_key_fingerprint FROM nodes") == [(_fingerprint(key),)]
+
+
+async def test_an_unsigned_attempt_does_not_replace_a_held_signed_one(node_client, accepted_in_mender, node_session):
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    _register(node_client)
+    held = [_register_signed(node_client, key).status_code, _register(node_client).status_code]
+    await _allow_as_admin(node_session)
+
+    unsigned = _register(node_client)
+    signed = _register_signed(node_client, key)
+
+    assert held == [403, 403]
+    assert (unsigned.status_code, signed.status_code) == (403, 200)
 
 
 class TestRegistrationPublicationCache:

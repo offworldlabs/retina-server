@@ -497,7 +497,7 @@ describe("changing the owner from the card", () => {
 
 describe("registering again, from the admin console", () => {
   it("lets an administrator allow the node to register again", async () => {
-    const status = { node_id: ID, held_at: null, approval: null };
+    const status = { node_id: ID, held_at: null, held_proof: null, held_key: null, approval: null };
     vi.mocked(api.adminNodeClaim).mockResolvedValue(OWNED_BY_ADA);
     vi.mocked(api.adminNodeReregistration).mockResolvedValue(status);
     vi.mocked(api.allowAdminNodeReregistration).mockResolvedValue({
@@ -511,6 +511,6 @@ describe("registering again, from the admin console", () => {
     fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
 
     expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
-    expect(api.allowAdminNodeReregistration).toHaveBeenCalledWith(ID);
+    expect(api.allowAdminNodeReregistration).toHaveBeenCalledWith(ID, null);
   });
 });

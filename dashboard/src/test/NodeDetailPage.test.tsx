@@ -1017,7 +1017,7 @@ describe("another node's page when the data API is closed to the account", () =>
 });
 
 /** A node that was held when it tried to register again, and then allowed. */
-const HELD: ReregistrationStatus = { node_id: ID, held_at: 1_790_000_000, approval: null };
+const HELD: ReregistrationStatus = { node_id: ID, held_at: 1_790_000_000, held_proof: "same_key", held_key: "key-shown", approval: null };
 const ALLOWED: ReregistrationStatus = {
   ...HELD,
   approval: { created_at: 1_790_000_100, expires_at: 1_790_086_500, granted_by: "owner" },
@@ -1036,7 +1036,40 @@ describe("registering again, on the owner's page", () => {
 
     expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel approval" })).toHaveFocus();
-    expect(api.allowMyNodeReregistration).toHaveBeenCalledWith(ID);
+    expect(api.allowMyNodeReregistration).toHaveBeenCalledWith(ID, "key-shown");
+  });
+
+  it("says whether the held attempt proved the node's key", async () => {
+    own(mine());
+    for (const [held_proof, line] of [
+      ["same_key", "It proved the key it registered with before."],
+      ["new_key", "It proved a new key, as after a reflash."],
+      ["none", "It did not prove its key, as with older node software."],
+    ] as const) {
+      vi.mocked(api.myNodeReregistration).mockResolvedValue({ ...HELD, held_proof });
+      const { unmount } = renderPage();
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("shows the attempt made since the page was loaded, and allows that one next", async () => {
+    const detail = "This node has tried to register again since the page was loaded.";
+    own(mine());
+    vi.mocked(api.myNodeReregistration)
+      .mockResolvedValueOnce(HELD)
+      .mockResolvedValue({ ...HELD, held_proof: "new_key", held_key: "key-since" });
+    vi.mocked(api.allowMyNodeReregistration)
+      .mockRejectedValueOnce(new HttpError(409, "Conflict", { detail }))
+      .mockResolvedValue(ALLOWED);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Allow re-registration" }));
+    expect(await screen.findByText("It proved a new key, as after a reflash.")).toBeInTheDocument();
+    expect(screen.getByRole("alert").textContent).toBe(detail);
+    expect(api.allowMyNodeReregistration).toHaveBeenLastCalledWith(ID, "key-shown");
+    fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
+    expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
+    expect(api.allowMyNodeReregistration).toHaveBeenLastCalledWith(ID, "key-since");
   });
 
   it("lets the owner cancel an approval", async () => {

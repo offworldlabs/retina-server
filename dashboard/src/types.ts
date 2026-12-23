@@ -610,6 +610,11 @@ export interface ReregistrationStatus {
   node_id: string;
   /** The latest attempt held for want of an approval, if any. */
   held_at: number | null;
+  /** Whether that attempt proved the key the node registered with before, a new
+   *  key, or none; null when nothing is held. */
+  held_proof: "same_key" | "new_key" | "none" | null;
+  /** The key that attempt proved, if any, sent back when allowing it. */
+  held_key: string | null;
   approval: ReregistrationApproval | null;
 }
 

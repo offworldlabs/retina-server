@@ -10,15 +10,22 @@ const SURFACES = {
   owner: {
     intro: "If you reflash this node, allow it here so it can register again.",
     read: (nodeId: string) => api.myNodeReregistration(nodeId),
-    allow: (nodeId: string) => api.allowMyNodeReregistration(nodeId),
+    allow: (nodeId: string, heldKey: string | null) => api.allowMyNodeReregistration(nodeId, heldKey),
     cancel: (nodeId: string) => api.cancelMyNodeReregistration(nodeId),
   },
   admin: {
     intro: "A registered node registers again only once its owner or an administrator allows it.",
     read: (nodeId: string) => api.adminNodeReregistration(nodeId),
-    allow: (nodeId: string) => api.allowAdminNodeReregistration(nodeId),
+    allow: (nodeId: string, heldKey: string | null) => api.allowAdminNodeReregistration(nodeId, heldKey),
     cancel: (nodeId: string) => api.cancelAdminNodeReregistration(nodeId),
   },
+};
+
+/** What the card says of the held attempt's proof of the node's key. */
+const PROOFS = {
+  same_key: "It proved the key it registered with before.",
+  new_key: "It proved a new key, as after a reflash.",
+  none: "It did not prove its key, as with older node software.",
 };
 
 /** The status, or null where the read answers 404: the caller is not the node's
@@ -38,8 +45,9 @@ function Time({ at }: { at: number }) {
 }
 
 /** Lets a registered node register again, as after a reflash: the latest held
- *  attempt, and the approval in force or the button that gives one. Allowing
- *  and cancelling ask nothing first, since each undoes the other. */
+ *  attempt and its proof of the node's key, and the approval in force or the
+ *  button that gives one. Allowing and cancelling ask nothing first, since each
+ *  undoes the other. */
 export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surface: "owner" | "admin" }) {
   const routes = SURFACES[surface];
   const polled = useFetch(() => unlessNotFound(routes.read(nodeId)), `${surface}:${nodeId}`);
@@ -69,7 +77,13 @@ export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surfac
     try {
       setChanged(await request(nodeId));
     } catch (e) {
-      setError(`${failure}: ${(e as Error).message}`);
+      if (e instanceof HttpError && e.status === 409) {
+        // The page showed an attempt since replaced, so read the present one.
+        setError(e.message);
+        await routes.read(nodeId).then(setChanged, () => {});
+      } else {
+        setError(`${failure}: ${(e as Error).message}`);
+      }
     }
     refocus.current = true;
     setBusy(false);
@@ -90,6 +104,7 @@ export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surfac
               {status.held_at !== null && (
                 <p>This node tried to register again at <Time at={status.held_at} />.</p>
               )}
+              {status.held_proof && <p>{PROOFS[status.held_proof]}</p>}
               {status.approval && (
                 <p>Re-registration allowed until <Time at={status.approval.expires_at} />.</p>
               )}
@@ -114,7 +129,7 @@ export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surfac
                   type="button"
                   className="btn btn-primary"
                   disabled={busy}
-                  onClick={() => send(routes.allow, "Could not allow re-registration")}
+                  onClick={() => send((id) => routes.allow(id, status.held_key), "Could not allow re-registration")}
                 >
                   Allow re-registration
                 </button>

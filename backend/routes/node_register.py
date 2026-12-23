@@ -25,6 +25,13 @@ verified owner and nothing has been heard from it for REREGISTER_QUIET_S
 (services/reregistration.py). Any other attempt is held: it answers the 403
 every refusal shares, nothing about the node changes, and a verified owner is
 mailed a link to the node's page, at most once every 6 hours.
+
+A node signs its registration with its device key, and the key is stored with
+the registration. From then on, and for every node while
+NODE_REGISTER_PROOF_REQUIRED is on, a registration without a signature is
+refused before its configuration is looked at, and one for a registered node is
+held without a mail. An approval given after a signed attempt was held admits
+only the key that signed it.
 """
 
 import logging
@@ -34,6 +41,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.openapi.models import ParameterInType
 from fastapi.responses import JSONResponse
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,7 +90,7 @@ def _render(refusal: Refusal) -> JSONResponse:
 
 def _refuse() -> JSONResponse:
     """Unknown device, not yet accepted, Mender unreachable, and a signature
-    that does not verify, identically."""
+    that does not verify or is missing where one is needed, identically."""
     return _render(Refusal(403, dict(REFUSAL_BODY), refusal_retry_after()))
 
 
@@ -300,7 +308,7 @@ async def register_node(
 
     # Over the bytes as received: the model serialised again need not be them.
     try:
-        registration_proof.verify(
+        proved = registration_proof.verify(
             http_request.headers,
             await http_request.body(),
             request.node_id,
@@ -309,6 +317,19 @@ async def register_node(
         )
     except registration_proof.ProofRejected as exc:
         logger.warning("registration of %s refused: %s", request.node_id, exc)
+        return _refuse()
+
+    # Ahead of the configuration, so an unsigned caller gets no 400 either.
+    if proved is None and await reregistration.needs_proof(session, request.node_id):
+        logger.warning("registration of %s refused: not signed, and a signature is required", request.node_id)
+        try:
+            node = await session.get(Node, request.node_id)
+            if node is not None:
+                await _hold(session, node, datetime.now(UTC), None)
+        except OperationalError as exc:
+            return await _refuse_if_locked(session, exc)
+        if node is not None:
+            send_alert("registration_held", f"{request.node_id} asked to register again without proving its key; held")
         return _refuse()
 
     # Identity has resolved, so a 400 is now safe to return.
@@ -331,7 +352,7 @@ async def register_node(
     # commits, so a failure part-way cannot leave a node whose previous token is
     # revoked and whose new one was never written.
     try:
-        written = await _write_registration(session, request, config)
+        written = await _write_registration(session, request, config, proved)
     except IntegrityError:
         # Two registrations for one node_id can interleave: the Mender lookup
         # above is an await on a network call, so both can read no row, and the
@@ -351,13 +372,7 @@ async def register_node(
         await session.rollback()
         return _refuse()
     except OperationalError as exc:
-        # SQLite refusing the write lock: past the busy timeout, or a read in
-        # this transaction gone stale under another writer's commit, which no
-        # wait can fix. Nothing was written, and the node's retry decides again.
-        if "database is locked" not in str(exc.orig):
-            raise
-        await session.rollback()
-        return _refuse()
+        return await _refuse_if_locked(session, exc)
 
     # Everything that is not a database write happens after the commit, so a
     # rolled back registration neither alerts about a revocation that did not
@@ -387,12 +402,39 @@ async def register_node(
     )
 
 
+async def _refuse_if_locked(session: AsyncSession, exc: OperationalError) -> JSONResponse:
+    """The shared refusal when `exc` is SQLite refusing the write lock, and
+    `exc` raised again otherwise.
+
+    Past the busy timeout, or a read in this transaction gone stale under
+    another writer's commit, which no wait can fix. Nothing was written, and the
+    node's retry decides again.
+    """
+    if "database is locked" not in str(exc.orig):
+        raise exc
+    await session.rollback()
+    return _refuse()
+
+
+async def _hold(session: AsyncSession, node: Node, now: datetime, proved: str | None) -> None:
+    """Record a registered node's held attempt, and commit: the one write of a
+    request that registers nothing."""
+    mailed = await reregistration.hold(session, node, now, proved)
+    await session.commit()
+    if mailed:
+        mail_outbox.wake()
+
+
 async def _write_registration(
     session: AsyncSession,
     request: RegisterRequest,
     config: dict[str, Any],
+    proved: str | None,
 ) -> tuple[Node, str | None, int, str] | None:
     """The node, its agreements, its configuration version and its token, once.
+
+    `proved` is the fingerprint of the key that signed the request, None for an
+    unsigned one.
 
     Returns the node, how a registered node came to register again (None for a
     new one), the version the node now holds and its new bearer; or None when a
@@ -414,15 +456,12 @@ async def _write_registration(
         # Decided after every await on Mender, and claimed by a conditional
         # write that restates the decision, so a registration or heartbeat
         # committed since the reads is seen by the write itself.
-        way = await reregistration.admit(session, request.node_id, now)
+        way = await reregistration.admit(session, request.node_id, now, proved)
         if way is None:
             # Nothing of the node's is written: not its token, agreements,
             # contact, configuration or last_seen_at, which a held retry loop
             # would otherwise keep fresh.
-            mailed = await reregistration.hold(session, node, now)
-            await session.commit()
-            if mailed:
-                mail_outbox.wake()
+            await _hold(session, node, now, proved)
             return None
         # node.status is deliberately left alone. A board an operator blocked or
         # retired comes back blocked or retired, since the detection handler
@@ -437,6 +476,11 @@ async def _write_registration(
         await delete_contact(session, request.node_id)
         await reregistration.registered(session, request.node_id, now)
 
+    if proved is not None:
+        # A statement of its own rather than an attribute of `node`, which may
+        # have been read before another registration committed: one that looks
+        # unchanged there would not be written.
+        await session.execute(update(Node).where(Node.node_id == request.node_id).values(proved_key_fingerprint=proved))
     _apply_agreements(node, request.agreements)
     # Registering is hearing from the node, and priming reads this to decide
     # whether it is online.
