@@ -178,8 +178,8 @@ class _Wanted:
 async def evaluate_once(
     now: datetime, *, started_at: datetime, holder: str, source: AnomalySource, send: SendFn
 ) -> bool:
-    """One pass at `now` (aware UTC): prune what is past keeping, fail the
-    retries out of time, record each scanned object's episode, claim each alert
+    """One pass at `now` (aware UTC): prune what is past keeping, record each
+    scanned object's episode, fail the retries out of time, claim each alert
     owed and each retry due, hand them to `send` in one call once every claim
     is committed (less any whose account moved meanwhile), and settle each by
     what became of it. Returns whether the pass ran, which it does only after
@@ -190,10 +190,11 @@ async def evaluate_once(
     if not await push_watcher.take_lease(LEASE_NAME, now, holder):
         return False
     await _prune(now)
-    due = await _due_retries(now)
     # Synchronous and quick: it reads frames already built, on the loop.
     objects = source.scan(now=now.timestamp(), include_synthetic=config.include_synthetic(), types=config.alert_types())
     episodes = await _record_episodes(now, objects)
+    # After the episodes: a re-keyed object's retry goes out under its new id.
+    due = await _due_retries(now)
     wanted = await _sightings(now, objects, episodes, await _told(now, episodes))
     claimed = await _claim(now, due, wanted)
     try:

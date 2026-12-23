@@ -212,6 +212,15 @@ async def test_a_re_keyed_object_keeps_its_episode_and_its_alert_under_the_new_i
     assert [episode.object_id for episode in await rows(AnomalyAlertObject)] == ["mn0002"]
 
 
+async def test_a_retry_for_an_object_re_keyed_in_the_same_pass_goes_out_under_the_new_id():
+    world = World()
+    world.outcome = Delivery.RETRY
+    await subscriber("ada@example.com", *NEAR)
+    await world.run(T0, approaching("mn0001"))
+    await world.run(T0 + 5 * SEC, approaching("mn0002", predecessor_id="mn0001"))
+    assert [note.data["object_id"] for note in world.sent] == ["mn0001", "mn0002"]
+
+
 async def test_an_alert_the_sender_cannot_hand_over_goes_three_times_and_never_after_it_is_out_of_sight():
     world = World()
     world.outcome = Delivery.RETRY
