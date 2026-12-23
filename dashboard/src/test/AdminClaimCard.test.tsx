@@ -497,12 +497,12 @@ describe("changing the owner from the card", () => {
 
 describe("registering again, from the admin console", () => {
   it("lets an administrator allow the node to register again", async () => {
-    const status = { node_id: ID, held_at: null, held_proof: null, held_key: null, approval: null };
+    const status = { node_id: ID, held_at: null, held_proof: null, held_key: null, needs_proof: false, approval: null };
     vi.mocked(api.adminNodeClaim).mockResolvedValue(OWNED_BY_ADA);
     vi.mocked(api.adminNodeReregistration).mockResolvedValue(status);
     vi.mocked(api.allowAdminNodeReregistration).mockResolvedValue({
       ...status,
-      approval: { created_at: NOW, expires_at: NOW + DAY, granted_by: "admin" },
+      approval: { created_at: NOW, expires_at: NOW + DAY, granted_by: "admin", for_held: true },
     });
     renderCard();
 

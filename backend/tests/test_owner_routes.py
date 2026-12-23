@@ -788,8 +788,8 @@ class TestAllowingRegistrationAgain:
 
         withdrawn = client.delete(AGAIN)
 
-        nothing = {"node_id": MINE, "held_at": None, "held_proof": None, "held_key": None, "approval": None}
-        assert (withdrawn.status_code, withdrawn.json()) == (200, nothing)
+        nothing = {"held_at": None, "held_proof": None, "held_key": None, "approval": None}
+        assert (withdrawn.status_code, withdrawn.json()) == (200, {"node_id": MINE, "needs_proof": False} | nothing)
         ada = user_id_of("ada@example.com")
         assert _approvals() == [(MINE, "owner", ada, "ada@example.com", "ada@example.com")]
         assert admin._events[0]["meta"] == by | {"expires_at": None}
@@ -813,7 +813,7 @@ class TestAllowingRegistrationAgain:
                 async with async_session_maker() as session:
                     node = await session.get(Node, MINE)
                     node.proved_key_fingerprint = registered
-                    await reregistration.hold(session, node, datetime.now(UTC), proved)
+                    await reregistration.hold(session, node, datetime.now(UTC), proved, proved)
                     await session.commit()
 
             asyncio.run(_go())
@@ -831,6 +831,12 @@ class TestAllowingRegistrationAgain:
             assert (r.status_code, r.json()) == (409, {"detail": detail}), shown
         assert _approvals() == []
         assert client.post(AGAIN, json={"held_key": new}).status_code == 201
+
+        for later in (None, registered):
+            _held(later)
+            assert client.get(AGAIN).json()["approval"]["for_held"] is False, later
+        again = client.post(AGAIN, json={"held_key": registered}).json()
+        assert (again["approval"]["for_held"], again["needs_proof"]) == (True, True)
 
     def test_an_owner_an_administrator_assigned_is_answered_as_for_an_unknown_node(self, client, mine):
         """Ada owns MINE by assignment, so she is shown it, but nobody confirmed

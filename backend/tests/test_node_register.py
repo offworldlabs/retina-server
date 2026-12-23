@@ -35,7 +35,7 @@ from starlette.requests import Request
 
 from core import state
 from core.mender_mirror import SYNC_STATE_ID, MenderDevice, MenderSyncState
-from core.nodes import Node, NodeClaim, NodeConfig, NodeToken
+from core.nodes import Node, NodeClaim, NodeConfig, NodeReregisterHold, NodeToken
 from core.users import User
 from routes import node_register
 from services import alerting, mender, node_auth, publication, reregistration
@@ -894,6 +894,43 @@ async def test_an_unsigned_attempt_does_not_replace_a_held_signed_one(node_clien
 
     assert held == [403, 403]
     assert (unsigned.status_code, signed.status_code) == (403, 200)
+
+
+async def test_an_unsigned_attempt_replaces_a_held_one_whose_key_is_no_longer_accepted(
+    node_client, accepted_in_mender, node_session
+):
+    key, since = ed25519.Ed25519PrivateKey.generate(), ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    _register(node_client)
+    signed = _register_signed(node_client, key)
+    accepted_in_mender(NODE_ID, _public_pem(since))
+
+    unsigned = _register(node_client)
+    await _allow_as_admin(node_session)
+
+    assert (signed.status_code, unsigned.status_code) == (403, 403)
+    assert _register(node_client).status_code == 200
+
+
+async def test_a_proved_key_with_no_held_attempt_beside_it_counts_for_nothing(
+    node_client, accepted_in_mender, node_session
+):
+    """An earlier release clears the attempt's time and leaves its key."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    leftover = update(NodeReregisterHold).values(last_held_at=None, proved_key_fingerprint=_fingerprint(key))
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    _register(node_client)
+    _register(node_client)
+    await node_session.execute(leftover)
+    await node_session.commit()
+
+    assert _register(node_client).status_code == 403
+    held = "SELECT last_held_at IS NOT NULL, proved_key_fingerprint FROM node_reregister_holds"
+    assert _committed(node_session, held) == [(1, None)]
+
+    await node_session.execute(leftover)
+    await _allow_as_admin(node_session)
+    assert _register(node_client).status_code == 200
 
 
 class TestRegistrationPublicationCache:

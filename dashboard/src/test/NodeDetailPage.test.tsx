@@ -1017,10 +1017,10 @@ describe("another node's page when the data API is closed to the account", () =>
 });
 
 /** A node that was held when it tried to register again, and then allowed. */
-const HELD: ReregistrationStatus = { node_id: ID, held_at: 1_790_000_000, held_proof: "same_key", held_key: "key-shown", approval: null };
+const HELD: ReregistrationStatus = { node_id: ID, held_at: 1_790_000_000, held_proof: "same_key", held_key: "key-shown", needs_proof: false, approval: null };
 const ALLOWED: ReregistrationStatus = {
   ...HELD,
-  approval: { created_at: 1_790_000_100, expires_at: 1_790_086_500, granted_by: "owner" },
+  approval: { created_at: 1_790_000_100, expires_at: 1_790_086_500, granted_by: "owner", for_held: true },
 };
 
 describe("registering again, on the owner's page", () => {
@@ -1039,18 +1039,34 @@ describe("registering again, on the owner's page", () => {
     expect(api.allowMyNodeReregistration).toHaveBeenCalledWith(ID, "key-shown");
   });
 
-  it("says whether the held attempt proved the node's key", async () => {
+  it("says whether the held attempt proved the node's key, and when its software has to be updated", async () => {
     own(mine());
-    for (const [held_proof, line] of [
-      ["same_key", "It proved the key it registered with before."],
-      ["new_key", "It proved a new key, as after a reflash."],
-      ["none", "It did not prove its key, as with older node software."],
+    const update = "This node has to prove its key to register. Update its software first.";
+    for (const [held_proof, needs_proof, line, updates] of [
+      ["same_key", true, "It proved the key it registered with before.", false],
+      ["new_key", true, "It proved a new key, as after a reflash.", false],
+      ["none", false, "It did not prove its key, as with older node software.", false],
+      ["none", true, "It did not prove its key, as with older node software.", true],
     ] as const) {
-      vi.mocked(api.myNodeReregistration).mockResolvedValue({ ...HELD, held_proof });
+      vi.mocked(api.myNodeReregistration).mockResolvedValue({ ...HELD, held_proof, needs_proof });
       const { unmount } = renderPage();
       expect(await screen.findByText(line)).toBeInTheDocument();
+      expect(screen.queryByText(update) !== null).toBe(updates);
       unmount();
     }
+  });
+
+  it("offers to allow the held attempt where the approval is for an earlier one", async () => {
+    own(mine());
+    vi.mocked(api.myNodeReregistration).mockResolvedValue({ ...ALLOWED, approval: { ...ALLOWED.approval!, for_held: false } });
+    vi.mocked(api.allowMyNodeReregistration).mockResolvedValue(ALLOWED);
+    renderPage();
+
+    expect(await screen.findByText("The approval is for an earlier attempt, not this one.")).toBeInTheDocument();
+    const cancel = screen.getByRole("button", { name: "Cancel approval" });
+    fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
+    await waitFor(() => expect(cancel).toHaveFocus());
+    expect(api.allowMyNodeReregistration).toHaveBeenCalledWith(ID, "key-shown");
   });
 
   it("shows the attempt made since the page was loaded, and allows that one next", async () => {

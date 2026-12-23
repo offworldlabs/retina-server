@@ -600,7 +600,12 @@ minutes. An owner who expects to reflash a node can also allow it beforehand.
 The node's page and the admin console show the time of the held attempt, and
 whether it proved the earlier key, a new one (as after a reflash) or none (as
 with older node software). A signed attempt stays shown when an unsigned one
-follows it; a later signed one replaces it.
+follows it, but only while its key is the one Mender accepts; a later signed one
+replaces it.
+
+The page also says when the open approval is for an earlier attempt than the one
+shown; allowing again covers the shown one. It says too when the node has to
+prove its key first, which takes updating its software to a release that signs.
 
 A held attempt also mails the node's verified owner a link to the node's page, at
 most once per node every 6 hours, but only when an approval could let that
@@ -665,6 +670,11 @@ docker compose logs server | grep 'registration of .* refused'
 A refusal with no such line has another cause, for example a device Mender has
 not accepted, the registration limit or a held attempt. Refused attempts count
 against that limit, so a node whose cause is fixed can take a while to get in.
+
+An approval does not let in a node whose signed attempt is held and that has
+since gone back to software that does not sign, with the same key: the approval
+is tied to that key. No line is logged for it. The node registers once it runs a
+release that signs.
 
 ---
 

@@ -26,6 +26,8 @@ Public:
   for the log, and never holds the key or what a header said.
 - verify(headers, body, node_id, public_key, now): the fingerprint of the key
   that signed, or None for a request with neither header.
+- fingerprint(public_key): the fingerprint verify would give for a signature with
+  that key, or None when none could verify with it.
 """
 
 import base64
@@ -36,13 +38,12 @@ from datetime import datetime
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
-from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 from starlette.datastructures import Headers
 
 from services.reregistration import setting
 
-__all__ = ["SIGNATURE_HEADER", "TIMESTAMP_HEADER", "ProofRejected", "verify", "window_s"]
+__all__ = ["SIGNATURE_HEADER", "TIMESTAMP_HEADER", "ProofRejected", "fingerprint", "verify", "window_s"]
 
 TIMESTAMP_HEADER = "Retina-Node-Timestamp"
 SIGNATURE_HEADER = "Retina-Node-Signature"
@@ -56,6 +57,9 @@ _MAX_HEADER_CHARS = 1024
 
 # [0-9] rather than \d, which matches the digits of every script.
 _TIMESTAMP = re.compile(r"[0-9]{1,12}")
+
+# The types a signature is accepted from; _load narrows them by curve and size.
+type _UsableKey = ed25519.Ed25519PublicKey | ec.EllipticCurvePublicKey | rsa.RSAPublicKey
 
 
 class ProofRejected(Exception):
@@ -76,16 +80,46 @@ def _only_value(headers: Headers, name: str) -> str:
     return values[0]
 
 
-def _check(key: PublicKeyTypes, signature: bytes, text: bytes) -> None:
+def _load(public_key: str | None) -> _UsableKey:
+    """The key held for a node, from its PEM. ProofRejected when there is none, or
+    none a signature is accepted from."""
+    if public_key is None:
+        raise ProofRejected("no key is held for the node")
+    try:
+        key = load_pem_public_key(public_key.encode())
+    except (ValueError, UnsupportedAlgorithm) as exc:
+        raise ProofRejected("the key held for the node cannot be read") from exc
+    if (
+        isinstance(key, ed25519.Ed25519PublicKey)
+        or (isinstance(key, ec.EllipticCurvePublicKey) and isinstance(key.curve, ec.SECP256R1))
+        or (isinstance(key, rsa.RSAPublicKey) and 2048 <= key.key_size <= 4096)
+    ):
+        return key
+    raise ProofRejected("the key held for the node is of a type or size that is not supported")
+
+
+def _check(key: _UsableKey, signature: bytes, text: bytes) -> None:
     """Verify by the key's own type, which nothing in the request can choose."""
     if isinstance(key, ed25519.Ed25519PublicKey):
         key.verify(signature, text)
-    elif isinstance(key, ec.EllipticCurvePublicKey) and isinstance(key.curve, ec.SECP256R1):
+    elif isinstance(key, ec.EllipticCurvePublicKey):
         key.verify(signature, text, ec.ECDSA(hashes.SHA256()))
-    elif isinstance(key, rsa.RSAPublicKey) and 2048 <= key.key_size <= 4096:
-        key.verify(signature, text, padding.PKCS1v15(), hashes.SHA256())
     else:
-        raise ProofRejected("the key held for the node is of a type or size that is not supported")
+        key.verify(signature, text, padding.PKCS1v15(), hashes.SHA256())
+
+
+def _fingerprint(key: _UsableKey) -> str:
+    return hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+
+
+def fingerprint(public_key: str | None) -> str | None:
+    """The fingerprint verify gives for a signature made with `public_key`, a PEM,
+    or None when no signature could verify with it: there is no key, or it
+    cannot be read or is of a type or size that is not supported."""
+    try:
+        return _fingerprint(_load(public_key))
+    except ProofRejected:
+        return None
 
 
 def verify(headers: Headers, body: bytes, node_id: str, public_key: str | None, now: datetime) -> str | None:
@@ -114,15 +148,10 @@ def verify(headers: Headers, body: bytes, node_id: str, public_key: str | None, 
     except ValueError as exc:
         raise ProofRejected(f"{SIGNATURE_HEADER} is not base64") from exc
 
-    if public_key is None:
-        raise ProofRejected("no key is held for the node")
-    try:
-        key = load_pem_public_key(public_key.encode())
-    except (ValueError, UnsupportedAlgorithm) as exc:
-        raise ProofRejected("the key held for the node cannot be read") from exc
+    key = _load(public_key)
     try:
         text = "\n".join((_TEXT_VERSION, node_id, timestamp, hashlib.sha256(body).hexdigest())).encode("ascii")
         _check(key, signature, text)
     except (InvalidSignature, UnicodeEncodeError) as exc:
         raise ProofRejected("the signature does not verify with the key held for the node") from exc
-    return hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    return _fingerprint(key)

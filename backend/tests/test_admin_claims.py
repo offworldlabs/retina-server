@@ -300,7 +300,7 @@ class TestRegisteringAgain:
 
         async def _hold_signed():
             async with async_session_maker() as db:
-                await reregistration.hold(db, await db.get(Node, NODE), datetime.now(UTC), "a" * 64)
+                await reregistration.hold(db, await db.get(Node, NODE), datetime.now(UTC), "a" * 64, "a" * 64)
                 await db.commit()
 
         asyncio.run(_hold_signed())

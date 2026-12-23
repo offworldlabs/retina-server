@@ -45,9 +45,10 @@ function Time({ at }: { at: number }) {
 }
 
 /** Lets a registered node register again, as after a reflash: the latest held
- *  attempt and its proof of the node's key, and the approval in force or the
- *  button that gives one. Allowing and cancelling ask nothing first, since each
- *  undoes the other. */
+ *  attempt and its proof of the node's key, the approval in force, and the
+ *  buttons that give one or cancel it. Both show while the approval does not let
+ *  the held attempt in, and allowing then replaces it. Neither button asks
+ *  first, since an approval can be cancelled and given again. */
 export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surface: "owner" | "admin" }) {
   const routes = SURFACES[surface];
   const polled = useFetch(() => unlessNotFound(routes.read(nodeId)), `${surface}:${nodeId}`);
@@ -105,24 +106,19 @@ export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surfac
                 <p>This node tried to register again at <Time at={status.held_at} />.</p>
               )}
               {status.held_proof && <p>{PROOFS[status.held_proof]}</p>}
+              {status.held_proof === "none" && status.needs_proof && (
+                <p>This node has to prove its key to register. Update its software first.</p>
+              )}
               {status.approval && (
                 <p>Re-registration allowed until <Time at={status.approval.expires_at} />.</p>
+              )}
+              {status.approval && !status.approval.for_held && (
+                <p>The approval is for an earlier attempt, not this one.</p>
               )}
             </div>
             {error && <Notice tone="error">{error}</Notice>}
             <div className="btn-row">
-              {status.approval ? (
-                <button
-                  key="cancel"
-                  ref={button}
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={busy}
-                  onClick={() => send(routes.cancel, "Could not cancel the approval")}
-                >
-                  Cancel approval
-                </button>
-              ) : (
+              {!status.approval?.for_held && (
                 <button
                   key="allow"
                   ref={button}
@@ -132,6 +128,18 @@ export function ReregistrationCard({ nodeId, surface }: { nodeId: string; surfac
                   onClick={() => send((id) => routes.allow(id, status.held_key), "Could not allow re-registration")}
                 >
                   Allow re-registration
+                </button>
+              )}
+              {status.approval && (
+                <button
+                  key="cancel"
+                  ref={status.approval.for_held ? button : undefined}
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() => send(routes.cancel, "Could not cancel the approval")}
+                >
+                  Cancel approval
                 </button>
               )}
             </div>

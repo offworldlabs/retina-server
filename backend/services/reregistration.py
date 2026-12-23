@@ -18,6 +18,14 @@ always needs one, and with NODE_REGISTER_PROOF_REQUIRED on so does every node, a
 new one included. `proved` is the fingerprint of the key an attempt proved, None
 when it proved none.
 
+One held attempt per node is kept: the latest, except that one with no proof
+does not replace one that proved the key Mender accepts for the node now.
+`accepted` is that key's fingerprint, None when no signature could verify with
+it. Once Mender accepts another key nobody can prove the held one any more, and
+an approval tied to it would admit nobody. A held key counts only together with
+the time of its attempt (NodeReregisterHold.last_held_at), since a release from
+before the key was recorded clears the time alone.
+
 The settings are read at every call, and a value that is not usable is the
 default, with a warning: REREGISTER_QUIET_S 7200 (0 to 8640000000, which is
 100000 days), REREGISTER_APPROVAL_TTL_S 86400 (60 to 8640000000) and
@@ -38,7 +46,8 @@ Public:
 - open_approval(session, node_id, now): the approval a registration of the node
   at `now` would use, or None.
 - status(session, node_id, now): what the owner's and the administrator's pages
-  show, as JSON: the held attempt, the key it proved and the open approval.
+  show, as JSON: whether the node has to prove its key, the held attempt, the
+  key it proved, and the open approval and whether it is for that attempt.
 - allow(session, node_id, role=, user_id=, by=, now=): give the node a new
   approval in place of any it had, tied to the key the held attempt proved.
 - cancel(session, node_id, by=, now=): cancel the node's approvals.
@@ -52,8 +61,8 @@ and on a node_id that has a row already:
 - admit(session, node_id, now, proved): whether the node may register again at
   `now`, and how, claimed so no second registration can use the same approval
   or the same silence.
-- hold(session, node, now, proved): record an attempt that may not, and queue
-  its owner's mail when one is due.
+- hold(session, node, now, proved, accepted): record an attempt that may not,
+  and queue its owner's mail when one is due.
 - registered(session, node_id, now): close what a registration leaves behind.
 """
 
@@ -195,6 +204,17 @@ def _good_for(proved: str | None) -> ColumnElement[bool]:
     return or_(NodeReregisterApproval.key_fingerprint.is_(None), NodeReregisterApproval.key_fingerprint == proved)
 
 
+def _is_good_for(approval: NodeReregisterApproval, proved: str | None) -> bool:
+    """_good_for, of an approval already read."""
+    return approval.key_fingerprint in (None, proved)
+
+
+def _held(node_id: str) -> ColumnElement[bool]:
+    """The node's row while it has a held attempt. Without one, a key still in the
+    row counts for nothing."""
+    return and_(NodeReregisterHold.node_id == node_id, NodeReregisterHold.last_held_at.is_not(None))
+
+
 async def verified_owner(session: AsyncSession, node_id: str) -> str | None:
     """The account id of the node's verified owner, or None: no owner, or one an
     administrator assigned that nobody confirmed."""
@@ -222,22 +242,28 @@ async def status(session: AsyncSession, node_id: str, now: datetime) -> dict[str
     """What the owner's and the administrator's pages show, times in epoch seconds:
 
         {"node_id": node_id,
+         "needs_proof": <whether the node registers only with a proof of its key>,
          "held_at": <the held attempt an approval would be for> | None,
          "held_proof": None | "same_key" | "new_key" | "none",
          "held_key": <the key that attempt proved> | None,
-         "approval": None | {"created_at": ..., "expires_at": ..., "granted_by": "owner" | "admin"}}
+         "approval": None | {"created_at": ..., "expires_at": ..., "granted_by": "owner" | "admin",
+                             "for_held": <whether it is good for the held attempt>}}
 
-    The held attempt is the latest since the node last registered that proved a
-    key, or the latest of any while none has. `held_proof` is None when there is
-    no held attempt, "same_key" when it proved the key of the node's last signed
-    registration, "new_key" for any other key and "none" for no key. `approval`
-    is open_approval's, so an owner's approval given before the node changed
-    hands reads None. `granted_by` is the role that gave it, never who.
+    The held attempt is the one hold keeps since the node last registered.
+    `held_proof` is None when there is no held attempt, "same_key" when it
+    proved the key of the node's last signed registration, "new_key" for any
+    other key and "none" for no key. `approval` is open_approval's, so an
+    owner's approval given before the node changed hands reads None.
+    `granted_by` is the role that gave it, never who. `for_held` is False when
+    the approval is tied to another key than the held attempt proved, one that
+    proved none included, and True when nothing is held. It speaks of the tie
+    alone: with `needs_proof`, an attempt that proved no key is admitted by no
+    approval.
     """
     row = await session.execute(
         select(NodeReregisterHold.last_held_at, NodeReregisterHold.proved_key_fingerprint, Node.proved_key_fingerprint)
         .join(Node, Node.node_id == NodeReregisterHold.node_id)
-        .where(NodeReregisterHold.node_id == node_id)
+        .where(_held(node_id))
     )
     held_at, held_key, registered_key = row.one_or_none() or (None, None, None)
     held_proof = None
@@ -246,6 +272,7 @@ async def status(session: AsyncSession, node_id: str, now: datetime) -> dict[str
     approval = await open_approval(session, node_id, now)
     return {
         "node_id": node_id,
+        "needs_proof": await needs_proof(session, node_id),
         "held_at": _epoch(held_at),
         "held_proof": held_proof,
         "held_key": held_key,
@@ -255,6 +282,7 @@ async def status(session: AsyncSession, node_id: str, now: datetime) -> dict[str
             "created_at": approval.created_at.timestamp(),
             "expires_at": approval.expires_at.timestamp(),
             "granted_by": approval.granted_by_role,
+            "for_held": held_at is None or _is_good_for(approval, held_key),
         },
     }
 
@@ -281,7 +309,8 @@ async def allow(
     holds it; ValueError otherwise. `by` is the granter's address, for the
     record. Who may give an approval is the caller's check.
 
-    The approval is tied to the key the held attempt proved, if it proved one.
+    The approval is tied to the key the held attempt proved. With no held
+    attempt, or one that proved none, it is tied to no key.
     """
     if role not in _ROLES:
         raise ValueError(f"role must be one of {_ROLES}, not {role!r}")
@@ -290,9 +319,7 @@ async def allow(
     await _close(session, node_id, by=by, now=now)
     # Read after that write, which holds SQLite's write lock from here to the
     # commit, so no attempt can be held in between.
-    held_key = await session.scalar(
-        select(NodeReregisterHold.proved_key_fingerprint).where(NodeReregisterHold.node_id == node_id)
-    )
+    held_key = await session.scalar(select(NodeReregisterHold.proved_key_fingerprint).where(_held(node_id)))
     approval = NodeReregisterApproval(
         node_id=node_id,
         created_at=now,
@@ -391,7 +418,7 @@ async def admit(session: AsyncSession, node_id: str, now: datetime, proved: str 
     """
     approval = await open_approval(session, node_id, now)
     if approval is not None:
-        if approval.key_fingerprint not in (None, proved):
+        if not _is_good_for(approval, proved):
             return None
         used = await session.execute(
             update(NodeReregisterApproval)
@@ -447,27 +474,35 @@ async def _owner_mail(session: AsyncSession, node: Node, owner: str, now: dateti
     return mail.Message(to=account.email, subject=rendered.subject, text=rendered.text, html=rendered.html)
 
 
-async def hold(session: AsyncSession, node: Node, now: datetime, proved: str | None) -> bool:
+async def hold(session: AsyncSession, node: Node, now: datetime, proved: str | None, accepted: str | None) -> bool:
     """Record that the registered node asked to register again at `now` and may
     not, and say whether a mail to its verified owner was queued.
 
     Writes the hold and the mail and nothing of the node's. An attempt that
-    proved no key leaves the record of one that did as it is, so an approval
-    given next is still tied to that key.
+    proved no key leaves the record of one that proved `accepted` as it is, so
+    an approval given next is still tied to that key. It replaces a record with
+    any other key, which nobody can prove now, and so any key at all when
+    `accepted` is None.
 
     The owner is mailed only about an attempt an approval given now could admit:
-    one that proved a key, or one that needs no proof while no proved key is
-    held. That is at most once per MAIL_INTERVAL_S, claimed by a conditional
-    write so two held attempts at once queue one mail. The caller commits, then
-    calls mail_outbox.wake() when this returned True.
+    one that proved a key, or one recorded here that needs no proof. That is at
+    most once per MAIL_INTERVAL_S, claimed by a conditional write so two held
+    attempts at once queue one mail. The caller commits, then calls
+    mail_outbox.wake() when this returned True.
     """
+    replaceable = or_(
+        NodeReregisterHold.last_held_at.is_(None),
+        NodeReregisterHold.proved_key_fingerprint.is_(None),
+        # IS NOT, so that with nothing accepted every held key is another one.
+        NodeReregisterHold.proved_key_fingerprint.is_distinct_from(accepted),
+    )
     recorded = await session.execute(
         sqlite_insert(NodeReregisterHold)
         .values(node_id=node.node_id, last_held_at=now, proved_key_fingerprint=proved)
         .on_conflict_do_update(
             index_elements=[NodeReregisterHold.node_id],
             set_={"last_held_at": now, "proved_key_fingerprint": proved},
-            where=NodeReregisterHold.proved_key_fingerprint.is_(None) if proved is None else None,
+            where=replaceable if proved is None else None,
         )
     )
     if proved is None and (_rowcount(recorded) != 1 or await needs_proof(session, node.node_id)):

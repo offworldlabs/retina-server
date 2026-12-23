@@ -30,8 +30,9 @@ A node signs its registration with its device key, and the key is stored with
 the registration. From then on, and for every node while
 NODE_REGISTER_PROOF_REQUIRED is on, a registration without a signature is
 refused before its configuration is looked at, and one for a registered node is
-held without a mail. An approval given after a signed attempt was held admits
-only the key that signed it.
+held without a mail. An approval given while a signed attempt is held admits only
+the key that signed it, and an unsigned attempt takes that one's place only once
+Mender accepts another key for the node.
 """
 
 import logging
@@ -318,6 +319,8 @@ async def register_node(
     except registration_proof.ProofRejected as exc:
         logger.warning("registration of %s refused: %s", request.node_id, exc)
         return _refuse()
+    # The one key a signature could prove now, whether or not this request did.
+    accepted = registration_proof.fingerprint(device.auth_set_pubkey)
 
     # Ahead of the configuration, so an unsigned caller gets no 400 either.
     if proved is None and await reregistration.needs_proof(session, request.node_id):
@@ -325,7 +328,7 @@ async def register_node(
         try:
             node = await session.get(Node, request.node_id)
             if node is not None:
-                await _hold(session, node, datetime.now(UTC), None)
+                await _hold(session, node, datetime.now(UTC), None, accepted)
         except OperationalError as exc:
             return await _refuse_if_locked(session, exc)
         if node is not None:
@@ -352,7 +355,7 @@ async def register_node(
     # commits, so a failure part-way cannot leave a node whose previous token is
     # revoked and whose new one was never written.
     try:
-        written = await _write_registration(session, request, config, proved)
+        written = await _write_registration(session, request, config, proved, accepted)
     except IntegrityError:
         # Two registrations for one node_id can interleave: the Mender lookup
         # above is an await on a network call, so both can read no row, and the
@@ -416,10 +419,10 @@ async def _refuse_if_locked(session: AsyncSession, exc: OperationalError) -> JSO
     return _refuse()
 
 
-async def _hold(session: AsyncSession, node: Node, now: datetime, proved: str | None) -> None:
+async def _hold(session: AsyncSession, node: Node, now: datetime, proved: str | None, accepted: str | None) -> None:
     """Record a registered node's held attempt, and commit: the one write of a
     request that registers nothing."""
-    mailed = await reregistration.hold(session, node, now, proved)
+    mailed = await reregistration.hold(session, node, now, proved, accepted)
     await session.commit()
     if mailed:
         mail_outbox.wake()
@@ -430,11 +433,13 @@ async def _write_registration(
     request: RegisterRequest,
     config: dict[str, Any],
     proved: str | None,
+    accepted: str | None,
 ) -> tuple[Node, str | None, int, str] | None:
     """The node, its agreements, its configuration version and its token, once.
 
     `proved` is the fingerprint of the key that signed the request, None for an
-    unsigned one.
+    unsigned one, and `accepted` that of the key Mender accepts for the node,
+    None when no signature could verify with it.
 
     Returns the node, how a registered node came to register again (None for a
     new one), the version the node now holds and its new bearer; or None when a
@@ -461,7 +466,7 @@ async def _write_registration(
             # Nothing of the node's is written: not its token, agreements,
             # contact, configuration or last_seen_at, which a held retry loop
             # would otherwise keep fresh.
-            await _hold(session, node, now, proved)
+            await _hold(session, node, now, proved, accepted)
             return None
         # node.status is deliberately left alone. A board an operator blocked or
         # retired comes back blocked or retired, since the detection handler

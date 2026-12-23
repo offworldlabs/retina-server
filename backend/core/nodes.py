@@ -426,10 +426,12 @@ class NodeReregisterHold(Base):
     """A registered node's attempts to register again that waited for an
     approval, one row per node.
 
-    `last_held_at` is the latest such attempt since the node last registered
-    that proved a key, or the latest of any while none has, and
-    `proved_key_fingerprint` the key it proved, null for none. Both are null
-    once the node registers. `last_mailed_at` is when its owner was last mailed
+    `last_held_at` is when the attempt kept here was made: the latest since the
+    node last registered, except that one that proved no key does not replace
+    one that proved the key Mender accepts now. `proved_key_fingerprint` is the
+    key it proved, null for none. Registering clears both. A release from
+    before the key was recorded clears the time alone, and a key without a time
+    counts for nothing. `last_mailed_at` is when its owner was last mailed
     about one; it outlives a registration, so the owner hears at most once per
     interval (services/reregistration.py, MAIL_INTERVAL_S).
     """
