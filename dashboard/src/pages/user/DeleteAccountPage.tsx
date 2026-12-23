@@ -145,15 +145,20 @@ export default function DeleteAccountPage() {
                 and its link keeps working. Opening the link later creates a new, separate account.
               </li>
               <li>
+                If you allowed one of your nodes to register again, or cancelled that, the node&rsquo;s record of it
+                keeps your email address and the account&rsquo;s internal ID.
+              </li>
+              <li>
                 Some records keep the account&rsquo;s internal ID. A node&rsquo;s history records which account renamed
                 it or switched its location between public and private, each radar you added records that you added it
                 and that you removed it, and a node records which account it last sent an offline alert to.
               </li>
               <li>
                 The administrators&rsquo; event log notes, by the account&rsquo;s internal ID, that the account was
-                deleted, which nodes it released and actions administrators took on it. If an administrator granted the
-                account data API access, the entry for that names your email address. The log keeps only a set number
-                of recent entries, so each of these is eventually replaced.
+                deleted, which nodes it released and actions administrators took on it. If an administrator granted
+                the account data API access, or you allowed one of your nodes to register again or cancelled that, the
+                entry for it names your email address. The log keeps only a set number of recent entries, so each of
+                these is eventually replaced.
               </li>
               <li>
                 A record of each email we sent you (the address, the subject and whether it was delivered, but not the
