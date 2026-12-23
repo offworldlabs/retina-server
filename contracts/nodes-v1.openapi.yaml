@@ -112,14 +112,14 @@ paths:
         4. the SHA-256 of the body, as 64 lowercase hex digits
 
         The hash is over the exact bytes sent, so serialise the body once, then hash and send those
-        bytes. For the node `ret1a2b3c4d` at Unix time 1790000000, with a body cut down for this
-        example to the 25 bytes `{"node_id":"ret1a2b3c4d"}`, the text to sign is
+        bytes. For the node `ret0a1b2c3d` at Unix time 1790000000, with a body cut down for this
+        example to the 25 bytes `{"node_id":"ret0a1b2c3d"}`, the text to sign is
 
         ```
         retina-node-registration-v1
-        ret1a2b3c4d
+        ret0a1b2c3d
         1790000000
-        3077f521fe744a75e83e38e1867532df891fda299d900548e9926ba294762e09
+        aaae71823b9e8b4306e7a3a0c5a9386838064e0a439dce3832eb69d490761add
         ```
 
         and the request carries both headers, the signature being a placeholder here:

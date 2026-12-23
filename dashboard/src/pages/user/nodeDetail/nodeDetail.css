@@ -127,3 +127,7 @@
 .node-reregistration [role="status"]:empty {
   margin-top: -12px;
 }
+
+.node-reregistration .notice {
+  margin-bottom: 0;
+}

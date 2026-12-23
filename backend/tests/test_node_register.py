@@ -451,9 +451,9 @@ def test_a_registration_signed_with_any_supported_key_is_accepted_and_the_key_re
     """Over the bytes sent, which here are laid out as no serialiser of the
     server's own would write them."""
     keys = {
-        "ret00000001": ed25519.Ed25519PrivateKey.generate(),
-        "ret00000002": rsa.generate_private_key(65537, 2048),
-        "ret00000003": ec.generate_private_key(ec.SECP256R1()),
+        "ret1a2b3c4d": ed25519.Ed25519PrivateKey.generate(),
+        "ret9f8e7d6c": rsa.generate_private_key(65537, 2048),
+        "ret2b3c4d5e": ec.generate_private_key(ec.SECP256R1()),
     }
     for node_id, key in keys.items():
         accepted_in_mender(node_id, _public_pem(key))
