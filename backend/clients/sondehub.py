@@ -326,8 +326,9 @@ async def follow(on_batch: Callable[[list[object]], None], keep_going: Callable[
         except ConnectionClosed as exc:
             _fail("closed", type(exc).__name__)
         try:
-            await ws.send(_DISCONNECT)
-        except ConnectionClosed:
+            async with asyncio.timeout(CLOSE_DEADLINE_S):  # a stuck socket must not hold up the close
+                await ws.send(_DISCONNECT)
+        except (ConnectionClosed, TimeoutError):
             pass
     finally:
         await ws.close()
