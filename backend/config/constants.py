@@ -897,8 +897,10 @@ SKY_SATELLITES_REFUSED_RETRY_S = 2 * 3600
 SKY_SATELLITES_FAILED_RETRY_S = 15 * 60
 SKY_SATELLITES_LEASE_S = SKY_SATELLITES_FAILED_RETRY_S
 # How long a request waits for this process's fetch when it has no copy it may serve:
-# nothing stored, or the stored one older than SKY_SATELLITES_UNAVAILABLE_S.
-SKY_SATELLITES_FIRST_WAIT_S = 10.0
+# nothing stored, or the stored one older than SKY_SATELLITES_UNAVAILABLE_S.  The app
+# gives up on a request after 10 s, so the answer has to leave before that; a slower
+# fetch still lands in the store for the next request.
+SKY_SATELLITES_FIRST_WAIT_S = 8.0
 # A stored copy older than STALE_S is served marked stale, and one older than
 # UNAVAILABLE_S is not served at all.
 SKY_SATELLITES_STALE_S = 4 * 3600
@@ -912,8 +914,9 @@ SKY_SATELLITES_UNAVAILABLE_S = 7 * 24 * 3600
 # SondeHub directly consider running a proxy/mirror of the data for your users".
 # The feed closes once nobody has asked for this long: no upstream traffic while nobody asks.
 SKY_BALLOONS_IDLE_S = 600
-# A request waits for a new connection's first batch until that connection is this old.
-SKY_BALLOONS_FIRST_WAIT_S = 10.0
+# A request waits for a new connection's first batch until that connection is this old,
+# inside the 10 s the app gives a request.
+SKY_BALLOONS_FIRST_WAIT_S = 8.0
 # A sonde whose last frame is older than this is no longer live: not served, and pruned.
 SKY_BALLOONS_LIVE_S = 30 * 60
 # Frames carry GPS time, which runs a few seconds ahead; one further ahead than this is refused.
@@ -955,8 +958,9 @@ SKY_LAUNCHES_RETRY_AFTER_CAP_S = 24 * 3600
 # which is waited out as a failure is.
 SKY_LAUNCHES_LEASE_S = 15 * 60
 # How long a request waits for this process's fetch when it has no copy it may serve:
-# nothing stored, or the stored one older than SKY_LAUNCHES_UNAVAILABLE_S.
-SKY_LAUNCHES_FIRST_WAIT_S = 10.0
+# nothing stored, or the stored one older than SKY_LAUNCHES_UNAVAILABLE_S.  Inside the
+# 10 s the app gives a request.
+SKY_LAUNCHES_FIRST_WAIT_S = 8.0
 # A stored copy older than SKY_LAUNCHES_STALE_S is served marked stale. One older than
 # SKY_LAUNCHES_UNAVAILABLE_S is not served at all: launch times slip, and a day-old list
 # would show launches that moved.

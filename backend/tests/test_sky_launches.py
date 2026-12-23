@@ -11,6 +11,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from clients import launch_library
+from config import constants
 from core.provider_snapshots import ProviderSnapshot
 from core.users import _set_sqlite_pragmas
 from routes import sky_objects as route
@@ -61,14 +62,16 @@ def _body(*results):
 
 
 class _Upstream:
-    """Launch Library 2 stand-in: counts requests and answers with `reply`."""
+    """Launch Library 2 stand-in: counts requests, answers with `reply`, holds them while `gate` is shut."""
 
     def __init__(self):
-        self.calls = 0
+        self.calls, self.gate = 0, None
         self.reply = lambda: httpx.Response(200, content=_body(_USSF_321, _LEIDOS_5))
 
-    def __call__(self, request):
+    async def __call__(self, request):
         self.calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
         return self.reply()
 
 
@@ -190,6 +193,16 @@ async def test_the_first_request_after_a_day_without_requests_waits_for_the_refr
     await _ask(world)
     answer = await _ask(world, timedelta(hours=25))
     assert (answer.available, answer.fetched_at, world.up.calls) == (True, "2026-12-12T13:45:56Z", 2)
+
+
+async def test_first_requests_share_one_slow_fetch_and_the_next_request_gets_its_launches(world, monkeypatch):
+    monkeypatch.setattr(constants, "SKY_LAUNCHES_FIRST_WAIT_S", 0.05)
+    world.up.gate = asyncio.Event()
+    answers = await asyncio.wait_for(asyncio.gather(*(sky_launches.launches() for _ in range(5))), 2)
+    assert [a.available for a in answers] == [False] * 5
+    world.up.gate.set()
+    await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+    assert ((await _ask(world)).available, world.up.calls) == (True, 1)
 
 
 URL = "/api/auth/me/sky/launches"
