@@ -115,6 +115,7 @@ export default function DeleteAccountPage() {
                 The push notification registrations of your devices, your notification settings and the nodes you
                 muted.
               </li>
+              <li>Your anomaly alert settings, the location kept for them, and the alerts sent to you.</li>
               <li>Sign-in links and email change links you have not used yet. They stop working.</li>
               <li>
                 Old email addresses you changed away from. Claim links for those addresses stop working, and claim
