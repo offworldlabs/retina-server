@@ -12,14 +12,21 @@ dead token against, so the revocation is asserted through `bearer_node`, which
 is the predicate every authenticated endpoint resolves through anyway.
 """
 
+import base64
+import hashlib
+import json
 import logging
 import sqlite3
+import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import HTTPException
 from sqlalchemy import create_engine, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -400,6 +407,86 @@ def test_an_unknown_device_raises_no_alert(node_client, unknown_in_mender, alert
 
     assert _register(node_client, UNKNOWN_ID).status_code == 403
     assert alerts == []
+
+
+# ── Signed registrations ─────────────────────────────────────────────────────
+
+
+def _public_pem(key) -> str:
+    return key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _signed(key, body: bytes, node_id: str = NODE_ID, offset_s: int = 0) -> list[tuple[str, str]]:
+    """The two headers of a registration signed `offset_s` from now, with the
+    text spelled out as the contract gives it rather than taken from the server."""
+    timestamp = str(int(time.time()) + offset_s)
+    text = f"retina-node-registration-v1\n{node_id}\n{timestamp}\n{hashlib.sha256(body).hexdigest()}".encode()
+    if isinstance(key, rsa.RSAPrivateKey):
+        signature = key.sign(text, padding.PKCS1v15(), hashes.SHA256())
+    elif isinstance(key, ec.EllipticCurvePrivateKey):
+        signature = key.sign(text, ec.ECDSA(hashes.SHA256()))
+    else:
+        signature = key.sign(text)
+    encoded = base64.b64encode(signature).decode()
+    return [("Retina-Node-Timestamp", timestamp), ("Retina-Node-Signature", f"v1={encoded}")]
+
+
+def _send(client, body: bytes, headers: list[tuple[str, str]]) -> httpx.Response:
+    headers = [("Content-Type", "application/json"), *headers]
+    return client.post("/v1/nodes/register", content=body, headers=headers)
+
+
+def test_a_registration_signed_with_any_supported_key_is_accepted(node_client, accepted_in_mender):
+    """Over the bytes sent, which here are laid out as no serialiser of the
+    server's own would write them."""
+    keys = {
+        "ret00000001": ed25519.Ed25519PrivateKey.generate(),
+        "ret00000002": rsa.generate_private_key(65537, 2048),
+        "ret00000003": ec.generate_private_key(ec.SECP256R1()),
+    }
+    for node_id, key in keys.items():
+        accepted_in_mender(node_id, _public_pem(key))
+        body = json.dumps(_body(node_id), indent=3, sort_keys=True).encode()
+
+        assert _send(node_client, body, _signed(key, body, node_id)).status_code == 200, type(key)
+
+
+def test_a_signature_that_does_not_verify_is_refused_and_registers_nothing(
+    node_client, accepted_in_mender, node_session, alerts
+):
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    body = json.dumps(_body()).encode()
+    timestamp, signature = _signed(key, body)
+    name, value = signature
+    # Refused before the configuration is looked at, which would answer 400.
+    invalid = json.dumps(_body(config={})).encode()
+    cases = {
+        "another key": (invalid, _signed(ed25519.Ed25519PrivateKey.generate(), invalid)),
+        "body changed after signing": (body + b" ", [timestamp, signature]),
+        "no timestamp": (body, [signature]),
+        "no signature": (body, [timestamp]),
+        "repeated header": (body, [timestamp, signature, signature]),
+        "malformed base64": (body, [timestamp, (name, value + "*")]),
+        "unknown version": (body, [timestamp, (name, value.replace("v1=", "v2=", 1))]),
+    }
+    for case, (sent, headers) in cases.items():
+        registration_limiter.reset()
+        response = _send(node_client, sent, headers)
+        assert (response.status_code, response.json()) == (403, {"error": "forbidden"}), case
+
+    assert _committed(node_session, "SELECT node_id FROM nodes") == []
+    assert alerts == []
+
+
+def test_a_signature_is_good_within_ten_minutes_of_the_servers_clock(node_client, accepted_in_mender):
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    body = json.dumps(_body()).encode()
+
+    # A few seconds of room on the side the test's own running time eats into.
+    for offset_s, status in ((-601, 403), (610, 403), (-590, 200)):
+        assert _send(node_client, body, _signed(key, body, offset_s=offset_s)).status_code == status, offset_s
 
 
 # ── The two orderings ────────────────────────────────────────────────────────

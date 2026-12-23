@@ -20,6 +20,7 @@ Public:
 
 - MAIL_INTERVAL_S: the shortest time between two mails to a node's owner about
   its held attempts.
+- setting(name, default, parse, usable): one environment setting, read as above.
 - quiet_s(), approval_ttl_s(): the two settings, in seconds.
 - verified_owner(session, node_id): the verified owner's account id, or None.
 - open_approval(session, node_id, now): the approval a registration of the node
@@ -68,6 +69,7 @@ __all__ = [
     "open_approval",
     "quiet_s",
     "registered",
+    "setting",
     "status",
     "verified_owner",
 ]
@@ -88,7 +90,7 @@ _MAX_S = 100_000 * 86_400
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 
-def _setting[T](name: str, default: str, parse: Callable[[str], T], usable: Callable[[T], bool]) -> T:
+def setting[T](name: str, default: str, parse: Callable[[str], T], usable: Callable[[T], bool]) -> T:
     """The environment variable `name` parsed, or `default` parsed when it is
     unset or blank, and with a warning when it does not parse or is not usable.
 
@@ -111,12 +113,12 @@ def _setting[T](name: str, default: str, parse: Callable[[str], T], usable: Call
 def quiet_s() -> int:
     """How long nothing may have been heard from a node with no verified owner
     before it registers again without an approval."""
-    return _setting("REREGISTER_QUIET_S", "7200", int, lambda v: 0 <= v <= _MAX_S)
+    return setting("REREGISTER_QUIET_S", "7200", int, lambda v: 0 <= v <= _MAX_S)
 
 
 def approval_ttl_s() -> int:
     """How long an approval stays good after it is given."""
-    return _setting("REREGISTER_APPROVAL_TTL_S", "86400", int, lambda v: 60 <= v <= _MAX_S)
+    return setting("REREGISTER_APPROVAL_TTL_S", "86400", int, lambda v: 60 <= v <= _MAX_S)
 
 
 # ── Owner and approvals ───────────────────────────────────────────────────────

@@ -14,7 +14,9 @@ of it would turn the difference between 400 and 403 into an oracle for which
 node identities exist, which is the whole reason every refusal here shares one
 body. `RegisterRequest.config` is untyped for the same reason: a Pydantic model
 would 422 ahead of the handler and reintroduce the oracle from the framework
-side.
+side. A signature is checked between the two (services/registration_proof.py): one
+that does not verify is refused like an identity that did not resolve, whatever
+the configuration says.
 
 The endpoint is unauthenticated. A node_id that is new registers once Mender
 has accepted it. One that is registered already registers again only with an
@@ -25,10 +27,12 @@ every refusal shares, nothing about the node changes, and a verified owner is
 mailed a link to the node's page, at most once every 6 hours.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from fastapi.openapi.models import ParameterInType
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,7 +47,7 @@ from routes.node_responses import (
     TOO_LARGE,
 )
 from routes.node_schemas import Agreements, ErrorBody, RegisterRequest, RegisterResponse
-from services import mail_outbox, publication, reregistration
+from services import mail_outbox, publication, registration_proof, reregistration
 from services.mender import MenderUnreachable, lookup_device
 from services.node_auth import mint_node_ref, mint_token, revoke_tokens
 from services.node_config import ConfigInvalid, validate_config
@@ -52,6 +56,8 @@ from services.node_contact_store import delete_contact
 from services.node_pipeline import register_with_pipeline
 from services.node_rate_limits import Refusal, registration_limiter
 from services.node_refusals import REFUSAL_BODY, refusal_retry_after
+
+logger = logging.getLogger(__name__)
 
 # No security dependency, so the generated operation carries no `security` and
 # says for itself that it is unauthenticated. Tag as in the sibling modules.
@@ -75,7 +81,8 @@ def _render(refusal: Refusal) -> JSONResponse:
 
 
 def _refuse() -> JSONResponse:
-    """Unknown device, not yet accepted, and Mender unreachable, identically."""
+    """Unknown device, not yet accepted, Mender unreachable, and a signature
+    that does not verify, identically."""
     return _render(Refusal(403, dict(REFUSAL_BODY), refusal_retry_after()))
 
 
@@ -110,12 +117,66 @@ The node must be enrolled with and accepted by Mender before it registers. The s
 Mender directly, while the request is open, so a node registering in the gap between
 enrolling and being accepted is refused and must retry.
 
+## Signing the registration
+
+A node signs every registration it sends with its device key, the private key whose public
+half it enrolled with. The signature is over four lines of ASCII, joined by single line feeds
+with none after the last:
+
+1. `retina-node-registration-v1`
+2. the `node_id`, as in the body
+3. the `Retina-Node-Timestamp` header, exactly as sent
+4. the SHA-256 of the body, as 64 lowercase hex digits
+
+The hash is over the exact bytes sent, so serialise the body once, then hash and send those
+bytes. For the node `ret1a2b3c4d` at Unix time 1790000000, with a body cut down for this
+example to the 25 bytes `{"node_id":"ret1a2b3c4d"}`, the text to sign is
+
+```
+retina-node-registration-v1
+ret1a2b3c4d
+1790000000
+3077f521fe744a75e83e38e1867532df891fda299d900548e9926ba294762e09
+```
+
+and the request carries both headers, the signature being a placeholder here:
+
+```
+Retina-Node-Timestamp: 1790000000
+Retina-Node-Signature: v1=c2hvcnRlbmVkIGZvciB0aGUgZXhhbXBsZQ==
+```
+
+The timestamp is Unix time in whole seconds, 1 to 12 digits. The signature header is `v1=`
+followed by the signature in standard base64 with padding. The key's type says how to sign:
+
+| Key | Signature |
+|---|---|
+| Ed25519 | Ed25519 over the text itself, not prehashed |
+| ECDSA P-256 | ECDSA with SHA-256, DER-encoded |
+| RSA, 2048 to 4096 bits | PKCS#1 v1.5 with SHA-256 |
+
+The type is not named on the wire: the server takes it from the key it holds for the node.
+A key of any other type or size is not usable.
+
+Send both headers or neither. When either is there, anything other than one well-formed value
+of each with a signature that verifies is refused, with the same `403` as every failure below.
+
+The timestamp has to be within 10 minutes of the server's clock, by default. Use the server's
+time rather than the board's, which may not be set yet: the `Date` header of its last answer
+plus the time since. Before any answer there is only the board's clock. If that is wrong the
+first attempt is refused, and the `Date` on the refusal gets the next one in. Sign each
+attempt anew.
+
+A node without a usable key registers without the headers. A server may be set to require
+them, and once a node has registered with a signature it always needs one.
+
 ## Failure handling
 
 Registration failures are deliberately opaque: unknown device, device not yet accepted by
-Mender, a registered node not yet allowed to register again, and an identity in cooldown all
-answer the same `403`, at the same latency, with the same `Retry-After`. Rate limiting
-answers it too. Each response carries `x-retry`, which is the field to act on.
+Mender, a signature that does not verify or is missing where one is needed, a registered node
+not yet allowed to register again, and an identity in cooldown all answer the same `403`, at
+the same latency, with the same `Retry-After`. Rate limiting answers it too. Each response
+carries `x-retry`, which is the field to act on.
 
 Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
 handful of attempts in its lifetime. One waiting to be allowed to register again can use
@@ -130,10 +191,37 @@ A reflashed board comes back with the same `node_id`, a new Mender keypair and n
 the node's page in the dashboard, or an administrator has, or, for a node with no verified
 owner, once nothing has been heard from it for a while. Until then it gets the same `403`,
 and its verified owner, if it has one, is told by mail that it tried, at most once every
-6 hours. Registering again revokes the previous token.
+6 hours. An approval given after a signed attempt admits only the key that signed it, and a
+signature does not replace the approval. Registering again revokes the previous token.
 There is nothing to build for it, but it is worth knowing when a reflashed board sits in a
 retry loop and the logs say nothing useful: it is waiting for that approval.
 """
+
+
+# Declared here rather than as handler parameters, so FastAPI publishes them and
+# never validates them: every fault in them is the shared 403, not a 400. `in` is
+# the enum member because FastAPI, given the plain string, publishes the whole
+# operation in another key order than its siblings.
+_SIGNATURE_PARAMETERS: list[dict[str, Any]] = [
+    {
+        "name": registration_proof.TIMESTAMP_HEADER,
+        "in": ParameterInType.header,
+        "required": False,
+        "description": "When the registration was signed, as Unix time in whole seconds. Sent with "
+        "`Retina-Node-Signature` or not at all.",
+        "schema": {"type": "string", "pattern": "^[0-9]{1,12}$", "maxLength": 12},
+        "example": "1790000000",
+    },
+    {
+        "name": registration_proof.SIGNATURE_HEADER,
+        "in": ParameterInType.header,
+        "required": False,
+        "description": "`v1=` and the signature by the node's device key, in standard base64 with "
+        "padding. The operation's description says what is signed and how.",
+        "schema": {"type": "string", "pattern": "^v1=[A-Za-z0-9+/]+={0,2}$", "maxLength": 1024},
+        "example": "v1=c2hvcnRlbmVkIGZvciB0aGUgZXhhbXBsZQ==",
+    },
+]
 
 
 # response_model rather than inference from the return annotation: FastAPI
@@ -159,12 +247,14 @@ retry loop and the logs say nothing useful: it is waiting for that approval.
     response_description="Registered. Store the token, cache `node_ref`, and move on to heartbeat and detections.",
     operation_id="registerNode",
     openapi_extra={
+        "parameters": _SIGNATURE_PARAMETERS,
         "x-cadence": "once per node lifetime, plus operator reactivation",
         "x-max-body-bytes": NODE_BODY_LIMITS["/v1/nodes/register"],
     },
 )
 async def register_node(
     request: RegisterRequest,
+    http_request: Request,
     session: AsyncSession = Depends(get_async_session),
 ) -> RegisterResponse | JSONResponse:
     # Resolved at call time rather than bound at import, so a test's patch of
@@ -206,6 +296,19 @@ async def register_node(
     # "ambiguous": refused here like any device not accepted, without the
     # alert, since it blocks this node and not the fleet.
     if device is None or device.auth_status != "accepted":
+        return _refuse()
+
+    # Over the bytes as received: the model serialised again need not be them.
+    try:
+        registration_proof.verify(
+            http_request.headers,
+            await http_request.body(),
+            request.node_id,
+            device.auth_set_pubkey,
+            datetime.now(UTC),
+        )
+    except registration_proof.ProofRejected as exc:
+        logger.warning("registration of %s refused: %s", request.node_id, exc)
         return _refuse()
 
     # Identity has resolved, so a 400 is now safe to return.
