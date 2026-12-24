@@ -139,7 +139,10 @@ export default function DeleteAccountPage() {
                 Contact details entered on a node itself during its setup belong to the node, not to your account. They
                 stay with the node until it is set up again or retired.
               </li>
-              <li>A name you gave one of your nodes stays stored with it, shown to nobody, until its next owner names it.</li>
+              <li>
+                A name you gave one of your nodes stays stored with it, with the account&rsquo;s internal ID, shown to
+                nobody, until its next owner names it.
+              </li>
               <li>
                 If a node asked you by email to claim it, that request belongs to the node, so it keeps your address
                 and its link keeps working. Opening the link later creates a new, separate account.

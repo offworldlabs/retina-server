@@ -12,6 +12,7 @@ link minted before the deletion signs nobody in after it.
 """
 
 import asyncio
+import re
 import sqlite3
 import time
 from collections import deque
@@ -42,11 +43,12 @@ from core.users import (
     async_session_maker,
 )
 from routes import admin
-from services import accounts, blah2_poller, claim_links, node_auth, node_claiming, push_preferences
+from services import account_email, accounts, blah2_poller, claim_links, node_auth, node_claiming, push_preferences
+from services.mail_outbox import run_once
 from services.node_claim_store import put_challenge, set_claim_address
 from services.node_claiming import ClaimOutcome, complete_claim
 from services.polled_radars import create_polled_radar
-from tests.claim_mail_helpers import configure_mail
+from tests.claim_mail_helpers import Transport, configure_mail
 from tests.owner_helpers import real_sessions
 from tests.ownership_helpers import get_node_owner, own_registered_node, register_node_row
 from tests.test_polled_radars import _args as _radar_args
@@ -481,6 +483,17 @@ class TestWhatGoes:
         assert statuses == {NODES[0]: "cancelled", NODES[1]: "queued", NODES[2]: "queued"}
         assert await claim_links.peek(own) is not None
         assert await claim_links.peek(bobs) is not None
+
+    async def test_the_used_links_of_every_address_it_had_go_with_it(self, client, claim_mail):
+        claimed = await _claim_link(ADA, NODES[0])
+        cookie = _set_cookies(client.post("/api/auth/claim/consume", json={"token": claimed}))[0].value
+        await account_email.request_change(await _id_of(), NEW)
+        transport = Transport()
+        await run_once(owner="test-worker", transport=transport)
+        await account_email.confirm(re.findall(r"/auth/email/([\w-]+)", transport.sent[0].text)[0])
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 1}
+        assert [(link.email, link.intent) for link in await _rows(MagicLink)] == []
 
     async def test_a_node_whose_challenge_is_another_link_by_now_keeps_it(self, client, claim_mail):
         """Only a challenge still naming a link that dies goes with it. A node
