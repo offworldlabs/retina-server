@@ -3,11 +3,11 @@
 import asyncio
 import time
 
-import orjson
 import pytest
 
 from core import state
 from services.tasks.aircraft_flush import _flush_once
+from services.tasks.analytics_refresh import _refresh_analytics_and_nodes
 from tests.route_helpers import entitled_key_headers
 
 # ── Health ────────────────────────────────────────────────────────────────────
@@ -290,20 +290,23 @@ class TestArchiveAPI:
 def test_a_key_is_served_the_real_nodes_and_their_aircraft_alone(client):
     """Internal access (the suite's anonymous administrator) sees the synthetic
     node beside the real ones; a key does not, and the counts are its own."""
-    for node_id, synthetic in (("test-real-1", False), ("synth-node-1", True)):
-        state.connected_nodes[node_id] = {"is_synthetic": synthetic, "status": "active"}
-    real = {
-        "test-real-1": {"status": "active", "is_synthetic": False},
-        "test-real-2": {"status": "disconnected", "is_synthetic": False},
-    }
-    listing = {"nodes": {**real, "synth-node-1": {"status": "active", "is_synthetic": True}}}
-    state.latest_nodes_bytes = orjson.dumps({**listing, "connected": 2, "total": 3, "synthetic": 1})
+    for node_id, synthetic, status in (
+        ("test-real-1", False, "active"),
+        ("test-real-2", False, "disconnected"),
+        ("synth-node-1", True, "active"),
+    ):
+        state.connected_nodes[node_id] = {"is_synthetic": synthetic, "status": status}
+    # The app's own refresh, which also runs in the background under this client
+    # and would replace a listing written by hand before it is read.
+    _refresh_analytics_and_nodes()
     _flush_once(
         {"aircraft": [{"hex": "REAL01", "node_id": "test-real-1"}, {"hex": "SYNTH01", "node_id": "synth-node-1"}]}
     )
     key = asyncio.run(entitled_key_headers("analyst@example.com"))
 
-    assert client.get("/api/radar/nodes").json()["total"] == 3
+    listing = client.get("/api/radar/nodes").json()
+    assert (listing["connected"], listing["total"], listing["synthetic"]) == (2, 3, 1)
+    real = {node_id: listing["nodes"][node_id] for node_id in ("test-real-1", "test-real-2")}
     keyed = client.get("/api/radar/nodes", headers=key).json()
     assert keyed == {"nodes": real, "connected": 1, "total": 2, "synthetic": 0}
     feed = "/api/radar/data/aircraft.json"
