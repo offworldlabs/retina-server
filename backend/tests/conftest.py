@@ -136,15 +136,16 @@ for _name in STORE_ENV_NAMES:
 
 @pytest.fixture(autouse=True)
 def _clean_db():
-    """Truncate auth, node and Mender mirror tables before each test.
+    """Truncate auth, push, alert, node and Mender mirror tables before each test.
 
     asyncio.run() leaves no current event loop behind, so a sync test cannot
     call asyncio.get_event_loop(). Async tests get theirs from pytest-asyncio.
     """
     from sqlalchemy import delete
 
-    # Importing the mirror models also registers their tables for
-    # create_db_and_tables below.
+    # Importing the mirror, push and alert models also registers their tables
+    # for create_db_and_tables below.
+    from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertObject, AnomalyAlertSetting
     from core.mender_mirror import MenderDevice, MenderSyncState
     from core.nodes import (
         Node,
@@ -157,6 +158,14 @@ def _clean_db():
         NodeToken,
         PolledRadar,
         PolledRadarEndpointHistory,
+    )
+    from core.push import (
+        NodePushEpisode,
+        NodePushMute,
+        NotificationPreference,
+        PushLease,
+        PushTicket,
+        PushToken,
     )
     from core.users import (
         MagicLink,
@@ -171,6 +180,21 @@ def _clean_db():
         await create_db_and_tables()
         async with async_session_maker() as session:
             await session.execute(delete(MagicLink))
+            # Push rows before the sessions, accounts and nodes they hang off,
+            # and tickets before the tokens they were sent to.
+            await session.execute(delete(PushTicket))
+            await session.execute(delete(PushToken))
+            await session.execute(delete(NotificationPreference))
+            await session.execute(delete(NodePushMute))
+            await session.execute(delete(NodePushEpisode))
+            # A lease left behind would keep the next test's watcher out until it expired.
+            await session.execute(delete(PushLease))
+            # Alert rows before the sessions and accounts they hang off. An
+            # object's episode left behind would carry into the next test.
+            await session.execute(delete(AnomalyAlert))
+            await session.execute(delete(AnomalyAlertLocation))
+            await session.execute(delete(AnomalyAlertSetting))
+            await session.execute(delete(AnomalyAlertObject))
             # Sessions and retired cookies before the accounts they belong to,
             # as the node tables below go before nodes.
             await session.execute(delete(UserSession))
@@ -492,10 +516,11 @@ def node_client(node_session):
 
 @pytest.fixture
 def accepted_in_mender(monkeypatch):
-    """accepted_in_mender(node_id): Mender knows the node and has accepted it."""
+    """accepted_in_mender(node_id): Mender knows the node and has accepted it,
+    with the public key given as a PEM where the test signs with its other half."""
 
-    def _accept(node_id: str) -> None:
-        auth_set = {"id": "as-1", "status": "accepted", "pubkey": _MENDER_PUBKEY}
+    def _accept(node_id: str, pubkey: str = _MENDER_PUBKEY) -> None:
+        auth_set = {"id": "as-1", "status": "accepted", "pubkey": pubkey}
         _serve_mender_devices(monkeypatch, [_mender_device(node_id, "accepted", [auth_set])])
 
     return _accept

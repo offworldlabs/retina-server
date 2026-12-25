@@ -560,6 +560,14 @@ the way back is a redeploy of the release that still has the api code plus a new
 
 ## Registering a node again
 
+A node signs its registration with its device key. The server checks the
+signature against the key Mender accepts for the node at that moment, and stores
+that key's fingerprint with the node. Once a node has registered with a
+signature, an unsigned registration for it is refused. With
+`NODE_REGISTER_PROOF_REQUIRED` on, every unsigned registration is refused, new
+ids included. A signature that does not verify is always refused, and a valid
+one does not replace the approval below.
+
 A new `node_id` registers as usual. One that is already registered, a reflashed
 board for example, registers again in two cases:
 
@@ -578,27 +586,95 @@ Allowing again replaces it with a fresh one, and it can be cancelled. An owner's
 approval stops counting if the node changes hands. Allow and cancel are logged as
 events in the admin console.
 
+An approval given while a signed attempt is held admits only the key that attempt
+proved. Any other attempt is still held and the approval stays open. An approval
+given beforehand, or after an unsigned attempt, admits the first attempt that may
+register. If the node has tried again with another key since the page was loaded,
+allowing answers with a message and shows the new attempt: look, and press again.
+
 Held attempts count against the registration limit of 5 an hour and 20 a day per
 `node_id`. Allowing a node gives it that allowance back, so a board that kept
-retrying gets in at its next attempt, within about 6 minutes. An owner who
-expects to reflash a node can also allow it beforehand.
+retrying gets in at its next attempt the approval admits, within about 6
+minutes. An owner who expects to reflash a node can also allow it beforehand.
 
-A held attempt on a node with a verified owner also mails the owner a link to the
-node's page, at most once per node every 6 hours.
+The node's page and the admin console show the time of the held attempt, and
+whether it proved the earlier key, a new one (as after a reflash) or none (as
+with older node software). A signed attempt stays shown when an unsigned one
+follows it, but only while its key is the one Mender accepts; a later signed one
+replaces it.
+
+The page also says when the open approval is for an earlier attempt than the one
+shown; allowing again covers the shown one. It says too when the node has to
+prove its key first, which takes updating its software to a release that signs.
+
+A held attempt also mails the node's verified owner a link to the node's page, at
+most once per node every 6 hours, but only when an approval could let that
+attempt in. An unsigned attempt refused for want of a signature mails nobody.
 
 The `registration_held` alert fires on a held attempt, and again when the node
 does register, saying whether that was by owner approval, admin approval or
-quiet. The alert cooldown is per type, not per node, so not every attempt reaches
-the channel. The node's page shows the time of the latest held one.
+quiet. For an unsigned attempt refused for want of a signature its text says
+`asked to register again without proving its key; held`. The alert cooldown is
+per type, not per node, so not every attempt reaches the channel. An unsigned
+attempt for a new id, with the requirement on, leaves only the log line, and so
+does a signature that does not verify.
 
-Both settings go in `backend/.env`:
+These settings go in `backend/.env`; `docker compose up -d server` applies a
+change, `docker compose restart` does not:
 
 | Setting | Default | Allowed |
 |---|---|---|
 | `REREGISTER_QUIET_S` | 7200 (2 hours) | 0 to 8640000000 (100000 days) |
 | `REREGISTER_APPROVAL_TTL_S` | 86400 (24 hours) | 60 to 8640000000 (100000 days) |
+| `NODE_REGISTER_PROOF_REQUIRED` | false | true or false |
+| `NODE_REGISTER_PROOF_WINDOW_S` | 600 (10 minutes) | 60 to 86400 |
 
-An invalid value logs a warning and the default is used.
+The last is how far a signature's time may be from the server's clock. An invalid
+value logs a warning and the default is used.
+
+### Requiring signed registrations
+
+1. Deploy the server with `NODE_REGISTER_PROOF_REQUIRED` off. Nodes that do not
+   sign register as before.
+2. Release the `retina-telemetry` that signs in a `retina-node` stack release.
+3. Wait until every node runs that release or a later one. The heartbeat's
+   `versions.retina_node`, listed by `adm /api/admin/node-reports`, stays empty:
+   a node has nowhere to read it from. Ask Mender, where a device's inventory
+   has it as `data-docker.mender-docker-compose.retina-node.version`. In
+   node-infra, `mender-auto-accept/rollout_report.py --retina-node <release>`
+   prints it as `stack=` for each accepted node (one page, at most 100 devices).
+   Go by that column: the verdict also weighs the OS, and does not compare a
+   `-dev` build with the release.
+4. Set `NODE_REGISTER_PROOF_REQUIRED=true` and `docker compose up -d server`.
+
+From then on a node on older software cannot register at all, neither new nor
+again, while its present token keeps working. Setting it to `false` again is the
+way back, though a node that has already signed goes on needing a signature.
+
+### Why a node's registration is refused
+
+A refusal over the signature is logged with its reason:
+
+```bash
+docker compose logs server | grep 'registration of .* refused'
+```
+
+| Reason in the line | What it means | What to do |
+|---|---|---|
+| `not signed, and a signature is required` | No signature, from a node that has signed before or with the requirement on | Update the node's stack release. On a release that signs, the node could not use its device key: `errors` in its `/data/retina-telemetry/status.json` says why |
+| `Retina-Node-Timestamp is more than <n> s from the server's clock` | The node's clock is off | Nothing: the node corrects it at its next attempt. If many nodes keep getting this, check the server's clock |
+| `the signature does not verify with the key held for the node` | The node signed with another key than the one the server holds, or the request changed on the way | In Mender, the node's accepted key must be the one the board has now; after a reflash the new one has to be accepted. In `mirror` mode a new acceptance takes up to one push to arrive |
+| `no key is held for the node`, `the key held for the node cannot be read`, `the key held for the node is of a type or size that is not supported` | The accepted key is missing or unusable | Look at the node's accepted key in Mender, and in `mirror` mode at what the mirror holds (see "Mender mirror"). Ed25519, ECDSA P-256 and RSA of 2048 to 4096 bits work |
+| `... headers instead of one`, `... is empty or too long`, `... is not 1 to 12 digits`, `... is of an unknown version`, `... is not base64` | A signature header is malformed or missing its pair | Look for a fault in the node's software, or something on the way that changes headers. An unknown version can mean the node is newer than the server |
+
+A refusal with no such line has another cause, for example a device Mender has
+not accepted, the registration limit or a held attempt. Refused attempts count
+against that limit, so a node whose cause is fixed can take a while to get in.
+
+An approval does not let in a node whose signed attempt is held and that has
+since gone back to software that does not sign, with the same key: the approval
+is tied to that key. No line is logged for it. The node registers once it runs a
+release that signs.
 
 ---
 
@@ -1543,7 +1619,9 @@ the Feature gates table in [`architecture.md`](architecture.md). To flip one:
 edit `backend/.env`, then `docker compose up -d` (env-only, no `--build`).
 Standard rollout is `shadow` first: shadow counters accumulate in
 `/api/test/solver-stats` (`fov`, `claiming`, `consensus` blocks) without the
-stage binding; flip to `active` only after the shadow soak looks sane. Read it
+stage binding; flip to `active` only after the shadow soak looks sane.
+`SOLVER_CROSSCHECK_MODE` has only `off` and `shadow`: its `crosscheck` block
+is read to set its gates, not to bind it. Read it
 on the admin host, where Cloudflare Access signs you in
 (`admin.retina.fm/api/test/solver-stats`), or on the droplet with
 `tst /api/test/solver-stats`.
@@ -2124,6 +2202,12 @@ They work again once the account is entitled.
 Defaults: contributor 60 requests a minute, 2 streams, 86,400 s of history;
 customer 600, 10, 604,800. Read and change them on `/app/backend/data/users.db`.
 No restart is needed.
+
+A tier's requests and streams are counted per account, not per key: all of an
+account's keys spend one allowance between them, and its signed-in sessions
+(the dashboard) another of the same size. An account holds at most 20 keys
+that are not revoked (`MAX_LIVE_KEYS`, `backend/services/api_keys.py`); one
+more is refused with a 409 until one is revoked.
 
 ```bash
 cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'

@@ -96,6 +96,7 @@ from routes.admin_infrastructure import router as admin_infrastructure_router
 from routes.admin_polled_radars import router as admin_polled_radars_router
 from routes.adsb_archive import router as adsb_archive_router
 from routes.analytics import router as analytics_router
+from routes.anomaly_alerts import router as anomaly_alerts_router
 from routes.api_keys import router as api_keys_router
 from routes.archive import router as archive_router
 from routes.auth import router as auth_router
@@ -118,11 +119,15 @@ from routes.registry_sync import receiving_enabled as registry_receiving_enabled
 from routes.registry_sync import router as registry_sync_router
 from routes.sim_ingest import router as sim_ingest_router
 from routes.sim_ingest import synthetic_fleet_enabled
+from routes.sky_aircraft import router as sky_aircraft_router
 from routes.stats import router as stats_router
 from routes.streaming import router as streaming_router
 from routes.test import router as test_router
 from routes.tracks_archive import router as tracks_archive_router
+from routes.well_known import router as well_known_router
 from services import (
+    anomaly_alert_config,
+    anomaly_alert_watcher,
     blah2_poller,
     detection_mirror,
     mail_events,
@@ -130,7 +135,10 @@ from services import (
     node_activity,
     performance_store,
     publication,
+    push_config,
+    push_watcher,
     registry_mirror,
+    sky_aircraft,
 )
 from services.alerting import log_destination
 from services.archive_rate_limit import RATE_LIMITED_RESPONSES, limit_archive_read
@@ -387,6 +395,14 @@ async def lifespan(app: FastAPI):
                 _snapshot_loop,
             ):
                 tasks.append(asyncio.create_task(task_fn()))
+            # Not started at all with PUSH_NOTIFICATIONS_ENABLED off, so nothing is read, written or sent.
+            if push_config.enabled():
+                tasks.append(asyncio.create_task(push_watcher.watch_task()))
+            # Not started unless alerts are active; otherwise no account's live location or alert is kept.
+            if anomaly_alert_config.active():
+                tasks.append(asyncio.create_task(anomaly_alert_watcher.watch_task()))
+            else:
+                await anomaly_alert_watcher.purge_inactive()
             tasks.append(asyncio.create_task(aircraft_flush_task(radar_pipeline)))
             # One owned executor per shard preserves each node's frame ordering
             # while letting different shards process concurrently.
@@ -465,6 +481,11 @@ async def lifespan(app: FastAPI):
                 await digitalocean.aclose()
             except Exception:
                 logging.exception("DigitalOcean client shutdown failed")
+            try:
+                await sky_aircraft.aclose()
+            except Exception as exc:
+                # The class alone: an engine error can carry a position it was asked about.
+                logging.error("Sky aircraft client shutdown failed: %s", type(exc).__name__)
             try:
                 if quiescent:
                     state.node_analytics.save_coverage_maps()
@@ -602,6 +623,8 @@ for router in (
     api_keys_router,
     account_router,
     owner_router,
+    anomaly_alerts_router,
+    sky_aircraft_router,
     admin_router,
     admin_access_router,
     admin_infrastructure_router,
@@ -613,6 +636,7 @@ for router in (
     nodes_router,
     mender_sync_router,
     reference_router,
+    well_known_router,
 ):
     app.include_router(router)
 

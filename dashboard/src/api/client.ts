@@ -343,8 +343,13 @@ export const api = {
   // resolves the status as it then stands.
   myNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
     request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`),
-  allowMyNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
-    request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`, { method: "POST" }),
+  // heldKey is the status's held_key as the page showed it; 409 once the key of
+  // the held attempt has changed since.
+  allowMyNodeReregistration: (nodeId: string, heldKey: string | null): Promise<ReregistrationStatus> =>
+    request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`, {
+      method: "POST",
+      body: JSON.stringify({ held_key: heldKey }),
+    }),
   cancelMyNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
     request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`, { method: "DELETE" }),
 
@@ -601,8 +606,11 @@ export const api = {
   // "Node not found" for an unregistered id.
   adminNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
     request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`),
-  allowAdminNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
-    request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`, { method: "POST" }),
+  allowAdminNodeReregistration: (nodeId: string, heldKey: string | null): Promise<ReregistrationStatus> =>
+    request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`, {
+      method: "POST",
+      body: JSON.stringify({ held_key: heldKey }),
+    }),
   cancelAdminNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
     request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`, { method: "DELETE" }),
 

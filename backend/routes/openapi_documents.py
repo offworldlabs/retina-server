@@ -81,13 +81,15 @@ A refused request answers with `{"detail": {"reason", "message"}}`:
 - `403`: `not_entitled`, `lapsed` or `grant_ended`.
 - `429`: `rate_limited`, with `Retry-After`, `X-RateLimit-Limit`,
   `X-RateLimit-Remaining` and `X-RateLimit-Reset` headers; or `stream_limit`,
-  when more streams are open than the key's tier allows.
+  when more streams are open than the account's tier allows.
 
 ## Limits
 
-Limits are per key and set by its tier: requests per minute, and concurrent
+Limits are per account and set by its tier: requests per minute, and concurrent
 streams (`/api/v1/stream`, `/api/radar/stream`, `/ws/v1/aircraft` and `/ws/aircraft`
-each hold one while open).
+each hold one while open). All of an account's keys count against the same
+limits, so another key adds no allowance. Calls on the account's session
+cookie are counted apart from its keys'.
 
 ## Live filters
 
