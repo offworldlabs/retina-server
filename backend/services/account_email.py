@@ -32,6 +32,9 @@ since a taken one never fills up.
 A deactivated account's address does not change: a request for one is
 refused before anything is spent, and its link would not confirm either.
 
+While the review sign-in is on, the account it opens cannot change its own
+address (_is_review_account). An administrator still can.
+
 Every mail goes through the outbox in the transaction that makes it necessary
 (services/mail_outbox.py): the confirmation to the new address, the notice to
 the old one, which does not say where the account went, and the notice to an
@@ -40,6 +43,7 @@ address another account already has, which does not say who asked.
 
 import logging
 import math
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -68,7 +72,7 @@ from core.users import (
     forwarding_address,
     normalise_email,
 )
-from services import claim_links, mail, mail_outbox, mail_templates
+from services import claim_links, mail, mail_outbox, mail_templates, review_setting
 from services.email_address import MAX_ADDRESS_LENGTH, is_address
 from services.node_claim_store import drop_challenge, read_challenge
 from services.node_rate_limits import CLAIM_LIMITS, _counter_key, _spend
@@ -99,6 +103,7 @@ _UNAVAILABLE = "Changing the address by email is unavailable"
 _NO_ACCOUNT = "User not found"
 _DEACTIVATED = "Account is deactivated"
 _NOT_SIGNED_IN = "Not authenticated"
+_REVIEW_ACCOUNT = "This account is used for app reviews, so its address cannot be changed"
 
 # Sign-in's own grammar (routes/auth.py, MagicLinkRequest), since the new
 # address is what the account signs in with from now on.
@@ -139,6 +144,17 @@ def _deactivated(*, by_account: bool) -> Refused:
     console ends the session.
     """
     return Refused(401, _NOT_SIGNED_IN) if by_account else Refused(409, _DEACTIVATED)
+
+
+def _is_review_account(email: str) -> bool:
+    """Whether an account at `email` is the one the review sign-in opens now
+    (services/review_sign_in.py).
+
+    Whoever a store sends signs in to that account by its address. A change
+    would retire the address, which the review sign-in refuses, so one reviewer
+    asking for it would keep out everyone sent after them.
+    """
+    return normalise_email(email) == review_setting.address_in_use(os.environ)
 
 
 def _account_id(user_id: str | uuid.UUID) -> uuid.UUID | None:
@@ -210,9 +226,10 @@ async def request_change(user_id: str | uuid.UUID, email: str, *, by_account: bo
     change it had waiting. Raises Refused for every answer but that.
 
     404 for an account that does not exist; 409 for one that is deactivated,
-    or 401 asked `by_account` (_deactivated); 503 when no mail can leave,
-    asked before anything is written; 400 for something that is not an
-    address, or that is the account's address already; 429 past the limits.
+    or 401 asked `by_account` (_deactivated); 409 for the review account asked
+    `by_account` (_is_review_account); 503 when no mail can leave, asked
+    before anything is written; 400 for something that is not an address, or
+    that is the account's address already; 429 past the limits.
     One of the account's own retired addresses is free to it.
 
     Another account's address, current or retired, is 409 for an
@@ -251,6 +268,8 @@ async def request_change(user_id: str | uuid.UUID, email: str, *, by_account: bo
             raise Refused(404, _NO_ACCOUNT)
         if not account.is_active:
             raise _deactivated(by_account=by_account)
+        if by_account and _is_review_account(account.email):
+            raise Refused(409, _REVIEW_ACCOUNT)
         # About this deployment, not about the address. The link is built on
         # the one reading of HOST_APP taken here.
         reason = mail_outbox.unavailable()
@@ -308,6 +327,9 @@ async def _hold(session: AsyncSession, account_id: uuid.UUID, address: str, *, b
     # Deactivated since it was read, which a confirmation would refuse anyway.
     if not active:
         raise _deactivated(by_account=by_account)
+    # Moved to the review address since it was read.
+    if by_account and _is_review_account(current):
+        raise Refused(409, _REVIEW_ACCOUNT)
     # A change to this address the account confirmed since it asked.
     if normalise_email(current) == address:
         raise Refused(400, _ALREADY_THIS)

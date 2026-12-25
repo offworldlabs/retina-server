@@ -459,7 +459,7 @@ It prints the code, once, and two lines:
 
 ```
 REVIEW_SIGNIN_EMAIL=...
-REVIEW_SIGNIN_CODE_HASH=scrypt:...
+REVIEW_SIGNIN_CODE_HASH=hmac-sha256:...
 ```
 
 The code cannot be shown again, so copy it now for the store's review form. Put
@@ -471,7 +471,9 @@ docker compose logs server | grep -i "review sign-in"
 ```
 
 `Review sign-in is on: ...` says it is on. The reviewer asks for a mail with
-that address and types the fixed code; no mail has to be read.
+that address and types the fixed code; no mail has to be read. While the sign-in
+is on, the account cannot change its own address, as that would lock out the next
+reviewer. An administrator still can, under Users.
 
 **Change the code** by running the command again, replacing both lines and
 running `docker compose up -d server`. The two lines belong together: after the
@@ -513,9 +515,8 @@ off:` and a reason. With neither setting in `backend/.env` it logs nothing.
 | `REVIEW_SIGNIN_CODE_HASH is not set.` | Add the line, or delete the other one to leave the sign-in off. |
 | `REVIEW_SIGNIN_EMAIL is not an email address.` | Run the command again with the right address and replace both lines. |
 | `REVIEW_SIGNIN_EMAIL has no "review" before the @.` | Run the command again with an address that has it and replace both lines. |
-| `REVIEW_SIGNIN_CODE_HASH is not a line printed by scripts.review_code.` | Run the command again and copy both lines whole. The value is the `scrypt:` hash, not the code. |
-| `REVIEW_SIGNIN_CODE_HASH is weak: its scrypt cost or salt is below what scripts.review_code uses.` | Run the command again and replace both lines. |
-| `REVIEW_SIGNIN_CODE_HASH asks for far more work than scripts.review_code does.` | Run the command again and replace both lines. |
+| `REVIEW_SIGNIN_CODE_HASH is not a line printed by scripts.review_code.` | Run the command again and copy both lines whole. The value is the `hmac-sha256:` hash, not the code. |
+| `REVIEW_SIGNIN_CODE_HASH is weak: its salt is shorter than what scripts.review_code uses.` | Run the command again and replace both lines. |
 
 A sign-in that is turned away logs `Refusing a review sign-in:` and a reason,
 while the reviewer is told only that the code is not right.
@@ -524,7 +525,7 @@ while the reviewer is told only that the code is not right.
 |---|---|
 | `the account is flagged as an administrator's.` | Run the command again with another address and replace both lines. |
 | `Cloudflare Access knows the address as an administrator's.` | Run the command again with another address and replace both lines. |
-| `the address is one another account used before.` | Run the command again with another address and replace both lines. |
+| `the address is one another account used before.` | If that is the review account itself, after an administrator changed its address, delete the account under Users: this frees the address, and the next review sign-in makes a new account with the same code. Otherwise run the command again with another address and replace both lines. |
 | `the account is deactivated.` | Reactivate it under Users, if it should sign in again. |
 
 Each review sign-in is in the admin console's event log, under Events, as

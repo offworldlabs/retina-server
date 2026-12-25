@@ -1252,22 +1252,32 @@ class TestReviewSignIn:
     @pytest.mark.parametrize(
         ("pasted", "why"),
         [
-            ("weak", "is weak: its scrypt cost or salt is below what scripts.review_code uses."),
+            ("weak", "is weak: its salt is shorter than what scripts.review_code uses."),
             ("the code", "is not a line printed by scripts.review_code."),
         ],
     )
     async def test_a_wrong_setting_leaves_it_off_and_the_server_starts(self, code, pasted, why, monkeypatch, caplog):
         caplog.set_level(logging.INFO)
-        line = os.environ["REVIEW_SIGNIN_CODE_HASH"]
-        wrong = line.replace(":16384:", ":1024:") if pasted == "weak" else code
+        scheme, salt, made = os.environ["REVIEW_SIGNIN_CODE_HASH"].split(":")
+        # Twenty characters of base64 are 15 bytes.
+        wrong = f"{scheme}:{salt[:20]}:{made}" if pasted == "weak" else code
         monkeypatch.setenv("REVIEW_SIGNIN_CODE_HASH", wrong)
 
         with TestClient(app) as started:
             assert started.get("/api/health").status_code == 200
 
         assert f"Review sign-in is off: REVIEW_SIGNIN_CODE_HASH {why}" in caplog.messages
-        assert not [value for value in (REVIEW, code, *line.split(":")[4:]) if value in caplog.text]
+        assert not [value for value in (REVIEW, code, salt[:20], made) if value in caplog.text]
         assert _refusal(_type(TestClient(app), await self._ask(), code)) == _WRONG
+
+    async def test_checking_a_code_costs_next_to_nothing(self, code):
+        """In this process's own time, which a busy machine does not stretch."""
+        handle = sign_in_requests.new_handle()
+        asked_for = sign_in_requests.address_hash(handle, REVIEW)
+        before = time.process_time()
+        for _ in range(300):
+            assert await _auth.review_sign_in.account_for(handle, "BBBB-BBBB-BBBB-BBBB", asked_for) is None
+        assert time.process_time() - before < 1
 
     def test_the_command_refuses_an_address_without_review_in_it(self):
         ran = _review_code("someone@example.com")

@@ -10,12 +10,10 @@ it opens only the account whose address is the one in that setting, never one
 with any sign of being an administrator's.
 """
 
-import asyncio
 import hmac
 import logging
 import os
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from core import sign_in_requests
 from core.users import (
@@ -30,11 +28,6 @@ from core.users import (
 from services import review_setting
 
 logger = logging.getLogger(__name__)
-
-# One check at a time, on a thread of its own: each takes the memory and the
-# time its hash was made to take, and would otherwise hold up the event loop or
-# the executor the frame workers share.
-_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="review-sign-in")
 
 _DEACTIVATED = "the account is deactivated."
 
@@ -51,7 +44,7 @@ async def account_for(handle: str, code: str, address_hash: str) -> User | None:
 
     Every code of the right shape is hashed, once and before the request's
     address is looked at, so the time an answer takes says nothing about the
-    address. No database session is open meanwhile.
+    address.
     """
     try:
         setting = review_setting.read(os.environ)
@@ -61,7 +54,7 @@ async def account_for(handle: str, code: str, address_hash: str) -> User | None:
     typed = review_setting.typed_code(code)
     if setting is None or typed is None:
         return None
-    right = await asyncio.get_running_loop().run_in_executor(_executor, setting.opens_with, typed)
+    right = setting.opens_with(typed)
     asked_for = hmac.compare_digest(address_hash, sign_in_requests.address_hash(handle, setting.address))
     if not (right and asked_for):
         return None

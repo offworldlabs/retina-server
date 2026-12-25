@@ -5,11 +5,12 @@ It is two lines of the server's environment, as scripts/review_code.py prints
 them:
 
     REVIEW_SIGNIN_EMAIL=<address>
-    REVIEW_SIGNIN_CODE_HASH=scrypt:<n>:<r>:<p>:<salt>:<hash>
+    REVIEW_SIGNIN_CODE_HASH=hmac-sha256:<salt>:<hash>
 
 The code is stored nowhere. The hash is of the address and the code together,
-so a hash made for one address opens no other. Its parts are separated by
-colons, because Docker Compose reads the usual dollar sign as a variable.
+keyed by the salt, so a hash made for one address opens no other. Its parts are
+separated by colons, because Docker Compose reads the usual dollar sign as a
+variable.
 
 Nothing of the app is imported here but core/typed_codes.py: the script runs
 where there is no database and none of the server's other settings.
@@ -37,17 +38,9 @@ CODE_LETTERS = 16
 # by a slip.
 _MARK = "review"
 
-# What a new hash costs, and the least an accepted one may: 16 MiB a check.
-_N, _R, _P = 2**14, 8, 1
 _SALT_BYTES = 16
 _HASH_BYTES = 32
-# The most: a mistyped cost must not take the server's memory with each check.
-_MOST_MEMORY = 64 * 2**20
-_MOST_P = 4
-
-# The length of a number is bounded because int() raises for a very long one.
-_NUMBER = "([1-9][0-9]{0,18})"
-_LINE = re.compile(f"scrypt:{_NUMBER}:{_NUMBER}:{_NUMBER}:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)")
+_LINE = re.compile("hmac-sha256:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)")
 
 _NOT_A_LINE = f"{CODE_HASH} is not a line printed by scripts.review_code."
 
@@ -57,18 +50,12 @@ class Unusable(Exception):
     quotes it: what is wrong may be that the code itself was pasted in."""
 
 
-def _scrypt(address: str, code: str, *, salt: bytes, n: int, r: int, p: int) -> bytes:
-    return hashlib.scrypt(
-        # A line end can be in neither.
-        f"{address}\n{code}".encode(),
-        salt=salt,
-        n=n,
-        r=r,
-        p=p,
-        # All that these costs take. The default allows 32 MiB.
-        maxmem=128 * r * (n + p + 2),
-        dklen=_HASH_BYTES,
-    )
+def _hash(address: str, code: str, salt: bytes) -> bytes:
+    # A fast hash is right here. The code is made by the script and never chosen,
+    # so it has 69 random bits, too many to try even at this price. And the check
+    # is open to anyone who can ask for a mail, so it has to cost next to nothing.
+    # A line end can be in neither the address nor the code.
+    return hmac.new(salt, f"{address}\n{code}".encode(), hashlib.sha256).digest()
 
 
 @dataclass(frozen=True)
@@ -77,17 +64,12 @@ class Setting:
 
     # As accounts are keyed.
     address: str = field(repr=False)
-    n: int
-    r: int
-    p: int
     salt: bytes = field(repr=False)
     digest: bytes = field(repr=False)
 
     def opens_with(self, code: str) -> bool:
-        """Whether this is the code, as `typed_codes.make` writes one. Runs
-        scrypt, so it is slow whatever the answer."""
-        made = _scrypt(self.address, code, salt=self.salt, n=self.n, r=self.r, p=self.p)
-        return hmac.compare_digest(made, self.digest)
+        """Whether this is the code, as `typed_codes.make` writes one."""
+        return hmac.compare_digest(_hash(self.address, code, self.salt), self.digest)
 
 
 def typed_code(typed: str) -> str | None:
@@ -116,8 +98,7 @@ def usable_address(typed: str) -> str:
 def code_hash(address: str, code: str) -> str:
     """The value of REVIEW_SIGNIN_CODE_HASH for this address and code, under a new salt."""
     salt = secrets.token_bytes(_SALT_BYTES)
-    made = _scrypt(address, code, salt=salt, n=_N, r=_R, p=_P)
-    return f"scrypt:{_N}:{_R}:{_P}:{_encoded(salt)}:{_encoded(made)}"
+    return f"hmac-sha256:{_encoded(salt)}:{_encoded(_hash(address, code, salt))}"
 
 
 def read(env: Mapping[str, str]) -> Setting | None:
@@ -136,15 +117,22 @@ def read(env: Mapping[str, str]) -> Setting | None:
     parts = _LINE.fullmatch(line)
     if parts is None:
         raise Unusable(_NOT_A_LINE)
-    n, r, p = (int(number) for number in parts.group(1, 2, 3))
-    salt, digest = _decoded(parts[4]), _decoded(parts[5])
-    if n & (n - 1) or len(digest) != _HASH_BYTES:
+    salt, digest = _decoded(parts[1]), _decoded(parts[2])
+    if len(digest) != _HASH_BYTES:
         raise Unusable(_NOT_A_LINE)
-    if n < _N or r < _R or len(salt) < _SALT_BYTES:
-        raise Unusable(f"{CODE_HASH} is weak: its scrypt cost or salt is below what scripts.review_code uses.")
-    if 128 * n * r > _MOST_MEMORY or p > _MOST_P:
-        raise Unusable(f"{CODE_HASH} asks for far more work than scripts.review_code does.")
-    return Setting(address, n, r, p, salt, digest)
+    if len(salt) < _SALT_BYTES:
+        raise Unusable(f"{CODE_HASH} is weak: its salt is shorter than what scripts.review_code uses.")
+    return Setting(address, salt, digest)
+
+
+def address_in_use(env: Mapping[str, str]) -> str | None:
+    """The address the fixed code opens, as accounts are keyed, or None while
+    the review sign-in is off, whether unset or unusable."""
+    try:
+        setting = read(env)
+    except Unusable:
+        return None
+    return None if setting is None else setting.address
 
 
 def _encoded(raw: bytes) -> str:

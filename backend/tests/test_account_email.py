@@ -38,7 +38,7 @@ from core.users import (
     get_or_create_admin_account,
 )
 from main import app
-from services import account_email, claim_links, mail, mail_outbox, mail_templates, node_auth
+from services import account_email, claim_links, mail, mail_outbox, mail_templates, node_auth, review_setting
 from services.node_rate_limits import CLAIM_LIMITS
 from tests.claim_mail_helpers import HOST_APP, Transport, configure_mail, token_in
 from tests.owner_helpers import real_sessions, sign_in
@@ -406,6 +406,21 @@ def test_a_deactivated_accounts_address_does_not_change_until_it_is_reactivated(
     asyncio.run(sessions.reactivate_account(ada))
     assert client.post(path, json={"email": NEW}, headers=AS_ADMIN).status_code == 202
     assert [row.recipient for row in _queue()] == [NEW]
+
+
+def test_the_review_accounts_address_is_an_administrators_to_change_and_not_its_own(client, monkeypatch):
+    review = "review@example.com"
+    monkeypatch.setenv("REVIEW_SIGNIN_EMAIL", review)
+    monkeypatch.setenv("REVIEW_SIGNIN_CODE_HASH", review_setting.code_hash(review, "BCDFGHJKLMNPQRST"))
+    cookie = _signed_in(client, review)
+
+    own = _ask(client, cookie, NEW)
+
+    refusal = {"detail": "This account is used for app reviews, so its address cannot be changed"}
+    assert (own.status_code, own.json()) == (409, refusal)
+    assert _queue() == [] and _waiting() == [] and _counters() == []
+    path = f"/api/admin/users/{_id_of(review)}/email"
+    assert client.post(path, json={"email": NEW}, headers=AS_ADMIN).status_code == 202
 
 
 # ── Another account's address ────────────────────────────────────────────────
