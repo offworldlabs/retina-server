@@ -17,9 +17,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from config.constants import is_num
 from core import state
 
-# The API-key rule (and its production fail-fast) lives beside the other
-# consumers in routes.test.
+# The key rule and its start-up refusal live in core.radar_key; the check itself
+# is routes.test's `_verify_sim_key`.
 from routes.test import _verify_sim_key
+from services import anomaly_events
+from services.feed_helpers import note_adsb_reporter
 from services.geo import valid_latlon
 from services.id_utils import is_transponder_hex, normalize_hex_key
 
@@ -106,11 +108,11 @@ async def push_ground_truth_snapshot(body: dict = Body(...), _key=Depends(_verif
                         "lon": round(lon, 5),
                         "reason": "anomalous_behavior",
                         "object_type": ac.get("object_type", "unknown"),
+                        "fleet": "synthetic",
+                        "source": "simulator",
                         "flagged_at": datetime.now(timezone.utc).isoformat(),
                     }
-                    state.anomaly_log.append(event)
-                    if len(state.anomaly_log) > state.ANOMALY_LOG_MAX:
-                        state.anomaly_log = state.anomaly_log[-state.ANOMALY_LOG_MAX :]
+                    anomaly_events.append_event(event)
         else:
             with state.anomaly_lock:
                 state.anomaly_hexes.discard(hex_code)
@@ -189,6 +191,10 @@ async def sim_push_adsb_positions(body: dict = Body(...), _key=Depends(_verify_s
         # Published only after it is complete: readers snapshot unlocked.
         rec.update(state.adsb_derived_fields(rec))
         state.adsb_aircraft[hex_code] = rec
+        # The simulated fleet is archived under no node.  The relay of real
+        # traffic is never archived: its source's licence is not cleared for it.
+        if world == "sim":
+            note_adsb_reporter(hex_code, None, rec)
         updated += 1
 
     if updated:

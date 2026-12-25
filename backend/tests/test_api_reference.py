@@ -1,8 +1,8 @@
 """What `/openapi.json` publishes, and what it keeps back.
 
-The public document is the node contract plus the unauthenticated reads. The
-operation list is pinned: a route appearing in the public reference is a
-publication decision, so it should arrive as a change to this file.
+The public document is the node contract plus the public reads and the
+keyed reads. The operation list is pinned: a route appearing in the public
+reference is a publication decision, so it should arrive as a change to this file.
 """
 
 import base64
@@ -23,8 +23,12 @@ PUBLIC_OPERATIONS = {
     ("get", "/api/custody/chain/{node_ref}"),
     ("get", "/api/custody/status"),
     ("get", "/api/custody/verify/{node_ref}"),
+    ("get", "/api/data/adsb"),
     ("get", "/api/data/archive"),
     ("get", "/api/data/archive/{key}"),
+    ("get", "/api/data/detections"),
+    ("get", "/api/data/tracks"),
+    ("get", "/api/data/tracks/availability"),
     ("get", "/api/health"),
     ("get", "/api/radar/accuracy"),
     ("get", "/api/radar/analytics"),
@@ -35,13 +39,18 @@ PUBLIC_OPERATIONS = {
     ("get", "/api/radar/data/aircraft-live.json"),
     ("get", "/api/radar/data/aircraft.json"),
     ("get", "/api/radar/data/receiver.json"),
+    ("get", "/api/radar/leaderboard"),
     ("get", "/api/radar/nodes"),
     ("get", "/api/radar/status"),
     ("get", "/api/radar/stream"),
     ("get", "/api/stats/summary"),
+    ("get", "/api/v1/aircraft"),
     ("get", "/api/v1/ground-truth/aircraft"),
     ("get", "/api/v1/ground-truth/real"),
+    ("get", "/api/v1/history"),
+    ("get", "/api/v1/lookup"),
     ("get", "/api/v1/solver/aircraft"),
+    ("get", "/api/v1/stream"),
     ("get", "/v1/nodes/claim"),
     ("post", "/v1/nodes/claim/resend"),
     ("post", "/v1/nodes/detection"),

@@ -8,6 +8,7 @@ Covers:
 """
 
 import asyncio
+import re
 import time
 import uuid
 from http.cookies import SimpleCookie
@@ -134,8 +135,8 @@ class TestMyNodes:
         assert r.json() == []
 
     def test_my_nodes_lists_owned_node(self, client):
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         own("my-owned-node", ANONYMOUS_USER["id"])
         try:
@@ -147,8 +148,8 @@ class TestMyNodes:
             asyncio.run(set_node_owner("my-owned-node", None))
 
     def test_my_nodes_entry_has_expected_fields(self, client):
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         own("field-check-node", ANONYMOUS_USER["id"])
         try:
@@ -162,8 +163,8 @@ class TestMyNodes:
     def test_an_owned_node_carries_the_ref_the_public_surfaces_key_on(self, client):
         """Authenticated and scoped to the owner, so node_id stays; the ref
         rides along so a consumer can join this list with a public one."""
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "ref-join-node"
         ref = own(node_id, ANONYMOUS_USER["id"])
@@ -179,8 +180,8 @@ class TestMyNodes:
         """An unnamed node, and one whose name is its own id, read as the ref:
         the console never shows the node_id."""
         from core import state
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "ref-name-node"
         ref = own(node_id, ANONYMOUS_USER["id"])
@@ -196,8 +197,8 @@ class TestMyNodes:
 
     def test_a_node_keeps_the_name_it_was_given(self, client):
         from core import state
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "named-node"
         own(node_id, ANONYMOUS_USER["id"])
@@ -215,8 +216,8 @@ class TestMyNodes:
         """A private node is filtered out of /api/radar/nodes entirely, so
         its owner has nowhere else to learn it needs a position."""
         from core import state
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "position-status-node"
         own(node_id, ANONYMOUS_USER["id"])
@@ -235,8 +236,8 @@ class TestMyNodes:
     def test_a_private_node_carries_its_config_hash(self, client, monkeypatch):
         """The public listing is the other place it is read, and it leaves private nodes out."""
         from core import state
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "config-hash-node"
         own(node_id, ANONYMOUS_USER["id"])
@@ -249,8 +250,8 @@ class TestMyNodes:
             asyncio.run(set_node_owner(node_id, None))
 
     def test_a_node_that_is_not_a_polled_radar_has_none_in_its_row(self, client):
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         own("fleet-row-node", ANONYMOUS_USER["id"])
         try:
@@ -262,8 +263,8 @@ class TestMyNodes:
     def test_my_nodes_reports_the_frequency_a_v1_config_declares(self, client, monkeypatch):
         """A v1 node or polled radar carries fc_hz, not the TCP fleet's FC."""
         from core import state
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "fc-hz-node"
         own(node_id, ANONYMOUS_USER["id"])
@@ -285,8 +286,8 @@ class TestMyNodesCarriesLocationPrivacy:
 
     @pytest.fixture()
     def owned(self):
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         node_id = "privacy-listing-node"
         own(node_id, ANONYMOUS_USER["id"])
@@ -315,8 +316,8 @@ class TestMyAircraft:
     @pytest.fixture()
     def frame(self, monkeypatch):
         from core import state
-        from core.auth import set_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import set_node_owner
 
         mine, theirs = "my-aircraft-node", "their-aircraft-node"
         mine_ref = own(mine, ANONYMOUS_USER["id"])
@@ -378,7 +379,7 @@ class TestAdminNodeOwnerRoutes:
         assert r.json() == {}
 
     def test_list_node_owners_shows_owned(self, client):
-        from core.auth import set_node_owner
+        from tests.ownership_helpers import set_node_owner
 
         own("admin-test-node", "some-user-id")
         try:
@@ -389,7 +390,7 @@ class TestAdminNodeOwnerRoutes:
             asyncio.run(set_node_owner("admin-test-node", None))
 
     def test_set_node_owner_null_clears_ownership(self, client):
-        from core.auth import get_node_owner
+        from tests.ownership_helpers import get_node_owner
 
         own("clear-me-node", "some-user-id")
         r = client.put("/api/admin/nodes/clear-me-node/owner", json={"user_id": None})
@@ -416,8 +417,8 @@ class TestAdminNodeOwnerRoutes:
         """Ownership lives beside the claim, and only a registered node can be
         claimed. Refused before anything is written, whichever way the call
         goes, rather than failing on the foreign key as a 500."""
-        from core.auth import get_node_owner
         from core.users import ANONYMOUS_USER
+        from tests.ownership_helpers import get_node_owner
 
         assign = client.put("/api/admin/nodes/never-registered/owner", json={"user_id": ANONYMOUS_USER["id"]})
         clear = client.put("/api/admin/nodes/never-registered/owner", json={"user_id": None})
@@ -488,7 +489,7 @@ class TestClaimRoutes:
         before = time.time()
         client.post("/api/auth/claim/consume", json={"token": self._mailed()})
 
-        listed = {u["email"]: u for u in client.get("/api/admin/users").json()}
+        listed = {u["email"]: u for u in client.get("/api/admin/users").json()["users"]}
         assert before <= listed["ada@example.com"]["last_seen_at"] <= time.time()
 
     def test_the_signed_in_user_carries_the_fleet_flag(self, client, monkeypatch):
@@ -509,7 +510,7 @@ class TestClaimRoutes:
         assert client.post("/api/auth/claim/consume", json={"token": "not-a-token"}).status_code == 400
 
     def test_a_link_for_a_node_claimed_meanwhile_is_409(self, client):
-        from core.auth import set_node_owner
+        from tests.ownership_helpers import set_node_owner
 
         token = self._mailed()
         asyncio.run(set_node_owner("ret1a2b3c4d", "11111111-1111-1111-1111-111111111111"))
@@ -625,3 +626,97 @@ class TestClaimRoutes:
         """The same answer a node that does not exist gets: an id that resolves
         is already a hint about where a receiver is."""
         assert client.delete("/api/auth/me/nodes/ret1a2b3c4d/claim").status_code == 404
+
+
+# ── /api/auth/me/access + /api/auth/me/keys ──────────────────────────────────
+
+KEY_SHAPE = r"^rtk_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$"
+
+
+def _signed_in_account(client, monkeypatch, email: str = "ada@example.com") -> str:
+    from core import users
+    from tests.owner_helpers import as_user, sign_in, user_id_of
+
+    as_user(client, sign_in(client, email))
+    monkeypatch.setattr(users, "AUTH_BYPASS", False)
+    return user_id_of(email)
+
+
+class TestApiKeyRoutes:
+    def test_access_says_what_a_customer_and_an_account_with_nothing_get(self, client, monkeypatch):
+        from services import entitlements
+
+        asyncio.run(entitlements.grant_customer(_signed_in_account(client, monkeypatch)))
+        granted = client.get("/api/auth/me/access").json()
+        assert (granted["entitled"], granted["kind"], granted["limits"]["requests_per_minute"]) == (
+            True,
+            "customer",
+            600,
+        )
+
+        _signed_in_account(client, monkeypatch, "bob@example.com")
+        bare = client.get("/api/auth/me/access").json()
+        assert (bare["entitled"], bare["reason"]) == (False, "not_entitled")
+        assert (bare["contributor"]["threshold_days"], bare["contributor"]["window_days"]) == (15, 30)
+
+    def test_a_key_is_shown_whole_once_and_then_only_listed_by_prefix(self, client, monkeypatch):
+        from services import entitlements
+
+        asyncio.run(entitlements.grant_customer(_signed_in_account(client, monkeypatch)))
+
+        made = client.post("/api/auth/me/keys", json={"name": "  laptop "})
+
+        assert made.status_code == 201
+        assert re.fullmatch(KEY_SHAPE, made.json()["key"])
+        assert made.json()["prefix"] == made.json()["key"][4:12]
+        [listed] = client.get("/api/auth/me/keys").json()
+        assert listed == {k: v for k, v in made.json().items() if k != "key"}
+        assert listed["name"] == "laptop"
+        assert made.json()["key"] not in client.get("/api/auth/me/keys").text
+
+    def test_an_account_without_access_and_an_administrator_cannot_make_a_key(self, client, monkeypatch):
+        assert client.post("/api/auth/me/keys", json={"name": "laptop"}).json() == {
+            "detail": "Keys belong to accounts. As an administrator you have full access without one."
+        }
+        assert client.get("/api/auth/me/keys").json() == []
+
+        _signed_in_account(client, monkeypatch)
+        refused = client.post("/api/auth/me/keys", json={"name": "laptop"})
+
+        assert refused.status_code == 403
+        assert refused.json() == {"detail": "API access is not active on this account, so it cannot create keys."}
+        assert client.get("/api/auth/me/keys").json() == []
+
+    def test_an_account_at_its_bound_of_keys_makes_another_only_after_revoking_one(self, client, monkeypatch):
+        from services import entitlements
+        from services.api_keys import MAX_LIVE_KEYS
+
+        asyncio.run(entitlements.grant_customer(_signed_in_account(client, monkeypatch)))
+        made = [client.post("/api/auth/me/keys", json={"name": f"script {n}"}) for n in range(MAX_LIVE_KEYS)]
+        assert {response.status_code for response in made} == {201}
+
+        refused = client.post("/api/auth/me/keys", json={"name": "one more"})
+
+        assert (refused.status_code, refused.json()) == (
+            409,
+            {"detail": "This account already has 20 keys. Revoke one you no longer use to create another."},
+        )
+        assert len(client.get("/api/auth/me/keys").json()) == MAX_LIVE_KEYS
+        assert client.delete(f"/api/auth/me/keys/{made[0].json()['id']}").status_code == 200
+        assert client.post("/api/auth/me/keys", json={"name": "one more"}).status_code == 201
+
+    def test_a_key_is_revoked_by_its_owner_and_not_by_another_account(self, client, monkeypatch):
+        from services import entitlements
+
+        asyncio.run(entitlements.grant_customer(_signed_in_account(client, monkeypatch)))
+        key_id = client.post("/api/auth/me/keys", json={"name": "laptop"}).json()["id"]
+
+        _signed_in_account(client, monkeypatch, "bob@example.com")
+        refused = client.delete(f"/api/auth/me/keys/{key_id}")
+        assert (refused.status_code, refused.json()) == (404, {"detail": "Key not found"})
+
+        _signed_in_account(client, monkeypatch)
+        assert client.get("/api/auth/me/keys").json()[0]["revoked_at"] is None
+        revoked = client.delete(f"/api/auth/me/keys/{key_id}")
+        assert revoked.status_code == 200
+        assert revoked.json()["revoked_at"].endswith("Z")

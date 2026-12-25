@@ -87,6 +87,7 @@ import logging
 import math
 import threading
 import time
+from typing import NamedTuple
 
 from config.constants import node_fuzz_site_km
 from core import state
@@ -100,9 +101,16 @@ logger = logging.getLogger(__name__)
 # is a database round trip and two file reads per published coordinate.
 _TTL_S = 30.0
 
-# After a failed refresh, retry sooner than the full TTL.  A failure means the
-# snapshot is older than it should be, not that it is wrong, so the served
-# answer stays the last good one either way.
+# After a failed refresh, retry sooner than the full TTL.  A refresh fails when
+# it raises outright or when any one position source, or the active config
+# read, raises (the database, typically); the other reads still apply in the
+# second case.  A failure means the snapshot is older than it should be, not
+# that it is wrong, so the served answer stays the last good one either way: a
+# failed source keeps its previous positions, a failed active config read its
+# previous map.  A runtime file that cannot be read, or that parses but holds
+# no node list (a document that is not an object, or a "nodes" that is neither
+# a list nor null), is skipped inside its source and does not count, since it
+# will not heal in seconds.
 _ERROR_RETRY_S = 5.0
 
 # Coordinates are compared at 6 decimals, about 0.11 m.  This is canonical
@@ -122,6 +130,36 @@ _SITE_DECIMALS = 6
 # as a permanent near miss.
 _NODE_FILES = ("nodes_config.json",)
 
+# A node's hardware as its active config row stores it, one archive column per
+# node_configs column of the same name.
+_HARDWARE_COLUMNS = (
+    "sdr_model",
+    "gain_reduction_ref_db",
+    "gain_reduction_surv_db",
+    "lna_state",
+    "antenna_model",
+    "antenna_gain_dbi",
+    "antenna_polarisation",
+    "feedline_loss_db",
+    "local_adsb_receiver",
+    "notch_dab",
+    "notch_rf",
+)
+# The archive columns archive_columns answers, in services/parquet_writer.SCHEMA's
+# order: the matched tower's EIRP, then the hardware.
+ARCHIVE_COLUMNS = ("tx_eirp_dbm", *_HARDWARE_COLUMNS)
+_NO_ARCHIVE = (None,) * len(ARCHIVE_COLUMNS)
+
+
+class _ActiveConfig(NamedTuple):
+    """What the archive takes from a node's active config, as one refresh read it."""
+
+    tx_callsign: str | None
+    cpi_s: float | None
+    # ARCHIVE_COLUMNS' values, in that order.
+    archive: tuple
+
+
 _lock = threading.Lock()
 # node_id -> (lat, lon) as configured, last known.  Positions are overwritten,
 # never dropped: a node that goes offline must not dissolve the site it shares,
@@ -135,17 +173,21 @@ _identities: dict[str, str] = {}
 _anchor_positions: dict[str, tuple[float, float]] = {}
 # Anchor ids of sites with at least one proximity-joined member.
 _snapped_sites: frozenset[str] = frozenset()
+# node_id -> what the archive takes from its active config.  Replaced whole by
+# each good read, unlike _positions: a retired node has nothing left to say here.
+_active: dict[str, _ActiveConfig] = {}
 _expires_at: float = 0.0
 
 
 def _reset_for_tests() -> None:
     """Drop the snapshot.  Tests only."""
-    global _expires_at, _identities, _anchor_positions, _snapped_sites
+    global _expires_at, _identities, _anchor_positions, _snapped_sites, _active
     with _lock:
         _positions.clear()
         _identities = {}
         _anchor_positions = {}
         _snapped_sites = frozenset()
+        _active = {}
         _expires_at = 0.0
 
 
@@ -194,12 +236,21 @@ def _positions_from_files() -> dict[str, tuple[float, float]]:
         except (OSError, ValueError):
             logger.exception("node_sites: could not read %s", path)
             continue
-        for entry in doc.get("nodes") or []:
+        # Valid JSON in the wrong shape is skipped like an unreadable file: it
+        # is an operator's edit, and raising would mark the source as failed.
+        nodes = doc.get("nodes") if isinstance(doc, dict) else None
+        if not isinstance(doc, dict) or not isinstance(nodes, (list, type(None))):
+            logger.error("node_sites: %s holds no node list", path)
+            continue
+        for entry in nodes or []:
             if not isinstance(entry, dict):
                 continue
             node_id = entry.get("node_id")
             site = _site_of(entry.get("rx_lat"), entry.get("rx_lon"))
-            if node_id and site is not None:
+            # An id that is not a string is skipped like a non-object entry.  A
+            # list would raise here and fail the whole source; a number would
+            # sort against the string ids in _cluster and fail every refresh.
+            if isinstance(node_id, str) and node_id and site is not None:
                 out[node_id] = site
     return out
 
@@ -227,6 +278,41 @@ def _positions_from_db() -> dict[str, tuple[float, float]]:
             if node_id and site is not None:
                 out[node_id] = site
         return out
+
+
+def _active_configs_from_db() -> dict[str, _ActiveConfig]:
+    """Every registered node's illuminator, CPI, matched tower EIRP and hardware.
+
+    Read here because none is on the live config: that is built from
+    _WIRE_FIELDS (services/node_pipeline.py), it is what the detection mirror
+    sends, and adding to it would change the hash and re-register the node on
+    the receiving side.  Driven as _positions_from_db is, for the same reasons.
+
+    The tower's EIRP counts only from a match that came out "matched": a tower
+    found on another frequency, or none at all, is not known to be the
+    illuminator.
+    """
+    from sqlalchemy import select
+
+    from core.nodes import NodeConfig
+    from services.publication import _sync_engine
+
+    hardware = [getattr(NodeConfig, column) for column in _HARDWARE_COLUMNS]
+    with _sync_engine().connect() as conn:
+        rows = conn.execute(
+            select(
+                NodeConfig.node_id,
+                NodeConfig.tx_callsign,
+                NodeConfig.cpi_s,
+                NodeConfig.tower_eirp_dbm,
+                NodeConfig.tower_match_status,
+                *hardware,
+            ).where(NodeConfig.superseded_at.is_(None))
+        )
+        return {
+            node_id: _ActiveConfig(tx_callsign, cpi_s, (eirp if status == "matched" else None, *values))
+            for node_id, tx_callsign, cpi_s, eirp, status, *values in rows
+        }
 
 
 def _km_between(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -288,22 +374,40 @@ def _cluster(
     return identities, joined
 
 
-def _refresh_locked() -> None:
-    """Fold every source into _positions and rebuild the identity map.
+def _refresh_locked() -> bool:
+    """Fold every source into _positions, rebuild the identity map, re-read tx and CPI.
 
     Order matters only where sources disagree about the same node, and the
     live configuration wins: it is the one the pipeline is solving against and
     therefore the one whose coordinates are being published.
+
+    Returns whether every source answered, the active config read included.  A
+    source that raised keeps its previous positions while the others apply, and
+    a failed active config read keeps the previous map, but the snapshot is
+    behind on whatever failed, so ``_ensure_fresh`` retries after
+    _ERROR_RETRY_S, not the full TTL.
     """
-    global _identities, _anchor_positions, _snapped_sites
+    global _identities, _anchor_positions, _snapped_sites, _active
+    complete = True
     for source in (_positions_from_db, _positions_from_files, _positions_from_live):
         try:
             _positions.update(source())
         except Exception:
             # One unavailable source must not cost the others, and none of them
             # is worth failing a published payload over.  The stale answer is
-            # the previous snapshot, which is a position map, not a wrong one.
+            # the previous snapshot, which is a position map, not a wrong one;
+            # the refresh still counts as failed, so it is retried soon.
             logger.exception("node_sites: position source %s failed", source.__name__)
+            complete = False
+    try:
+        _active = _active_configs_from_db()
+    except Exception:
+        # Costs neither the positions nor the last good map.  The same database
+        # read as _positions_from_db, so it is retried as soon: until it lands,
+        # a node with no entry archives null tx, CPI and hardware, and the
+        # solver gives it the weight it has without figures.
+        logger.exception("node_sites: active config read failed, keeping the previous map")
+        complete = False
 
     identities, joined = _cluster(_positions, node_fuzz_site_km())
     # Swapped in whole rather than mutated in place, so a reader between two
@@ -311,9 +415,17 @@ def _refresh_locked() -> None:
     _identities = identities
     _anchor_positions = joined
     _snapped_sites = frozenset(identities[node_id] for node_id in joined)
+    return complete
 
 
 def _ensure_fresh() -> None:
+    """Refresh an expired snapshot; the one place that sets the next expiry.
+
+    A refresh every source answered holds for _TTL_S.  One in which a source
+    failed, or which failed outright, holds for _ERROR_RETRY_S, and readers
+    get the previous positions or active configs of whatever failed until a
+    retry succeeds.
+    """
     global _expires_at
     if time.monotonic() < _expires_at:
         return
@@ -321,8 +433,8 @@ def _ensure_fresh() -> None:
         if time.monotonic() < _expires_at:
             return
         try:
-            _refresh_locked()
-            _expires_at = time.monotonic() + _TTL_S
+            complete = _refresh_locked()
+            _expires_at = time.monotonic() + (_TTL_S if complete else _ERROR_RETRY_S)
         except Exception:
             logger.exception("node_sites: refresh failed, serving the previous snapshot")
             _expires_at = time.monotonic() + _ERROR_RETRY_S
@@ -344,6 +456,26 @@ def site_identity(node_id: str) -> str:
         return node_id
     _ensure_fresh()
     return _identities.get(node_id, node_id)
+
+
+def tx_and_cpi(node_id: str) -> tuple[str | None, float | None]:
+    """The illuminator callsign and CPI of this node's active config.
+
+    (None, None) for an id the registry doesn't know, such as a synthetic node.
+    """
+    _ensure_fresh()
+    active = _active.get(node_id)
+    return (None, None) if active is None else (active.tx_callsign, active.cpi_s)
+
+
+def archive_columns(node_id: str) -> dict[str, float | int | str | bool | None]:
+    """ARCHIVE_COLUMNS' values from this node's active config, each as stored.
+
+    All null for an id the registry doesn't know, such as a synthetic node.
+    """
+    _ensure_fresh()
+    active = _active.get(node_id)
+    return dict(zip(ARCHIVE_COLUMNS, _NO_ARCHIVE if active is None else active.archive, strict=True))
 
 
 def site_position(node_id: str | None) -> tuple[float, float] | None:

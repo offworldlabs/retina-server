@@ -127,9 +127,9 @@ production, and nothing a receiver returns reaches a board.
 
 `DETECTION_MIRROR_URL` and `DETECTION_MIRROR_KEY` are comma-separated lists in
 the same order, one key per URL, and each receiver holds its key as its own
-`RADAR_API_KEY`. A receiver that has no `RADAR_API_KEY` set takes an empty
-key entry (`k1,`); whether that is acceptable is a question about that
-receiver, not about the mirror. Add a receiver by appending to both lists on
+`RADAR_API_KEY`. Every receiver has one, since a server without
+`RADAR_API_KEY` refuses to start anywhere but a laptop, so no entry is left
+empty. Add a receiver by appending to both lists on
 production and redeploying; turn the mirror off by unsetting
 `DETECTION_MIRROR_URL`. Lists of different lengths, an empty URL entry, or a
 URL that is not https, leave the mirror unarmed with an error line in
@@ -151,6 +151,42 @@ others rise is almost certainly **blocked** in its reputation, not missing from
 the mirror: check `cross_node.blocked_nodes`, and see "Node reputation penalties"
 below for the switch and the unblock procedure.
 
+### The node registry on the test droplet and staging
+
+Production also pushes its node registry to every `DETECTION_MIRROR_URL`
+receiver, with the same keys (`services/registry_mirror.py`): nodes, their
+configs, claims, latest reports and events. Owners travel as addresses and are
+bound to the receiver's account at that address, made if missing, so an owner
+who signs in on test or staging finds their nodes there. Sign-in sessions go
+too (`user_sessions`: the token's hash, never the token, owner as address), so
+a person signed in on production is signed in on a receiver by the same
+cookie, once production sets it on the parent domain
+(`SESSION_COOKIE_DOMAIN=retina.fm` in `docker-compose.prod.yml`) and a push has
+gone, which is within a minute of the sign-in. Signing out on production ends
+it everywhere with the next push; signing out on a receiver ends only the
+receiver's copy, which production's next diff restores. A receiver's own
+sign-ins are its own and are never touched. Not pushed: node tokens, claim
+challenges, polled radars, node contacts and the pre-session JWT cookies'
+retirements (those cookies are signed with production's key and never sign in
+elsewhere; a person who still holds one signs in on production once more).
+
+A diff goes once a minute; a full push goes at production's start and every six
+hours, and removes rows production no longer has. An edit made on a receiver
+stands until production changes that row or the next full push; nothing flows
+back. `REGISTRY_MIRROR=off` on production stops the push alone.
+
+The receiving route, `POST /api/internal/registry/sync`, is mounted only where
+`RETINA_ENV` is `test`, `staging` or `dev`, and answers only the receiver's own
+`RADAR_API_KEY`, on a laptop too. Production logs `registry mirror to <host>
+failing` on a receiver's transition and once a minute after. Check a receiver
+from its
+droplet:
+
+```bash
+docker compose exec -w /app/backend server python3 -c \
+  "import sqlite3; c=sqlite3.connect('data/users.db'); print([c.execute(f'select count(*) from {t}').fetchone()[0] for t in ('nodes','node_configs','node_claims')])"
+```
+
 ---
 
 ## Server basics
@@ -170,6 +206,10 @@ advertised. Get them from the DigitalOcean console or your own `~/.ssh/config`.
 | **Health endpoint** | `curl -sk https://localhost/api/health` |
 | **Metrics endpoint** | `adm /api/admin/metrics` (defined below) |
 | **Dashboard** | `tst /api/test/dashboard` (defined below) |
+
+Deployed boxes log at INFO, so the log holds each node TCP connection's peer
+address (`services/tcp_handler.py`). Compose rotates it at 50 MB × 5 files
+(`docker-compose.yml`).
 
 `/api/admin/*` requires an administrator, and a request to localhost arrives
 below Cloudflare with no assertion for the origin to verify, so a bare `curl`
@@ -206,11 +246,14 @@ tasks, and stops solver workers before final snapshot and archive writes. A
 synchronous job gets a bounded shutdown wait; if it is still running, the log
 names the unfinished executor or solver workers. Final mutable-state writes are
 skipped in that case, and another lifespan in the same process refuses to start
-until the old work finishes. Python cannot force a running native computation
-to stop, so process termination can still require the container supervisor's
-stop timeout. Final snapshot and archive writes are synchronous I/O and are not
-covered by the background-work wait budget. Pending frame and solver queues are
-not drained during shutdown. The last periodic snapshot remains the recovery point.
+until the old work finishes. The ADS-B snapshot buffer is the exception: it is
+written either way, unless its own flush is still writing, which the shutdown
+does not wait for and logs as rows that may not be written. Python cannot force
+a running native computation to stop, so process termination can still require
+the container supervisor's stop timeout. Final snapshot and archive writes are
+synchronous I/O and are not covered by the background-work wait budget. Pending
+frame and solver queues are not drained during shutdown. The last periodic
+snapshot remains the recovery point.
 
 Publication policy is loaded after the database is ready. If the first privacy
 query fails, public aircraft feeds are empty and policy-dependent analytics or
@@ -294,6 +337,347 @@ a revision that reaches a droplet undeclared is graded destructive.
 
 ---
 
+## Outbound mail
+
+Sign-in and node-claim links go through a durable outbox: the table
+`mail_outbox` in `backend/data/users.db`, drained by a worker inside the app. A
+failed send is retried with backoff, from about 10 s doubling to 5 min, at most
+8 attempts, and a link with under a minute to live is never sent. A restart
+loses nothing. Settled rows are kept 7 days.
+
+Final statuses are `sent`, `undeliverable` (hard bounce or suppressed recipient
+in the send answer), `rejected`, `failed` (8 attempts, or the body unreadable),
+`expired` and `cancelled` (replaced by a newer claim mail); `queued` and
+`settling` are still in flight. A `settling` row was sent or refused already
+and waits only on the step that records the outcome on its claim. If that step
+keeps failing, the row settles anyway once its link has died and it has been
+taken 17 times, with `last_error` starting "the claim handler never completed"
+and an ERROR naming the row id. To see where a mail went, read the status and
+`last_error`, never the body (a live body is the link itself, wiped on settle):
+
+```bash
+cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'
+import sqlite3
+db = sqlite3.connect("file:/app/backend/data/users.db?mode=ro", uri=True)
+print(db.execute("SELECT status, COUNT(*) FROM mail_outbox GROUP BY status").fetchall())
+for row in db.execute(
+    "SELECT id, kind, status, attempts, datetime(created_at, 'unixepoch'), last_error "
+    "FROM mail_outbox WHERE status NOT IN ('sent', 'cancelled') ORDER BY id DESC LIMIT 20"
+):
+    print(row)
+PY
+```
+
+Bodies are encrypted with a Fernet key in `backend/data/mail-outbox.key`, created
+on first use beside `users.db` in the backend-data volume. The daily object store
+backup copies `users.db` alone, so restoring without the key makes mail still queued
+settle `failed`; nothing else is lost.
+
+When no mail can leave (no `CLOUDFLARE_EMAIL_TOKEN`, no `HOST_APP`, an unusable
+key), `/v1/nodes/claim` and its resend answer 503 `mail_unavailable` with
+`Retry-After` and record nothing, so the node never shows a pending claim. Sign-in
+answers 503 "Sign-in by email is unavailable". From the console, an address change
+(the account's own or an administrator's) answers 503 "Changing the address by
+email is unavailable", and a claim mail asked for again from the claim page or My
+Nodes answers 503 "Claiming by email is unavailable". The server log names the cause.
+A token, account or sending-domain refusal from Cloudflare (401, 403, 404) is
+retried like any failed send, and each attempt logs an ERROR with its code.
+
+### Bounce and complaint events
+
+Without a queue, bounces and suppressions in the send answer still mark the claim
+address undeliverable. The queue adds hard bounces and complaints reported
+after the send. Soft bounces and rejected-as-suppressed events change nothing: a
+suppression is not proof of a dead address.
+
+Run these with wrangler, once per environment, each with a queue of its own (a
+pulled event is gone for any other puller). Names in angle brackets are yours.
+
+1. Create the queue and its dead-letter queue. Retention defaults to 4 days, goes
+   up to 14 (1209600 s), and is fixed at 24 h on the Workers Free plan; events
+   wait that long while the server is down.
+   `wrangler queues create <queue> --message-retention-period-secs 1209600`
+   `wrangler queues create <dlq> --message-retention-period-secs 1209600`
+2. Add a pull consumer. An event the server fails to apply goes back on the queue
+   and, after `--message-retries` (default 3, at most 100), to the DLQ; without
+   a DLQ it is deleted. A DLQ nobody pulls keeps messages 4 days.
+   `wrangler queues consumer http add <queue> --message-retries 5 --dead-letter-queue <dlq>`
+3. Subscribe the sending domain (one domain per subscription). `--events` takes
+   the short names, as in Cloudflare's other examples; the delivered payload
+   type is the full `cf.email.sending.message.*` either way, and that is what
+   the server filters on.
+   `wrangler queues subscription create <queue> --source email.sending --zone-id <zone> --domain <sending domain> --events message.bounced,message.complained`
+   Check it with `wrangler queues subscription list <queue>`: it should show the
+   subscription with both events.
+4. Make an API token with Account > Queues > Edit (read and write; the server
+   writes to acknowledge).
+5. Set `CLOUDFLARE_EMAIL_EVENTS_QUEUE_ID` (from `wrangler queues list`) and
+   `CLOUDFLARE_EMAIL_EVENTS_TOKEN` in `backend/.env`; the account id is already
+   in `docker-compose.yml`. Restart the server.
+6. Check `docker compose logs server | grep "Mail events"`. `Mail events: on`
+   means it is pulling; `Mail events: off, since <names> not set` says what is
+   missing.
+
+Cloudflare signs nothing here, so the pull token and account id are the only
+trust. Keep the queue for this subscription alone.
+
+---
+
+## Mender mirror
+
+mender-auto-accept, on the central host that holds the Mender token, pushes the
+whole Mender fleet to each server every 30 s. The server keeps it in the
+`mender_devices` table and, in `mirror` mode, answers registration from it
+instead of calling Mender, so the Mender token no longer sits on the droplets.
+The contract is in [`mender-snapshot.md`](mender-snapshot.md).
+
+`MENDER_SOURCE` in `backend/.env` picks where registration asks:
+
+| Value | Registration asks | Notes |
+|---|---|---|
+| `api` (default) | Mender, live, with `MENDER_PAT` | Unchanged from before the mirror |
+| `shadow` | Mender, live; the mirror is also read and compared | Disagreements are logged, the live answer decides |
+| `mirror` | `mender_devices` only | Refuses with `mender_unreachable` when the mirror is stale: no snapshot, or the last one older than `MENDER_MIRROR_MAX_AGE_S` (default 300 s); the other reasons are under `mender_unreachable` below |
+
+Case and surrounding spaces are ignored, and blank means `api`. Any other value
+refuses registration and raises `mender_unreachable`.
+`MENDER_PAT`, `MENDER_SERVER` and `MENDER_TIMEOUT_S` are only read in `api` and
+`shadow`, and go at step 7 below.
+
+A device the server could not store cleanly is kept with an issue (the
+`snapshot_issue` column), for example a `node_id` that two devices claim.
+`GET /api/admin/fleet` carries the issue on the row, and registration
+refuses that `node_id` alone, logging `mender mirror refuses <node_id> as
+ambiguous: ...` at WARNING, with the ids quoted. The rest of the push is
+applied. The 200 reply counts these as `rejected`. A device's issue is logged as
+a WARNING only when it is new or has changed since the last push, so a standing
+issue does not repeat every 30 s; the log carries at most 20 such lines per push
+and then one line with the number left. Refused pushes (401) are logged as a
+WARNING at once and then at most once a minute, with the count held back and the
+last client address. What is checked and what is stored is in
+[`mender-snapshot.md`](mender-snapshot.md).
+
+The test environment stays on `api`. Give it a `MENDER_SYNC_TOKEN` and a third
+target in `RETINA_SYNC_TARGETS` only if you want it fed.
+
+After any change to `backend/.env`, `docker compose up -d server` applies it;
+`docker compose restart` does not re-read the file.
+
+### Cutover
+
+Prod and staging, in order. Steps 1 to 6 are reversible.
+
+1. Ship the release with `MENDER_SOURCE=api` (the default). Nothing changes yet.
+   nginx refuses a request to localhost, so the check runs inside the server
+   container, as `deploy/wait-for-health.sh` does. Define `snap_status` once per
+   shell, in `/opt/retina-server`; it POSTs with no token and prints the status:
+   ```bash
+   snap_status() { docker compose exec -T server python3 -c "import http.client as h; c = h.HTTPConnection('localhost', 8000); c.request('POST', '/api/internal/mender/snapshot', b''); print(c.getresponse().status)"; }
+   ```
+   With no token set it answers 404:
+   ```bash
+   snap_status
+   # 404
+   ```
+2. Mint one sync token per environment and set it by hand. Never reuse one
+   across environments, and keep it out of tickets and chat.
+   ```bash
+   openssl rand -hex 32
+   vi /opt/retina-server/backend/.env      # MENDER_SYNC_TOKEN=<token>
+   docker compose up -d server
+   snap_status
+   # 401 now: configured, and this request carried no token
+   ```
+   To see the route as the sender does, through Cloudflare and nginx, use the
+   public API host (`API_HOST` as set for `tst`) with a browser User-Agent, or
+   Cloudflare answers 403 with `error code: 1010`:
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -A 'Mozilla/5.0' -X POST "https://${API_HOST}/api/internal/mender/snapshot"
+   # 401
+   ```
+   A token shorter than 32 characters counts as unset: both checks keep
+   answering 404 and the log has an ERROR line naming `MENDER_SYNC_TOKEN`, once
+   and then at most once a minute with the count held back.
+3. Ship node-infra with the targets. On the central host, add one `url=token`
+   pair per environment to `RETINA_SYNC_TARGETS` in the auto-accept `.env`
+   (format in node-infra's README). The timer starts the service every 30 s, so
+   the next run picks it up. Check the pushes land:
+   ```bash
+   # On the central host
+   journalctl -u mender-auto-accept.service --since '5 min ago'
+   ```
+   Then read the mirror's state (`adm /api/admin/fleet`, as below). `mirror`
+   should show `last_snapshot_at` seconds old, `source` as
+   `mender-auto-accept@<host>`, the `device_count`, and `stale` false.
+4. Shadow. On prod and staging set `MENDER_SOURCE=shadow` and run
+   `docker compose up -d server`. Read what it finds:
+   ```bash
+   docker compose logs server | grep 'mender shadow'
+   docker compose logs server | grep 'mender shadow' | grep -v 'shadow agrees'
+   ```
+   `agrees for <node_id>` is INFO. `disagrees for <node_id>: api=... mirror=...`
+   and `could not read the mirror for <node_id>: <reason>` are WARNING; find the
+   cause of every one before moving on. A node the mirror refuses as ambiguous
+   also has a `mender mirror refuses` line. Stay in shadow for at least three
+   days and at least one real registration or reflash, which is the only case
+   that exercises the comparison. A node that never re-registers proves nothing.
+5. Set `MENDER_SOURCE=mirror` on staging and `docker compose up -d server`.
+   Register or reflash a staging node and confirm it is accepted, and
+   that no `mender_unreachable` arrives. A node that is already registered
+   needs an approval first, or must have no verified owner and have been quiet
+   (see "Registering a node again").
+6. Same on prod.
+7. Remove the Mender token from the servers. This needs the follow-up change
+   that deletes the api and shadow code. After it ships, delete `MENDER_PAT`,
+   `MENDER_SERVER` and `MENDER_TIMEOUT_S` from `backend/.env` on each droplet,
+   run `docker compose up -d server`, and check
+   `grep MENDER_PAT /opt/retina-server/backend/.env` finds nothing.
+8. In the Mender UI revoke the old Personal Access Token and create a new one for
+   the auto-accept host only, in that host's `MENDER_PAT`.
+
+Rollback before step 7: set `MENDER_SOURCE=api` in `backend/.env` and run
+`docker compose up -d server`. From step 7 the PAT is gone from the servers, so
+the way back is a redeploy of the release that still has the api code plus a new
+`MENDER_PAT`.
+
+### Running the sender
+
+- An empty fleet from Mender is pushed as it is. Registration then fails closed
+  for every node, because no device is present, and `mender_snapshot_count_drop`
+  fires. Look at the Mender account before blaming the sender.
+- Targets are pushed one after another, and each one that does not answer holds
+  the sweep for at least its 10 s timeout. With several dead targets a sweep can
+  run past the 30 s timer, and the live targets are pushed later than usual.
+- Keep chrony (or another NTP client) running on the central host. A clock more
+  than 300 s fast gets every push refused with 422 (`generated_at` in the future),
+  and the mirror goes stale. A clock stepped back makes every push a 409 until it
+  catches up with the last stored `generated_at`.
+- A 403 with `error code: 1010` in the sender's log is Cloudflare's browser
+  integrity check, not the server. See "Cloudflare" in
+  [`mender-snapshot.md`](mender-snapshot.md).
+
+---
+
+## Registering a node again
+
+A node signs its registration with its device key. The server checks the
+signature against the key Mender accepts for the node at that moment, and stores
+that key's fingerprint with the node. Once a node has registered with a
+signature, an unsigned registration for it is refused. With
+`NODE_REGISTER_PROOF_REQUIRED` on, every unsigned registration is refused, new
+ids included. A signature that does not verify is always refused, and a valid
+one does not replace the approval below.
+
+A new `node_id` registers as usual. One that is already registered, a reflashed
+board for example, registers again in two cases:
+
+- It was allowed from the node's page, by its verified owner in the dashboard or
+  by an administrator in the admin console. An owner an administrator assigned is
+  not a verified one.
+- It has no verified owner and nothing has been heard from it (heartbeat, frame
+  or registration) for `REREGISTER_QUIET_S` seconds.
+
+Until then the register call gets the same `403` and `Retry-After` as any other
+refusal. Nothing about the node changes and its current token keeps working.
+
+An approval works once: the next successful registration uses it up and revokes
+the previous token. It expires after `REREGISTER_APPROVAL_TTL_S` seconds.
+Allowing again replaces it with a fresh one, and it can be cancelled. An owner's
+approval stops counting if the node changes hands. Allow and cancel are logged as
+events in the admin console.
+
+An approval given while a signed attempt is held admits only the key that attempt
+proved. Any other attempt is still held and the approval stays open. An approval
+given beforehand, or after an unsigned attempt, admits the first attempt that may
+register. If the node has tried again with another key since the page was loaded,
+allowing answers with a message and shows the new attempt: look, and press again.
+
+Held attempts count against the registration limit of 5 an hour and 20 a day per
+`node_id`. Allowing a node gives it that allowance back, so a board that kept
+retrying gets in at its next attempt the approval admits, within about 6
+minutes. An owner who expects to reflash a node can also allow it beforehand.
+
+The node's page and the admin console show the time of the held attempt, and
+whether it proved the earlier key, a new one (as after a reflash) or none (as
+with older node software). A signed attempt stays shown when an unsigned one
+follows it, but only while its key is the one Mender accepts; a later signed one
+replaces it.
+
+The page also says when the open approval is for an earlier attempt than the one
+shown; allowing again covers the shown one. It says too when the node has to
+prove its key first, which takes updating its software to a release that signs.
+
+A held attempt also mails the node's verified owner a link to the node's page, at
+most once per node every 6 hours, but only when an approval could let that
+attempt in. An unsigned attempt refused for want of a signature mails nobody.
+
+The `registration_held` alert fires on a held attempt, and again when the node
+does register, saying whether that was by owner approval, admin approval or
+quiet. For an unsigned attempt refused for want of a signature its text says
+`asked to register again without proving its key; held`. The alert cooldown is
+per type, not per node, so not every attempt reaches the channel. An unsigned
+attempt for a new id, with the requirement on, leaves only the log line, and so
+does a signature that does not verify.
+
+These settings go in `backend/.env`; `docker compose up -d server` applies a
+change, `docker compose restart` does not:
+
+| Setting | Default | Allowed |
+|---|---|---|
+| `REREGISTER_QUIET_S` | 7200 (2 hours) | 0 to 8640000000 (100000 days) |
+| `REREGISTER_APPROVAL_TTL_S` | 86400 (24 hours) | 60 to 8640000000 (100000 days) |
+| `NODE_REGISTER_PROOF_REQUIRED` | false | true or false |
+| `NODE_REGISTER_PROOF_WINDOW_S` | 600 (10 minutes) | 60 to 86400 |
+
+The last is how far a signature's time may be from the server's clock. An invalid
+value logs a warning and the default is used.
+
+### Requiring signed registrations
+
+1. Deploy the server with `NODE_REGISTER_PROOF_REQUIRED` off. Nodes that do not
+   sign register as before.
+2. Release the `retina-telemetry` that signs in a `retina-node` stack release.
+3. Wait until every node runs that release or a later one. The heartbeat's
+   `versions.retina_node`, listed by `adm /api/admin/node-reports`, stays empty:
+   a node has nowhere to read it from. Ask Mender, where a device's inventory
+   has it as `data-docker.mender-docker-compose.retina-node.version`. In
+   node-infra, `mender-auto-accept/rollout_report.py --retina-node <release>`
+   prints it as `stack=` for each accepted node (one page, at most 100 devices).
+   Go by that column: the verdict also weighs the OS, and does not compare a
+   `-dev` build with the release.
+4. Set `NODE_REGISTER_PROOF_REQUIRED=true` and `docker compose up -d server`.
+
+From then on a node on older software cannot register at all, neither new nor
+again, while its present token keeps working. Setting it to `false` again is the
+way back, though a node that has already signed goes on needing a signature.
+
+### Why a node's registration is refused
+
+A refusal over the signature is logged with its reason:
+
+```bash
+docker compose logs server | grep 'registration of .* refused'
+```
+
+| Reason in the line | What it means | What to do |
+|---|---|---|
+| `not signed, and a signature is required` | No signature, from a node that has signed before or with the requirement on | Update the node's stack release. On a release that signs, the node could not use its device key: `errors` in its `/data/retina-telemetry/status.json` says why |
+| `Retina-Node-Timestamp is more than <n> s from the server's clock` | The node's clock is off | Nothing: the node corrects it at its next attempt. If many nodes keep getting this, check the server's clock |
+| `the signature does not verify with the key held for the node` | The node signed with another key than the one the server holds, or the request changed on the way | In Mender, the node's accepted key must be the one the board has now; after a reflash the new one has to be accepted. In `mirror` mode a new acceptance takes up to one push to arrive |
+| `no key is held for the node`, `the key held for the node cannot be read`, `the key held for the node is of a type or size that is not supported` | The accepted key is missing or unusable | Look at the node's accepted key in Mender, and in `mirror` mode at what the mirror holds (see "Mender mirror"). Ed25519, ECDSA P-256 and RSA of 2048 to 4096 bits work |
+| `... headers instead of one`, `... is empty or too long`, `... is not 1 to 12 digits`, `... is of an unknown version`, `... is not base64` | A signature header is malformed or missing its pair | Look for a fault in the node's software, or something on the way that changes headers. An unknown version can mean the node is newer than the server |
+
+A refusal with no such line has another cause, for example a device Mender has
+not accepted, the registration limit or a held attempt. Refused attempts count
+against that limit, so a node whose cause is fixed can take a while to get in.
+
+An approval does not let in a node whose signed attempt is held and that has
+since gone back to software that does not sign, with the same key: the approval
+is tied to that key. No line is logged for it. The node registers once it runs a
+release that signs.
+
+---
+
 ## Alert reference
 
 Alerts fire via webhook (`ALERT_WEBHOOK_URL`) with a per-alert-type cooldown of
@@ -340,8 +724,118 @@ not set` on a staging or test box with no destination, and `services/alerting.py
 warns when the format is `clickup_chat` and the token is absent, which is the
 case where the URL took and every alert 401s regardless.
 
-Do not look for `log_destination()`'s `Alerting enabled` line: it is logged at
-INFO, and the deployed stack emits no INFO at all (ClickUp 123zgec374r).
+`log_destination()` also logs an `Alerting enabled` line at INFO. It shows in
+`docker compose logs server` as a second signal that a destination is set.
+
+---
+
+### `mender_unreachable`
+
+**Trigger:** Registration could not get an answer about a device from its
+Mender source, so the node is refused. The message carries the reason. Nodes
+already registered keep streaming.
+
+| Reason in the message | Cause |
+|---|---|
+| `mirror stale (no snapshot yet)` | `mirror` mode and no snapshot has ever arrived |
+| `mirror stale (last snapshot 412 s ago, limit 300 s)` | Pushes stopped; the age is the time since the last accepted push |
+| `mirror stale (last snapshot is 95 s in the future, the server clock went back)` | The last push is stamped more than 30 s ahead of this server's clock, which stepped back since. Fix the clock; the next accepted push clears it |
+| `mirror stale (MENDER_MIRROR_MAX_AGE_S='five minutes' is not a number)` | `MENDER_MIRROR_MAX_AGE_S` is not a positive number of seconds. Registration refuses rather than fall back to 300 s. Fix it in `backend/.env` |
+| `mirror unreadable: <driver message>` | The mirror table could not be read, for example the migration has not run. The message is the database driver's |
+| `unknown MENDER_SOURCE 'x'` | The value is not `api`, `shadow` or `mirror` |
+| a Mender HTTP error or timeout | `api` or `shadow`: Mender is down, or `MENDER_PAT` is wrong, expired or revoked |
+
+**Check, mirror stale:** the sender runs on the central host, not on a droplet.
+On that host:
+```bash
+systemctl list-timers mender-auto-accept.timer
+systemctl status mender-auto-accept.service
+journalctl -u mender-auto-accept.service --since '10 min ago'
+```
+No recent runs means the timer is stopped: `systemctl enable --now
+mender-auto-accept.timer`. Runs with a failing push show the status: 401 is a
+token that does not match the server's `MENDER_SYNC_TOKEN`, 404 a server with
+no usable token, 413 a fleet over 2 MiB, 422 a body whose envelope the server
+refused (the central host's clock more than 300 s ahead of the server gives this
+too), 403 with error 1010 Cloudflare's browser integrity check, a connection
+error a route or network problem. A bad single device does not give 422: it is
+counted as `rejected` in the 200 reply. If Mender itself cannot be read, the
+sender pushes nothing and the mirror goes stale. If the host is fine, check the server end:
+```bash
+docker compose logs server | grep -i mender | tail -20
+```
+Registration recovers on the next accepted push, within 30 s. `GET
+/api/admin/fleet` gives the same reason, as `mirror.stale_reason`.
+
+**Check, unknown value:** fix `MENDER_SOURCE` in `backend/.env` and run
+`docker compose up -d server`.
+
+---
+
+### `mender_token_rejected`
+
+**Trigger:** The scheduled token check
+(`services/tasks/mender_token_check.py`, every
+`MENDER_TOKEN_CHECK_INTERVAL_S`, default 900 s) got a 401 or 403 from Mender
+for `MENDER_PAT`. Only runs on production (staging and test set the interval
+to 0) and in `api` and `shadow` mode. Every registration is
+refused with `mender_unreachable` until it is fixed; nodes already registered
+keep streaming.
+
+A token that has not expired is refused when it was deleted, or when the Mender
+user who made it was removed from the tenant, which revokes every token that
+user made. Mender's user list shows whether the user named by the token's `sub`
+claim still exists. To fix it, make a new token in hosted Mender (Settings,
+Personal access tokens) as a user who will stay, put it in `backend/.env` as
+`MENDER_PAT`, keep the file at mode 0600, and recreate the server:
+```bash
+docker compose up -d server
+# 200 means Mender accepts the new token
+docker compose exec -w /app/backend server python -c "import asyncio; from services import mender; print(asyncio.run(mender.token_status()))"
+```
+The restart forgets the alert, so no `resolved:` follows a fix; the alert just
+stops.
+
+---
+
+### `mender_token_expiring`
+
+**Trigger:** The same check found `MENDER_PAT`'s own `exp` claim less than 14
+days away, or past. The message gives the date. Replace the token as for
+`mender_token_rejected` before then.
+
+---
+
+### `mender_snapshot_source_changed`
+
+**Trigger:** An accepted push carried a `source` different from the stored one.
+Sent after the snapshot was applied.
+
+Normally the sender is the same host every time, so this is either a
+deliberate change (a new central host, a renamed sender) or someone else holding
+the sync token. Treat it as a leak until shown otherwise:
+```bash
+# Compare the mirror with hosted Mender (devices, statuses, node ids)
+adm /api/admin/fleet | head -c 2000
+```
+If the change was not yours, rotate `MENDER_SYNC_TOKEN` on the server and on the
+auto-accept host (steps in [`mender-snapshot.md`](mender-snapshot.md)). The next
+real push replaces a forged snapshot, unless the forged one was stamped up to
+300 s ahead, in which case real pushes answer 409 until their clock passes it.
+
+---
+
+### `mender_snapshot_count_drop`
+
+**Trigger:** An accepted push lists more than 20% fewer devices than the
+previous one. Sent after the snapshot was applied.
+
+A bulk decommission in Mender does this once, and the new count becomes the
+baseline. Otherwise treat it as a leak, and do the same as for
+`mender_snapshot_source_changed`: compare with hosted Mender, then rotate the
+token on both ends. While the mirror holds a forged short list, the missing
+devices are `present=false` and cannot register; the next real push restores
+them.
 
 ---
 
@@ -473,7 +967,7 @@ It paces fixed-rate against `ANALYTICS_REFRESH_INTERVAL_S`, so durations should 
 After a node's geometry changes, confirm it registered and is solving sensibly:
 
 ```bash
-curl -sk https://localhost/api/radar/nodes | jq '.nodes | keys'
+tst /api/radar/nodes | jq '.nodes | keys'
 ```
 
 ```bash
@@ -597,7 +1091,7 @@ No immediate action required. Watch `solver_queue_pct` over the next few minutes
 **Check which nodes are gone:** the payload is `{"nodes": {node_ref: {…}}, …}`,
 so the identity is the key and a disconnected node is named by its ref.
 ```bash
-curl -sk https://localhost/api/radar/nodes | python3 -c \
+tst /api/radar/nodes | python3 -c \
   "import sys,json; nodes=json.load(sys.stdin)['nodes']; [print(r, n['status']) for r, n in nodes.items() if n['status']=='disconnected']"
 ```
 
@@ -618,7 +1112,7 @@ curl -sk https://localhost/api/radar/nodes | python3 -c \
 
 **Check ADS-B feed:**
 ```bash
-curl -sk https://localhost/api/radar/data/aircraft.json | python3 -c \
+tst /api/radar/data/aircraft.json | python3 -c \
   "import sys,json; d=json.load(sys.stdin); print(len(d.get('aircraft',[])), 'aircraft')"
 ```
 
@@ -704,7 +1198,7 @@ working, so this alert means a reading well outside even that.
 
 **Check per-node miss rates:**
 ```bash
-adm /api/admin/leaderboard | python3 -c \
+adm /api/radar/leaderboard | python3 -c \
   "import sys,json; rows=json.load(sys.stdin)['leaderboard']; [print(r['node_ref'], r.get('miss_rate','?')) for r in rows]"
 ```
 
@@ -730,29 +1224,32 @@ its own history.
 
 **Immediate action:**
 ```bash
-# On server — check if backup exists on R2:
-# (if R2 is configured)
-adm /api/admin/storage
+# On server — check if the object store has a snapshot:
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -c "from services import object_store; print(object_store.describe(), object_store.list_keys('snapshots/'))"
 ```
 
-Server will start with empty state if snapshot is corrupt. Trust scores and reputation data need to rebuild from scratch — this takes hours under normal node load. Not a functional outage.
+When the local snapshot is missing or corrupt and a store is configured, the server loads that copy itself on start. With no usable copy it starts with empty state. Trust scores and reputation data need to rebuild from scratch — this takes hours under normal node load. Not a functional outage.
 
 **Investigation:** Check disk health (`df -h`, `dmesg | grep -i error`) and whether a partial write happened during a previous crash.
 
 ---
 
-### `r2_replication_failed`
+### `object_store_replication_failed`
 
-**Trigger:** R2 upload of the state snapshot failed.  
-**What it means:** Local snapshot is being saved, but off-server backup is stale. If the droplet is lost, recovery falls back to an older R2 snapshot.
+**Trigger:** Upload of the state snapshot to the object store failed.  
+**What it means:** Local snapshot is being saved, but off-server backup is stale. If the droplet is lost, recovery falls back to an older snapshot in the object store.
 
-**Check R2 config:**
+**Check the object store config** (prints variable names only, never the values):
 ```bash
-# R2 credentials are in backend/.env — verify they're set:
-grep R2 /opt/retina-server/backend/.env
+grep -oE '^(OBJECT_STORE|R2)_[A-Z_]+=' /opt/retina-server/backend/.env
 ```
+Once any `OBJECT_STORE_*` name is set, the `R2_*` names are ignored. Then run the check script, which prints the provider, region and bucket it resolved and writes, reads, lists, multipart-uploads and deletes test objects under `healthcheck/object-store-check/`:
+```bash
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.object_store_check
+```
+It exits 0 only when every step prints PASS; a FAIL line names the step that broke.
 
-Not an emergency. The local snapshot still runs every 60 s. Urgent only if combined with `snapshot_corrupt` (no local backup AND R2 backup stale).
+Not an emergency. The local snapshot still runs every 60 s. Urgent only if combined with `snapshot_corrupt` (no local backup AND object store backup stale).
 
 ---
 
@@ -768,7 +1265,7 @@ df -h /opt/retina-server/backend/coverage_data && du -sh /opt/retina-server/back
 
 **What to clean first:**
 1. Old archive files — these are the biggest consumers. The `archive_lifecycle_task` background task should be rotating them, but it may not be running or its retention window may be too long.
-2. Log files: `docker compose logs` doesn't write to disk — check `/var/log` on the host.
+2. Log files: container logs are json-file, capped at 50 MB × 5 per service under `/var/lib/docker/containers`; also check `/var/log` on the host.
 3. `coverage_data/` subdirectories — each node accumulates coverage map data here.
 
 **If you need space immediately:**
@@ -821,6 +1318,187 @@ curl -sk https://localhost/api/health
 
 > **Always `git push` before deploying.** `git pull` on the server does nothing if the commit isn't pushed.
 
+### Compacting days that live only in the object store
+The hourly archive lifecycle compacts each complete tracks day, and each ADS-B
+snapshot day, into one `compact.parquet` and uploads it (see the tracks and
+ADS-B archives in [`architecture.md`](architecture.md)). Days whose raw parts
+were already uploaded and deleted locally before that shipped have no compact.
+The command below builds one from the object store's copy of each such day. It
+works on the tracks store unless given `--store adsb`; run it once for each.
+
+Run it once after deploying compaction on a host whose object store holds
+tracks or ADS-B days that are gone from local disk. After that the hourly sweep keeps
+up. That includes a raw part flushed late into a day whose compact is kept
+only in the object store: the sweep fetches the store's compact and compacts
+the part into it. On a fresh host with an empty `coverage_data`, run it with
+`--sidecars-only` to restore the missing local `compact.json` files; it
+compacts nothing, but like any run it settles a day's upload record first,
+which can upload `compact.json`. A day
+shows in availability as cold from its local `compact.json`.
+
+From `/opt/retina-server`, dry run first:
+
+```bash
+docker compose exec -w /app/backend server python3 -m scripts.compact_offloaded_days --dry-run
+docker compose exec -w /app/backend server python3 -m scripts.compact_offloaded_days [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+docker compose exec -w /app/backend server python3 -m scripts.compact_offloaded_days --sidecars-only
+docker compose exec -w /app/backend server python3 -m scripts.compact_offloaded_days --store adsb --dry-run
+```
+
+Each day prints one line: the outcome, then the compact's parts, rows and
+bytes. A dry run says `would compact`, `would restore` or `would settle` where
+a real run changes something. The last line counts the outcomes.
+
+| Outcome | Meaning |
+|---|---|
+| `done` | The day's compact already lists every raw part in the store. Nothing is downloaded or uploaded. A local `compact.parquet` is checked first, in a dry run too: a damaged one makes the day `failed`. |
+| `restored` | Only the local `compact.json` was missing; it was copied from the store. |
+| `compacted` | The compact was built. With no local compact, it was built from the store's raw parts (and its compact, if it has one), uploaded with its `compact.json`, and the local `compact.json` was written; the upload is recorded first, see below. With a local compact that lacked some of the store's raw parts, that compact was checked as for `done`, they were merged in and the local compact replaced; the lifecycle uploads it on its next cycle. |
+| `skipped` | The day was left alone, and the line says why: the day is not complete, local raw parts are waiting for the hourly sweep, the store holds no raw part of it, or `--sidecars-only` was given and the day needs compacting. |
+| `would settle` | Dry run only. The day has a `compact.pending.json`, the record of an upload that was cut short. A real run settles it first (see below) and then carries on with the day. |
+| `failed` | The day was left as it was, and the line says why, for example a download or upload that did not go through, or `changed while compacting, run again`. The other days still run. The lines about a `compact.pending.json`, an unreadable `compact.json` or a damaged local compact are explained below. |
+
+Exit status is 0 when no day failed, 1 when one did or when the store lists
+no day under the prefix (an empty store, or a listing that failed), and 2 when
+no object store is configured. Run again after a failure: a `done` day costs
+nothing, and a run cut short is finished by the next one.
+
+The command never deletes a raw part or any other object in the store, never
+deletes a raw part locally, and never uploads a local compact. Locally it
+removes only its own temp files and its own upload record. It is safe while the
+server runs.
+Raw parts are downloaded one day at a time into a temp directory under the
+system temp dir (`--work-dir` moves it, but not inside the store's local root), which is
+removed afterwards. `--jobs` sets the parallel downloads per day (8).
+
+Before it uploads a compact, the command writes `compact.pending.json` in the
+day's local directory (`year=…/month=…/day=…` under `coverage_data/tracks/`,
+or `coverage_data/adsb/`). It is the record of an upload: the compact's
+manifest with its size and sha256. Only this command writes it, and it is
+never uploaded. The command holds the compaction lock from writing the record
+to removing it. In between it uploads `compact.parquet`, then `compact.json`,
+and writes the local `compact.json`. The hourly sweep and the lifecycle's
+deletions wait for the lock meanwhile.
+
+A run that dies, or an upload reported as failed (which may have landed
+anyway), leaves the record, and the day prints:
+
+```
+failed: could not upload <key>; compact.pending.json stays until the hourly sweep or the next run settles it
+```
+
+That needs no action. Reads of the day stay exact while the record stands: the
+server reads the compact the store holds if it is the record's or the day's
+`compact.json`'s, and the raw parts beside it are those that compact's own
+manifest does not list. The next hourly cycle settles the record from what the
+store holds:
+
+- the upload landed: the store's `compact.json` is made the record (uploaded
+  unless the store already has it), then the local `compact.json` is written
+  from it, and the record is removed;
+- the upload never landed (the store holds another compact, or none): the
+  record is removed and `compact.json` stays as it was;
+- the store cannot say (a download or listing failed), or it holds the
+  record's compact but refuses that `compact.json`: the record stays until a
+  later cycle. A store that keeps refusing writes keeps the record, and the
+  log says `... whose compact.json it did not take`; reads stay exact.
+
+Until it is settled the sweep compacts nothing of the day, and availability
+does not change. The cycle after it settles compacts the day's late raw parts
+into the compact the store holds. On a host whose object store is unconfigured
+after a record was left, the record never settles, and the day's late raw parts
+stay uncompacted until the store is configured again. A rerun of the command
+settles the record before anything else on the day. When the store cannot say
+or refuses the `compact.json`, the run prints:
+
+```
+failed: compact.pending.json records an upload the store can neither confirm nor rule out (a download or listing failed), or whose compact landed but whose compact.json the store would not take; run again once the store answers
+```
+
+The cycle logs each settle as a line starting `compaction:`, and its counts line
+(`compaction tracks: {...}`) shows `settled`, `dropped` and `unsettled`. A
+`compact.json` restored from the store's copy counts as `repaired`, and so does
+one rewritten from a local compact after a crash, once that compact passes the
+read-back check a build does (one an earlier release built is checked in its own
+schema).
+
+Three cases need the operator. A record that cannot be read ends the day with:
+
+```
+failed: <path> <why>; delete it and run this command again for the day
+```
+
+Until then the day answers 503 and the sweep leaves it alone. Delete that
+`compact.pending.json`, then run the command again for the day (`--from` and
+`--to` set to it). A `compact.json` that cannot be read, on a day with no local
+compact, ends the day with:
+
+```
+failed: <path> <why>; the hourly sweep restores it from the store's copy, then run again
+```
+
+The day answers 503 until the hourly sweep restores the file from the store's
+copy; run the command again after that. The sweep restores it only if the
+store's `compact.json` is a usable manifest of that day. If it is not, the
+sweep logs `there is no local compact and the object store has no usable
+compact.json; leaving the day alone` and the day stays at 503.
+
+The third is a damaged local compact: its footer reads, but its size is not
+the one its `compact.json` gives for the same manifest, and it does not hash to
+that sha256. The sweep logs `compaction: <path>/compact.parquet is <n> bytes,
+not the <m> of the compact <path>/compact.json describes with the same
+manifest: it is damaged; leaving the day alone until it is deleted (the object
+store's copy is then read) or restored`, keeps `compact.json`, and counts the
+day as an error each sweep. Reads skip what they cannot decode and answer short,
+and the lifecycle never uploads it. If `compact.parquet.uploaded` beside it
+holds the `sha256` in `compact.json`, delete `compact.parquet` and the day is
+read from the store's copy; otherwise restore the file from a backup.
+
+The command finds such a day too. A day whose local compact lists every raw
+part is `done`, and one whose local compact lacks some of the store's raw
+parts gets them merged in, only after that compact passes: its size and sha256
+match its `compact.json` (when that describes the same build) and every page
+decodes. Otherwise the day prints
+`failed: the local compact.parquet does not match its compact.json (size/sha256); delete it if compact.parquet.uploaded holds the sha256 in compact.json (the store's copy is then read), else restore it from a backup`,
+or `... is damaged: <reason>; ...` when a page does not decode, and the run
+exits 1. A dry run checks too, so it prints the same `failed` line instead of
+`done` or `would compact`. On a day that needs merging, the run after that
+delete builds on the store's copy instead and uploads the merged compact.
+
+Two bodies come with a 503 from `/api/data/tracks` and `/api/data/adsb`:
+
+- `The archived day YYYY-MM-DD could not be loaded from cold storage.` The
+  day has no local compact and its `compact.json` or record cannot be read; or
+  the store lists its compact, or its `compact.json` promises one, and the
+  download fails or the file fails its check (remembered for 30 seconds); or a
+  record stands on a day with a `compact.json` and the store's compact is
+  neither the record's nor the `compact.json`'s. A compact the store lists but
+  cannot download is this 503, not an empty answer.
+- `The archived day YYYY-MM-DD changed while it was read; try again.` A raw
+  part of the day kept vanishing during the read, through 2 re-plans. Repeat
+  the request.
+
+Availability counts nothing for a day whose `compact.json` or record cannot be
+read.
+
+Three settings in `backend/.env` govern what compaction keeps and caches;
+`docker compose up -d server` applies a change:
+
+- `TRACKS_COMPACT_RETENTION_DAYS` (365): how long a compacted day stays on
+  local disk after its UTC day ends. It is deleted only once uploaded and when
+  the day has no raw part left on disk; its `.uploaded` sentinel stays. 0 keeps
+  it forever.
+- `TRACKS_COLD_CACHE_MAX_BYTES` (2 GiB): the disk the cache of days fetched
+  back from the object store may use. 0 keeps nothing between requests.
+- `TRACKS_COLD_MISS_TTL_S` (600): how long a day the object store does not
+  have is remembered before it is asked for again. 0 remembers nothing. A
+  compact the store lists but cannot download is not a miss; it fails for 30
+  seconds.
+
+The ADS-B store has its own three, `ADSB_COMPACT_RETENTION_DAYS` (365),
+`ADSB_COLD_CACHE_MAX_BYTES` (1 GiB) and `ADSB_COLD_MISS_TTL_S` (600), with the
+same meanings.
+
 ### Which connected nodes have no public handle
 Every public surface names a node by its `node_ref`, and a node whose registry
 row is missing or carries no ref is dropped from all of them rather than
@@ -833,9 +1511,13 @@ Run it before a deploy that moves a surface into ref space, where the answer
 must be "none" or those nodes vanish from the map:
 ```bash
 cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'
-import json, sqlite3, urllib.request
+import json, os, sqlite3, urllib.request
 
-fleet = json.load(urllib.request.urlopen("http://localhost:8000/api/radar/nodes"))["nodes"]
+req = urllib.request.Request(
+    "http://localhost:8000/api/radar/nodes",
+    headers={"X-API-Key": os.environ.get("RADAR_API_KEY", "")},
+)
+fleet = json.load(urllib.request.urlopen(req))["nodes"]
 # Keyed on node_id on a server that predates the migration and on node_ref
 # after it, so `have` holds both columns of every row that carries a ref and a
 # listing in either key space is answered against the same set.
@@ -937,12 +1619,15 @@ the Feature gates table in [`architecture.md`](architecture.md). To flip one:
 edit `backend/.env`, then `docker compose up -d` (env-only, no `--build`).
 Standard rollout is `shadow` first: shadow counters accumulate in
 `/api/test/solver-stats` (`fov`, `claiming`, `consensus` blocks) without the
-stage binding; flip to `active` only after the shadow soak looks sane. Read it
+stage binding; flip to `active` only after the shadow soak looks sane.
+`SOLVER_CROSSCHECK_MODE` has only `off` and `shadow`: its `crosscheck` block
+is read to set its gates, not to bind it. Read it
 on the admin host, where Cloudflare Access signs you in
 (`admin.retina.fm/api/test/solver-stats`), or on the droplet with
 `tst /api/test/solver-stats`.
 Instant rollbacks: any mode flag back to `shadow`/`off`, and
 `TRACK_SMOOTHER=ewma` for display smoothing.
+`SOLVER_PERFORMANCE_WEIGHTS=1` weights each node's measurements by its measured performance file (nodes without one keep the SNR weight); set it back to 0 to roll back, env-only, no rebuild.
 
 ### Node reputation penalties (`REPUTATION_PENALTY_SCALE`)
 
@@ -1028,6 +1713,7 @@ summarized per node in `/api/radar/analytics` (`empirical_coverage.fov`:
 persistently above ~12 means a calibration leak, not real coverage (the
 simulator only generates detections in-wedge). Real nodes legitimately learn
 near-omni.
+`FOV_DISAPPEARANCE_PD=1` (the default) counts a disappearance event (`fov.neg_events` in `/api/test/solver-stats`) only inside the learned range cut, and there only where the node's measured Pd for the aircraft's class at that range and altitude is at least 0.5 on a bearing in view, the range cut alone deciding where the Pd can't be read; nothing is ever recorded beyond the cut. Set it to 0 for the range cut alone, env-only, no rebuild.
 
 Where the points come from depends on `KNOWN_LANE_MODE`. Off: the emit loop's
 ADS-B-tagged detections. Anything else (binding is the default): the CLAIM lane
@@ -1052,5 +1738,525 @@ rationale to be written down). Persisted state with an older schema is
 discarded at node registration on the next deploy — staging and prod both,
 no manual volume surgery. Do NOT hand-delete files on the volume; the
 running server re-persists its in-memory copy over them.
+
+### Moving object storage to B2
+
+The server keeps three things in the object store: `archive/` and `tracks/`
+(detection and track archives, uploaded after 1 day), `backups/users-db/`
+(daily, kept 30 days) and `snapshots/state_snapshot.json` (rewritten on every
+state snapshot). To move them from R2 to Backblaze B2, do each step on staging,
+then on prod. Run the commands on the box in `/opt/retina-server`
+(`ssh retina-prod` for prod).
+
+**1. Bucket and key**, in the Backblaze web console:
+- Create a private bucket, `<b2-bucket>`, for each environment that has one today.
+- Note its Endpoint. The console shows `s3.<region>.backblazeb2.com`; write it as
+  `https://s3.<region>.backblazeb2.com`.
+- Under Lifecycle Settings pick "Keep only the last version". B2 keeps every
+  version by default: an S3 delete only adds a delete marker and an overwrite
+  adds a new version, and both stay stored and billed. The app rewrites the
+  snapshot on every snapshot and prunes `backups/users-db/` daily, so with the
+  default the bucket only grows.
+  ([lifecycle rules](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules),
+  [S3 DeleteObject](https://www.backblaze.com/apidocs/s3-delete-object))
+- Under Caps & Alerts, raise the daily caps before step 2. With the free-tier
+  caps an upload past the storage cap fails with 403 `storage_cap_exceeded`, and
+  a read past the Class B cap with 403 `download_cap_exceeded`, until the
+  counters reset at 00:00 GMT. The storage cap must clear the R2 bucket's size.
+  The app mostly uploads and lists, but every read (GET or HEAD) is Class B,
+  including the state snapshot recovery when the local copy is missing, so a
+  Class B cap that a copy or a check script has used up fails exactly then.
+  ([caps](https://www.backblaze.com/docs/cloud-storage-data-caps-and-alerts))
+- Create an application key restricted to that bucket, with "Read and Write"
+  access. That key cannot list other buckets (no `listAllBucketNames`), which
+  neither the app nor rclone with `no_check_bucket` needs.
+- `keyID` goes to `OBJECT_STORE_ACCESS_KEY_ID` and `applicationKey` to
+  `OBJECT_STORE_SECRET_ACCESS_KEY`. The `applicationKey` is shown only once, and
+  the master application key does not work with the S3 API.
+  ([app keys](https://www.backblaze.com/docs/cloud-storage-s3-compatible-app-keys))
+- Create a second, temporary key for that bucket, also read and write, for rclone
+  in step 2. The app's own key is then never typed into a shell. Step 6 deletes it.
+
+**2. Copy the existing objects**, with rclone from any machine. Define both
+remotes in environment variables, so nothing lands in a config file or the shell
+history. Use a read-only R2 API token and the B2 migration key. B2 goes through
+its S3 API, like the app, so both sides expose MD5 and `rclone check` compares
+content. Set the non-secret values first:
+```bash
+export RCLONE_CONFIG_R2_TYPE=s3
+export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+export RCLONE_CONFIG_R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+export RCLONE_CONFIG_R2_REGION=auto
+export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+export RCLONE_CONFIG_B2_TYPE=s3
+export RCLONE_CONFIG_B2_PROVIDER=Other
+export RCLONE_CONFIG_B2_ENDPOINT=https://s3.<region>.backblazeb2.com
+export RCLONE_CONFIG_B2_REGION=<region>
+export RCLONE_CONFIG_B2_NO_CHECK_BUCKET=true
+```
+Then read the four credentials. Each `read` waits for one line and echoes
+nothing: the R2 token's access key id and secret, then the migration key's keyID
+and applicationKey. Keep this shell open through step 5.
+```bash
+read -rs RCLONE_CONFIG_R2_ACCESS_KEY_ID && export RCLONE_CONFIG_R2_ACCESS_KEY_ID
+read -rs RCLONE_CONFIG_R2_SECRET_ACCESS_KEY && export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY
+read -rs RCLONE_CONFIG_B2_ACCESS_KEY_ID && export RCLONE_CONFIG_B2_ACCESS_KEY_ID
+read -rs RCLONE_CONFIG_B2_SECRET_ACCESS_KEY && export RCLONE_CONFIG_B2_SECRET_ACCESS_KEY
+```
+Copy and compare:
+```bash
+rclone copy r2:<r2-bucket> b2:<b2-bucket> --fast-list --transfers 192 --checkers 64 \
+  --s3-no-head --update --use-server-modtime --progress
+rclone check r2:<r2-bucket> b2:<b2-bucket> --one-way --fast-list
+```
+The archive is many small files, so the copy is bound by round trips, not
+bandwidth, and wants many transfers. `--s3-no-head` and `--use-server-modtime`
+stop rclone from reading every object back from B2 (one Class B call each);
+`check` then compares MD5 from listings, where R2 has one, and sizes for objects
+the app uploaded in parts. A live server keeps rewriting
+`snapshots/state_snapshot.json` in R2, so `check` may report it as different
+until step 4.
+
+**3. Set the env**, staging first, then prod:
+- With an editor (not `echo ... >>`, which puts the secret in the shell history),
+  add `OBJECT_STORE_ENDPOINT_URL` (`https://s3.<region>.backblazeb2.com`),
+  `OBJECT_STORE_ACCESS_KEY_ID`, `OBJECT_STORE_SECRET_ACCESS_KEY` and
+  `OBJECT_STORE_BUCKET` to `/opt/retina-server/backend/.env`. Add
+  `OBJECT_STORE_REGION` only if it differs from the endpoint's.
+- Leave the `R2_*` lines for now. They are ignored once any `OBJECT_STORE_*`
+  name is set, and deleting the `OBJECT_STORE_*` lines is the rollback until step 6.
+  R2 does not have what the app wrote to B2 after the switch, so before deleting
+  them copy it back, with an R2 token that can write:
+  `rclone copy --update --use-server-modtime b2:<b2-bucket> r2:<r2-bucket>`.
+- Recreate the server so it rereads `backend/.env`:
+  ```bash
+  cd /opt/retina-server && docker compose up -d
+  ```
+- Run the check script. It must show provider `b2` and PASS on every step:
+  ```bash
+  cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.object_store_check
+  ```
+
+**4. Final copy**, right after the switch:
+```bash
+rclone copy --update --use-server-modtime --s3-no-head --fast-list r2:<r2-bucket> b2:<b2-bucket>
+```
+Not `rclone sync`: it deletes from B2 everything that is not in R2, and that
+now includes what the app has written to B2 since the switch. `--update` skips
+files that are newer on B2, so R2's last state snapshot or today's `users.db`
+backup does not overwrite the newer copy. `--use-server-modtime` compares upload
+times from the listing instead of fetching each object's metadata, and still
+copies what R2 received or rewrote after step 2.
+
+**5. Verify:**
+- The check script passes in each environment.
+- `rclone check r2:<r2-bucket> b2:<b2-bucket> --one-way --fast-list` reports
+  nothing missing. It may report `snapshots/state_snapshot.json`, and the current
+  day's `backups/users-db/` key, as different: B2 holds the newer copy, so leave
+  it alone.
+- The next day, the day's `backups/users-db/` key is on B2:
+  `rclone lsf b2:<b2-bucket>/backups/users-db/ | tail -1`.
+- New `archive/` keys appear after the lifecycle's next cycles.
+- No `object_store_replication_failed` alert.
+
+Then drop the credentials from the shell:
+```bash
+unset RCLONE_CONFIG_R2_ACCESS_KEY_ID RCLONE_CONFIG_R2_SECRET_ACCESS_KEY RCLONE_CONFIG_B2_ACCESS_KEY_ID RCLONE_CONFIG_B2_SECRET_ACCESS_KEY
+```
+
+**6. Revoke R2:**
+- Delete the R2 API tokens in Cloudflare, the app's and the migration one, and
+  the B2 migration key in Backblaze.
+- Remove the `R2_*` lines from each `backend/.env`, recreate the server with
+  `docker compose up -d`, and rerun the check script.
+- Deleting the R2 bucket is a separate decision.
+
+---
+
+## Aircraft database
+
+`coverage_data/aircraft_db/aircraft_db.npz` maps ICAO hex to ICAO type. Mictronics
+types an airframe first. The FAA model code fills the rest, through a map learned
+from the airframes both sources know.
+
+**When it runs.** Weekly, in a child process. The first fetch comes
+`AIRCRAFT_DB_START_DELAY_S` after a boot with no file, a stale one or one that
+won't load. A failed run retries six hours later.
+
+**When it fails.** The last good file stays and the reason is in the server log
+(`docker compose logs server | grep -i "aircraft database"`). With no file, types
+stay null and nothing else stops. `AIRCRAFT_DB_ENABLED=0` turns it off. A source
+past the caps in `backend/services/aircraft_db.py` fails the run with a reason in
+the log, and the fix is to raise the cap.
+
+**Force a refresh.** The URLs and user agent are the `AIRCRAFT_DB_*` values in
+`backend/config/constants.py`, or your overrides in `backend/.env`:
+```bash
+docker compose exec -w /app/backend server python3 -m services.aircraft_db \
+  --mictronics-url <url> --faa-url <url> --faa-user-agent <string> \
+  --out coverage_data/aircraft_db/aircraft_db.npz
+```
+
+**If the FAA starts answering 403.** Its CDN refuses anything but a browser
+string. Update `AIRCRAFT_DB_FAA_USER_AGENT`. It goes to `registry.faa.gov` only:
+any other host, a mirror or a redirect target, gets the server's own agent, so
+this setting can't cure a 403 from one.
+
+**Licences.**
+- The Mictronics aircraft database is under the Open Data Commons Attribution
+  License (ODC-By), https://github.com/Mictronics/aircraft-database . Conveying
+  the database itself must carry the licence text, so the file stays out of this
+  public repo and out of the image. Output that is publicly used carries a
+  notice: "Contains information from the Mictronics aircraft database, made
+  available under the ODC Attribution License".
+- The FAA registry is a US government work, public domain (17 USC 105).
+  `MASTER.txt` holds owner names and addresses: the build reads only the hex and
+  the model code, and the download is deleted after every run. A killed run's
+  download is removed as soon as the child stops, or at the next boot if the
+  server died with it.
+
+---
+
+## Node performance
+
+Once a day a job reads each real node's detections and the aggregator's ADS-B
+and fits the node's system constant, its Pd by aircraft class, range and
+altitude, and its place on the leaderboard.
+
+**When it runs.** Daily at `PERFORMANCE_JOB_TIME_UTC` (02:30 UTC), in a child
+process under `nice`, killed past `PERFORMANCE_JOB_TIMEOUT_S` (30 min). The first
+check comes `PERFORMANCE_JOB_START_DELAY_S` after a boot, so a server that missed
+its slot catches up. A failed run retries six hours later. Its health is
+`task_last_success["performance_refresh"]`, expected every 86,400 s and read as
+stale after twice that, two days. `PERFORMANCE_JOB_ENABLED=0` turns it off; the
+files already on disk are still served.
+
+**What it writes.** Under `coverage_data/`:
+- `performance/days/<date>/<node>.json`, one count table per node and day, kept
+  35 days. A table with opportunities is never read again; a table with none is
+  read again while the day's detection files are local, and only a table with
+  opportunities replaces it.
+- `performance_<node>.json`, the node's fit over the last 7 days, and
+  `performance_<node>.owner.json` where the owner's tenure starts inside that
+  window. It carries `snr_median_db` (median SNR of the detections the match rate
+  counts), `verified_range_p85_km` (85th percentile of their receiver-to-aircraft
+  ground range) and `hours_observed` (the window's 10 s buckets holding at least one
+  archived detection, in hours, so a node that hears nothing reads low), each null
+  when the window has no data for it. Days tabled before these keys existed add
+  nothing to them. `config_version` is the config version the window ended on.
+- `performance/class_table.json`, the fleet's per-class offsets, refitted every
+  30 days.
+- `tower_match.json`, the stored tower match.
+- `performance/system_constant.json`, the fleet's system-constant model, refitted
+  by every run after the node files and the sweep and written atomically. `status`
+  is `fitted` (4 or more fitted nodes), `too_few_nodes`, or `tau_at_bound`: tau sits
+  at an end of its 0.1-40 dB range, as when a few nodes' descriptors seem to explain
+  every node, and the file then holds no calibration: the validation is there when 5
+  or more nodes were fitted, none under 5 (`too_few_nodes` never has it). The
+  calibration document holds the intercept, the active terms with their shrunk
+  coefficients (and a number's spread over its carriers), covariance, tau, dropped
+  terms and why, the fitted nodes' median threshold and processing gain and the
+  class table. A node missing an active term is predicted the fleet average for it,
+  with a sigma widened by what that term varies across the fleet, and a category
+  value the fleet never held adds the term's prior too; what two missing terms share
+  is left out. From 5 nodes the file also has the leave-one-node-out table with the
+  intercept-only model beside it. Fitted nodes have a measured (not "at least") S_n,
+  a matched tower, at least 5,000 opportunities, and are not config-suspect.
+  Internal: no route serves it. The leave-one-out table names node ids; the
+  calibration document has none and no positions. A failed fit is logged and leaves
+  the last file.
+- `performance/last_run.json`, written last.
+
+Nothing is mirrored and no table holds it: each environment computes its own. A
+killed run loses nothing, since every write is atomic and the next run fills the
+missing days while their detection files are still local (3 days).
+
+**Force a run.** On the droplet:
+```bash
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.node_performance --daily
+```
+The app loads the files again only after its own run or a restart.
+
+**Fleet model.** Same form, from the droplet:
+```bash
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.node_performance --system-constant
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.node_performance --system-constant --calibration > fleet_calibration.json
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.node_performance --predict --band UHF --tower-eirp-dbm 80 --baseline-km 30
+```
+The first prints the stored model: terms, tau, the leave-one-out table. The second
+prints the calibration document alone, which goes in tower-finder's runtime dir as
+`fleet_calibration.json`. The third predicts S for a node that doesn't exist from the
+flags it is given (`--help` lists one per term): S ± sigma, tau, and per class
+S + σ_k - T. `--band` is upper-cased, as the job reads a config row's band. A flag
+the model has no term for, a value it can't read, or a category value no fitted node
+held gets a line on stderr naming it, and the exit stays 0. All three read the stored
+file. `--system-constant` alone prints what the file holds, whatever its status: when
+no calibration is published (`too_few_nodes` or `tau_at_bound`) that is the status, the
+reason, the node count and the leave-one-out table when 5 or more nodes were fitted;
+`--json` prints the file as stored. It exits 1 only when there is no file or it
+doesn't parse as a JSON object. `--calibration` and `--predict` exit 1, with a line
+saying why, unless the status is `fitted`.
+
+**After rollout.** A window reads claims only when every day with opportunities in it holds the claim columns. Where aggregator rows start at rollout that is the first run; where they already exist, windows read tags for up to seven days. The leaderboard keeps today's order and numbers until a node that can take a place reads claims, because a tag rate isn't a score: a low-tag node would rank on how seldom it tags. While one does, every rankable node ranks on S_n, a window that still holds an older day reading tags until that day leaves it. If none does any more, the board goes back to today's order.
+
+**Low-tag nodes can't be scored yet.** Pd counts claims that pass the quality gate, and a node that tags few aircraft has few of those however good its hardware is. On a 2 h real replay two such nodes read 0.03 and 0.12, where two tagging nodes read 0.80 and 0.65. Waiting doesn't change this: on claims these nodes read lower than on tags. Read their Pd and S_n as not scored, not as weak.
+
+**Unranked nodes.** A node with no rank shows why:
+- `no_opportunities`: no aircraft the node could have seen in the window.
+- `low_evidence`: fewer than 1,000 opportunities, no located curve or SNR floor to
+  fit from, or neither tags nor claims to read a delay residual from.
+- `low_ceiling`: the fit's ceiling is under 0.5, so the node misses more than half of even its easiest aircraft and S_n can't rank it. A located fit whose 50 % point sits past its strongest cell with evidence reads the same: it never reached half its aircraft, and its ceiling was never seen. S_n is still published.
+- `tower_unknown`: no matched tower, or the matched tower's licence lists no power, so the system constant is null.
+- `config_suspect`: the delay residual MAD is over 1.5 µs, which reads as a node sited away from its configured position. A node with fewer than 30 tag residuals is read from its refreshed holds, each measured against the live fix, which is a weaker check: on real frames it flagged nodes 5 km off, some at 2-3 km and none at 1 km.
+- `synthetic`: a simulated node. The job writes no file for it.
+
+**At least.** A node whose Pd stays on its plateau down to its weakest cells has no 50 % point to fit. It publishes S_n at the weakest 3 dB of cells reading 0.5, which has passed the 50 % point under any ceiling, with `system_constant_bound` set to `at_least` and no sigma, and ranks on that figure. A slow rise can still read a few dB over. A located fit whose 50 % point sits past the weakest cell reads `at_least` too. Its ceiling is what the strong half of its evidence detected.
+
+A rankable file with no row on the board takes no place on any reader and has no
+status: it reads as not ranked until the node is listed.
+
+**Tower match.** The match lives on the node's active config row:
+`tower_callsign`, `tower_eirp_dbm`, `tower_antenna_height_m`, `tower_band`,
+`tower_polarisation`, `tower_match_status` (`matched`, `frequency_mismatch`,
+`not_found` or `unsupported_region`) and `tower_matched_at`. The app's
+`tower_match_refresh` task fills it, on unless `TOWER_MATCH_ENABLED=0`. 120 s
+after boot and then every 600 s it takes each active row of a real node that has
+a callsign, a frequency and a tower position and no match yet, or a match older
+than 7 days, and asks `TOWER_FINDER_URL`'s `GET /api/towers/lookup` with the
+tower's callsign, frequency and position. The receiver's position is never sent.
+A row is rewritten only when the answer differs; an unchanged answer only moves
+`tower_matched_at`. A new config version keeps the match when its callsign,
+frequency and tower position are unchanged.
+
+A tower-finder without the lookup (HTTP 404) gets the older radius search
+instead: `/api/towers` within 30 km of the tower, matched the same way, with the
+polarisation unknown. A failed lookup writes nothing and is retried on the next
+pass; three failures in a row end the pass. The rows are asked in a random order
+each pass, so a few that keep failing can't hold the others back. A `not_found`
+answer for a row that already has a match keeps a stored match or frequency
+mismatch, since tower-finder answers without a state the FCC didn't answer. EIRP is the licensed figure or null, never a placeholder.
+The daily performance job and `scripts/node_performance.py` use the row's match
+first and fall back to `tower_match.json`, which the job still refreshes daily as
+before, within `PERFORMANCE_JOB_TOWER_BUDGET_S` (15 min) of the run's
+`PERFORMANCE_JOB_TIMEOUT_S`; a stored file the job can't read stops the run
+before any node file is written. Archive rows carry `tx_eirp_dbm` (the row's EIRP
+when matched, else null) and the node's hardware columns; public reads never
+return them.
+
+**Weekly post to tower-finder.** Off until `TOWER_FINDER_FEEDBACK_TOKEN` is set,
+to the same value tower-finder is configured with; it posts to `TOWER_FINDER_URL`.
+Unset or blank, nothing is sent and no connection is made. Once a week, from
+Monday 04:00 UTC, one row per node goes to `POST /api/feedback/tower-outcome` with
+`Authorization: Bearer <token>`, in batches of 100. A row carries the tower
+position, `fc_hz` and callsign of the config version the window ended on (the
+file's `config_version`), `snr_median_db`, `verified_range_p85_km`,
+`hours_observed`, `adsb_match_rate` and the day after the window's last day as
+`observed_at`. `adsb_match_rate` is detections over opportunities, the node's
+detection probability on the ADS-B aircraft in its window. `hours_observed` counts
+the 10 s buckets holding at least one archived detection, so a node that hears
+nothing reads low. The receiver position is the active version's published one,
+the point the map and the archive carry, never the registry's. `system_constant_db`
+and `range_50pct_km` go only where their bound is `measured`. A tower-finder that
+predates those two answers 422 naming them, and the run sends again without them.
+Never posted: synthetic nodes, private nodes (the same test public reads use), nodes
+without an active configuration holding the receiver and tower positions and
+`fc_hz`, and nodes whose window ended more than 7 days before the post day. These
+are left out too, each with a `tower outcome: <node> not posted, <reason>` log line:
+a file with no `config_version` (written before the job recorded it, until the next
+daily run) or naming a version the registry doesn't hold, so a tower changed after
+the window never takes that window's figures; a window measured with the receiver
+more than 1 km from the active one's, in the version it ended on or in any version
+in force during it, since a move under one tower doesn't split a window and the row
+carries the active site's published position, so the figures posted were measured
+within 1 km of that site (a survey nudge of metres still posts); a fit whose
+`rank_status` is `config_suspect`, as its configured site is in doubt; and a window
+that doesn't end after the one last posted for that node, so a quiet node's last
+window counts once. tower-finder refuses a whole batch for one value outside its
+bounds, so a figure outside them (say `snr_median_db` over 200) is left out of its
+row with a warning and the rest goes as built; a position or `fc_hz` outside them
+leaves the node out. The `run_id` is `archive-<ISO year>-W<week>`
+(`archive-2026-W46`), and tower-finder keeps one row per node, run id and tower, so
+a week posted twice is stored once.
+A server that was down at the slot posts when it is back within the same ISO week;
+a whole missed week is not posted late. A failed run retries every hour. A run with
+no node to post records nothing and checks again in an hour. The last week posted
+is in `coverage_data/tower_outcome_posted.json` (`week`, `at`, and `windows`, each
+node's `observed_at` as last posted, written after a run's every batch was taken).
+Delete it to post the current week again; that forgets the windows too, so a window
+already posted last week and still within 7 days goes again. Look for `tower outcome: posted N node(s) for <week>` on
+success and `tower outcome post failed` with the traceback on failure. Health is
+`task_last_success["tower_outcome_post"]`, expected every 604,800 s; a loop that is
+running reports at least hourly, and switched off it never reports.
+
+**Local stacks.** They fetch the aircraft files 600 s after boot unless
+`AIRCRAFT_DB_ENABLED=0`. The job reads aggregator rows, which only
+`ADSB_FALLBACK_ENABLED=1` produces. Without it the node files read
+`no_opportunities`, or `config_suspect` for a node over the residual line, and
+the leaderboard shows no status: no node is ranked, so it keeps today's order
+and numbers with every new field null.
+
+---
+
+## Fleet history
+
+**What it is.** One entry per node per UTC day in `data/runtime/fleet_history.json`,
+which the admin console's Fleet Visualization page draws its uptime grid and its
+graphs from. `fleet_history_task` (`backend/services/tasks/fleet_history.py`)
+writes the day in progress again every hour, and the day that just ended for the
+last time a minute past each midnight UTC, from the fleet rows, the nodes' last reports, the published analytics and the open fleet issues.
+It reads what the admin routes read and writes that one file: no node, registry
+or database row is changed.
+
+**What a day says.** `state` is `down` for a node the server did not hear from in
+those 24 hours and `ok` for one it did, whether or not it sent any data;
+`availability24h` is how much of the day its data arrived. The running totals
+are kept with what they grew by that day (`tracks_day`, `detections_day`).
+`errors_day` is the errors the node reported that day, added up from one hourly
+write to the next, because the server holds only each node's last 64
+(`ERRORS_KEPT`); where a write found all 64 to be new, more may have come and
+gone unseen, and `errors_day_floor` marks the count as a least.
+
+**When it misses a day.** A boot within six hours after midnight records the day
+that ended if it has no record. Later than that the day is left out, since the
+rolling 24 hours no longer stand for it, and the page shows it as having no data.
+An hour that fails is made up by the next. A failed write of the day that ended
+is retried three times, fifteen minutes apart, with the reason in
+the server log (`docker compose logs server | grep -i "fleet history"`).
+
+**By hand.** `POST /api/admin/fleet-history/record` (the Refresh button on the
+page) writes the day in progress now, as the hourly run does. Each day carries
+`recorded_at`, when it was last written.
+
+**What it costs.** One run reads the fleet rows and the node reports once, as a
+load of the admin Fleet Data page does, and rewrites the one file: a few hundred
+bytes per node per day.
+
+**Bringing in an older record.** `POST /api/admin/fleet-history/import` lays a
+history kept elsewhere under the file's: days the server has no record of are
+added, and on a day it has, its own figures stay and the upload only fills in
+what the day lacks. `POST /api/admin/fleet-issues/import` adds issues by id
+and leaves one already on file as it is, edits and all. Both take a JSON body
+in the shape their GET gives, can be sent again without harm, and refuse one
+that is not in that shape. Neither has a button: they were for the first load.
+
+**The fleet check.** The weekly check run outside the server, against Mender
+and Cloudflare, finds what the server cannot. `POST
+/api/admin/fleet-issues/sync` (the Sync fleet check button on Fleet Issues)
+takes one run of it, `{"date": "YYYY-MM-DD", "issues": [...]}` with every
+issue the run has open, and brings the file in line: an issue the run has is
+opened or kept going, and one open on file that the run no longer has is
+closed on the run's date. The kinds the daily check judges (Offline, Check-in
+overdue, the two Tracker kinds) on nodes the server hears from are left to it,
+both ways. An issue someone has edited on the page keeps its severity and
+known mark. A run with no issues is refused, since it would close everything.
+
+**The issue check.** When a day is closed its issues are checked first
+(`backend/services/fleet_issue_rules.py`), and the result written to
+`data/runtime/fleet_issues.json`, which the Fleet Issues page shows:
+
+- *Offline* (the server has not heard from the node for 48 hours) and *Check-in
+  overdue* (26 to 48 hours).
+- *OS version differs from fleet*, *retina-node version differs* and *Dev build*,
+  from the versions the nodes report. Not judged while fewer than three nodes
+  report a version.
+- *Tracker: no data*, for a node that checked in during the day and whose
+  detections did not grow, and *Tracker: no tracks*, for one whose data arrived
+  for at least half the day with detections and no new tracks.
+
+A finding with an open issue keeps that issue going; one without opens a new
+one; an open issue judged clear is closed that day. An issue of any other kind
+(a failed deployment, a tunnel down), and one that could not be judged that
+day, is left as it is. Severity: Medium, Info for a version behind while the
+node is offline and for a node under 14 days old, Low at most for a `Lab`
+node, then whatever the file's `rules` say for the node (`nodes` with
+`severity` or `max_severity`, `known`, and `issues` to keep it to some kinds).
+A severity set by hand on the page is not rated again, and the follow-up and
+the known mark are never touched. A check that fails is logged and the day is
+recorded without it.
+
+**Off.** `FLEET_HISTORY_ENABLED=0`; the issue check alone with
+`FLEET_ISSUES_ENABLED=0`.
+
+## API access
+
+Who may use the keyed data API, and what each caller is allowed.
+
+**Who is entitled.**
+- A contributor: an account that owns a node which delivered accepted
+  detections on at least `CONTRIBUTOR_MIN_ACTIVE_FRACTION` (0.5) of the last
+  `CONTRIBUTOR_WINDOW_DAYS` (30) complete UTC days. Below that, access holds for
+  `CONTRIBUTOR_GRACE_DAYS` (7, fractions of a day allowed) and then lapses. The
+  job `entitlement_refresh` evaluates this every `ENTITLEMENT_REFRESH_INTERVAL_S`
+  (3600) seconds. An invalid value falls back to its default with a warning.
+- A customer: an account with a grant (below).
+- Administrators always.
+
+Keys of an account that is not entitled are kept and refused, never deleted.
+They work again once the account is entitled.
+
+**Tier limits.** Two tiers, `contributor` and `customer`, in the `tiers` table.
+Defaults: contributor 60 requests a minute, 2 streams, 86,400 s of history;
+customer 600, 10, 604,800. Read and change them on `/app/backend/data/users.db`.
+No restart is needed.
+
+A tier's requests and streams are counted per account, not per key: all of an
+account's keys spend one allowance between them, and its signed-in sessions
+(the dashboard) another of the same size. An account holds at most 20 keys
+that are not revoked (`MAX_LIVE_KEYS`, `backend/services/api_keys.py`); one
+more is refused with a 409 until one is revoked.
+
+```bash
+cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'
+import sqlite3
+db = sqlite3.connect("file:/app/backend/data/users.db?mode=ro", uri=True)
+print(db.execute("SELECT name, requests_per_minute, max_concurrent_streams, max_history_span_s FROM tiers").fetchall())
+PY
+```
+
+A change needs a writable connection (`sqlite3.connect("/app/backend/data/users.db")`,
+then `db.commit()`):
+
+```sql
+UPDATE tiers SET requests_per_minute = 120 WHERE name = 'contributor';
+```
+
+**Grants.** A grant is an `entitlements` row of kind `customer`, source
+`manual`, with an optional `ends_at`. Past `ends_at` access ends at once, and
+`entitlement_refresh` stamps `lapsed_at` on its next run. A revoke stamps
+`lapsed_at` at once. To list an account's rows by e-mail:
+
+```bash
+cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'
+import sqlite3
+db = sqlite3.connect("file:/app/backend/data/users.db?mode=ro", uri=True)
+for row in db.execute(
+    "SELECT e.kind, e.source, e.starts_at, e.ends_at, e.lapsed_at "
+    'FROM entitlements e JOIN "user" u ON u.id = e.user_id WHERE u.email = ? ORDER BY e.starts_at',
+    ("someone@example.com",),
+):
+    print(row)
+PY
+```
+
+**Activity record.** `node_activity_days` holds one row per real node per UTC
+day with accepted detections, flushed every 60 s by the `activity_flush` task
+and once more on shutdown. The contributor rule counts these rows.
+
+The archive backfill of the window runs once by itself, a minute after the first
+start with an empty window. To run it by hand (safe to repeat; it prints the
+number of new rows):
+
+```bash
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.backfill_activity_days
+```
+
+Partition days are the hourly flush time, so a day near midnight may shift by up
+to an hour. Without object storage only the ~3 days of local raw parts can be
+filled.
+
+**Stale tasks.** `activity_flush` (stale after 6 min) and `entitlement_refresh`
+(stale after 4 h) show in `stale_tasks` of `/api/admin/metrics` like the other
+background tasks. A longer `ENTITLEMENT_REFRESH_INTERVAL_S` needs
+`entitlement_refresh` raised in `backend/core/task_registry.py`.
 
 ---

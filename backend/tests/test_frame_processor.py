@@ -9,6 +9,7 @@ import time
 import types
 
 import pytest
+from retina_analytics.association import predict_observation
 from retina_tracker.track import TrackState
 
 from config.constants import GT_DISPLAY_STALE_S
@@ -411,6 +412,66 @@ class TestProcessOneFrame:
         s_in, _node_cfgs, _enqueued_at = state.solver_queue.get_nowait()
         assert s_in["anchor_key"] == "mn-dark-test-1"
         assert s_in["n_nodes"] == 2
+
+    def test_a_mixed_candidate_is_queued_on_one_node_kind(self, monkeypatch):
+        """A candidate pairing real hardware with the synthetic fleet reaches
+        the queue cut to the real nodes (services/solver_input_purity.py):
+        the two kinds never share a solve, and real wins when two real nodes
+        are in it.  Same plumbing as the test above, so the stub is the one
+        place a mixed set can be injected without a fleet."""
+        from retina_analytics.association import AssociationRound
+
+        mixed = {
+            "initial_guess": {"lat": 35.0, "lon": -82.0, "alt_km": 7.0},
+            "initial_velocity": {"vel_east_ms": 100.0, "vel_north_ms": 50.0},
+            "measurements": [
+                {"node_id": "site-a", "delay_us": 10.0, "doppler_hz": 5.0, "snr": 15.0},
+                {"node_id": "synth-GVL-0001", "delay_us": 11.0, "doppler_hz": 4.5, "snr": 14.0},
+                {"node_id": "site-b", "delay_us": 12.0, "doppler_hz": 4.0, "snr": 14.0},
+                {"node_id": "synth-GVL-0002", "delay_us": 13.0, "doppler_hz": 3.5, "snr": 13.0},
+            ],
+            "n_nodes": 4,
+            "timestamp_ms": int(time.time() * 1000),
+            "adsb_hex": None,
+            "chi2_per_dof": None,
+            "n_epochs": 0,
+            "cv_epochs": [],
+            "track_pair_ids": [("t1", "t2")],
+            "track_ids": ["t1", "t2", "s1", "s2"],
+            "track_ids_by_node": {
+                "site-a": ["t1"],
+                "site-b": ["t2"],
+                "synth-GVL-0001": ["s1"],
+                "synth-GVL-0002": ["s2"],
+            },
+            "anchor_key": "mn-dark-test-2",
+        }
+        one_of_each = {
+            **mixed,
+            "measurements": mixed["measurements"][:2],
+            "n_nodes": 2,
+            "track_ids": ["t1", "s1"],
+            "track_ids_by_node": {"site-a": ["t1"], "synth-GVL-0001": ["s1"]},
+            "anchor_key": "mn-dark-test-3",
+        }
+        monkeypatch.setattr(
+            state.node_associator,
+            "submit_tracks_round",
+            lambda *a, **kw: AssociationRound(pairs=[], anchored_inputs=[mixed, one_of_each], claims=[]),
+        )
+        monkeypatch.setattr(state, "solver_queue", queue.Queue())
+        register_test_node("test-anchor", _PLACED_CFG)
+        default = PassiveRadarPipeline(DEFAULT_NODE_CONFIG)
+        process_one_frame("test-anchor", _make_frame(), default)
+
+        s_in, _node_cfgs, _enqueued_at = state.solver_queue.get_nowait()
+        assert s_in["anchor_key"] == "mn-dark-test-2"
+        assert [m["node_id"] for m in s_in["measurements"]] == ["site-a", "site-b"]
+        assert s_in["n_nodes"] == 2
+        assert s_in["track_ids"] == ["t1", "t2"]
+        # One real node and one synthetic is no solve of either kind.
+        assert state.solver_queue.empty()
+        assert state.solver_input_kind_split == 2
 
 
 # ── Multinode result conversion ──────────────────────────────────────────────
@@ -1148,3 +1209,81 @@ class TestGroundTruthGhostPruning:
         state.track_histories["ghosttrail"] = deque([[34.9, -82.4, 30000, old]])
         self._build()
         assert "ghosttrail" in state.track_histories
+
+
+class TestSignedDetection:
+    def test_a_signed_detection_leaves_no_signature_keys(self):
+        """The server no longer checks per-frame signatures, so a frame that
+        carries one comes out of processing with no verdict stamped on it."""
+        from services.tcp_handler import _enqueue_detection, _per_node_last_enqueue
+
+        register_test_node("test-signed", _PLACED_CFG)
+        _per_node_last_enqueue.pop("test-signed", None)
+        data = _make_frame() | {"payload_hash": "ab" * 32, "signature": "cd" * 32, "signing_mode": "software"}
+
+        _enqueue_detection({"type": "DETECTION", "data": data}, "test-signed")
+        queued_node, frame = state.frame_queue.get_nowait()
+        process_one_frame(queued_node, frame, PassiveRadarPipeline(DEFAULT_NODE_CONFIG))
+
+        assert queued_node == "test-signed"
+        assert frame["payload_hash"] == "ab" * 32
+        for key in ("_signature_valid", "_signing_mode", "_needs_sig_verify"):
+            assert key not in frame
+
+
+class TestClaimOutcomes:
+    @pytest.mark.parametrize("mode", ["binding", "shadow"])
+    def test_every_path_lands_at_the_index_the_node_sent(self, monkeypatch, mode):
+        """Unclaimed detections sit between the claims, so binding's strip renumbers the rest."""
+        monkeypatch.setattr(state, "KNOWN_LANE_MODE", mode)
+        monkeypatch.setattr(state, "DARK_FOLLOW_MODE", mode)
+        register_test_node("test-outcomes", _PLACED_CFG)
+        geo = state.node_associator.node_geometries["test-outcomes"]
+        ts = int(time.time() * 1000)
+        fix = {"lon": -84.6, "alt_baro": 0, "gs": 0, "track": 0}
+        d_tag, d_hold, d_dr, d_dark = (predict_observation(geo, x, -84.6, 0, 0, 0)[0] for x in (33.2, 33.4, 33.6, 33.8))
+        d_live = predict_observation(geo, 33.0, -84.6, 0, 0, 0)[0]
+        # Last second's tags leave the holds, one 0.75 us off the fix still reporting; this frame's detections have none.
+        tag = fix | {"hex": "bbb222", "lat": 33.4}
+        live = fix | {"hex": "ddd444", "lat": 33.0}
+        tagged = {"timestamp": ts - 1000, "delay": [d_hold, d_live + 0.75], "doppler": [0.0, 0.0], "adsb": [tag, live]}
+        frame_processor.claim_known_targets("test-outcomes", tagged)
+        state.adsb_aircraft["ccc333"] = fix | {"hex": "ccc333", "lat": 33.6, "last_seen_ms": ts}
+        state.adsb_aircraft["ddd444"] = live | {"last_seen_ms": ts}
+        dark = {"key": "mn-dark-followed", "lat": 33.8, "lon": -84.6, "timestamp_ms": ts, "world": None}
+        dark |= {"alt_m": 0.0, "vel_east": 0.0, "vel_north": 0.0, "vel_sigma_ms": 5.0, "pos_sigma_m": 50.0}
+        monkeypatch.setattr("services.dark_follow.follow_targets", lambda: [dark])
+        # Over the path-2 claim, and over the follow claim, which never contends.
+        monkeypatch.setattr("services.known_claiming._dark_global_projections", lambda *_: [(d_dr, 0.0), (d_dark, 0.0)])
+        frame = {
+            "timestamp": ts,
+            "delay": [900.0, d_tag + 0.25, 910.0, d_hold - 0.5, 920.0, d_dr + 0.75, 930.0, d_dark - 1.0, d_live + 1.25],
+            "doppler": [0.0, 1.0, 0.0, 2.0, 0.0, -3.0, 0.0, 4.0, 0.5],
+            "snr": [20.0] * 9,
+            "adsb": [None, fix | {"hex": "aaa111", "lat": 33.2}, *[None] * 7],
+        }
+
+        process_one_frame("test-outcomes", frame, PassiveRadarPipeline(DEFAULT_NODE_CONFIG))
+
+        keys = ("claim_hex", "claim_path", "claim_contested", "claim_delay_res_us", "claim_doppler_res_hz")
+        keys += ("claim_fix_delay_res_us",)
+        expected = {
+            1: ("aaa111", "tag", False, 0.25, 1.0, None),
+            3: ("bbb222", "hold", False, -0.5, 2.0, None),
+            5: ("ccc333", "dr", True, 0.75, -3.0, None),
+            7: (None, "follow", False, -1.0, 4.0, None),
+            8: ("ddd444", "hold", False, 0.5, 0.5, 1.25),
+        }
+        claims = frame_processor._archive_buffer["test-outcomes"][-1]["_claims"]
+        assert claims == {i: pytest.approx(dict(zip(keys, v))) for i, v in expected.items()}
+
+    def test_a_failed_claiming_stage_still_replaces_what_the_wire_sent(self, monkeypatch):
+        monkeypatch.setattr(state, "KNOWN_LANE_MODE", "binding")
+        monkeypatch.setattr(frame_processor, "claim_known_targets", lambda *_a, **_k: 1 / 0)
+        register_test_node("test-outcomes-failed", _PLACED_CFG)
+        frame = _make_frame() | {"_claims": {"0": "from the wire"}}
+
+        process_one_frame("test-outcomes-failed", frame, PassiveRadarPipeline(DEFAULT_NODE_CONFIG))
+
+        assert state.known_claims_errors == 1
+        assert frame_processor._archive_buffer["test-outcomes-failed"][-1]["_claims"] == {}

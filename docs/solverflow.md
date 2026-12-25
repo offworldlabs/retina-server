@@ -117,8 +117,7 @@ flowchart TD
     p5 --> fq
 
     fq --> drain["frame_processor_loop: pop (node_id, frame),<br/>run process_one_frame in executor"]
-    drain --> s21["2.1 deferred Ed25519 verify"]
-    s21 --> s22["2.2 record_detection_frame"]
+    drain --> s22["2.2 record_detection_frame"]
     s22 --> s23["2.3 KNOWN LANE claiming (Stage 3)"]
     s23 --> s24["2.4 ADS-B seed auto-tag<br/>(ADSB_SEED_MODE=active only)"]
     s24 --> s25["2.5 tracker + single-node LM<br/>pipeline.process_frame"]
@@ -775,6 +774,61 @@ flowchart TD
 [`architecture.md`](architecture.md#feature-gates)), so in practice
 this sub-branch never reaches `active` outside staging.
 
+**Delay-and-Doppler cross-check** (`initial_guess` present,
+`SOLVER_CROSSCHECK_MODE=shadow`; between 6.2 and 6.3, after epoch alignment
+and ahead of consensus). Association pairs tracks across nodes on delay alone,
+so a candidate often carries a node that is tracking a different aircraft.
+`_crosscheck_shadow` asks which of the candidate's nodes see one aircraft, in
+one extra pool call to `retina_geolocator.crosscheck.select_crosscheck`
+(`libs/retina-geolocator/retina_geolocator/crosscheck.py`):
+
+1. Every pair of the candidate's own nodes generates exact position
+   hypotheses: the pair's two delay ellipsoids are cut at each rung of an
+   altitude ladder (0.3 to 13.8 km in 0.3 km steps), and the crossings come
+   from one quartic.
+2. A hypothesis is supported by the nodes whose delay fits it. The candidate's
+   pool measurements vote here and can be adopted, but never generate
+   hypotheses.
+3. The largest supported sets are refined with altitude free. Each node must
+   then fit on delay (`SOLVER_CROSSCHECK_DELAY_GATE_US`) and on Doppler against
+   one near-level velocity (`SOLVER_CROSSCHECK_DOPPLER_GATE_HZ`); the worst
+   node is dropped until the set passes or falls below three.
+
+Three delays always meet somewhere when altitude is free, so a three-node
+candidate cannot be tested on delay: Doppler is its spare equation. A two-node
+candidate therefore counts as corroborated only when
+`SOLVER_CROSSCHECK_MIN_WIDEN` nodes agree in all. The stage needs at least
+three measurements to compare, pool measurements included, so a two-node
+candidate is judged only when its pool has another node.
+
+There is no acting mode. The verdict is recorded as `crosscheck_meta` on every
+solve-history record of a candidate the stage ran on — published, rejected or
+unconverged — and nothing downstream reads it: the solve, pool adoption,
+trimming and every gate see the candidate exactly as it arrived.
+
+| `crosscheck_meta.outcome` | Meaning | Counters (`solver_crosscheck_*`) |
+|---|---|---|
+| `agreed` | three or more nodes fit one aircraft on delay and Doppler | `runs`, `agreed`; `would_strip` when a candidate node is left out, `would_adopt` when a pool node is taken in |
+| `pair_uncorroborated` | a two-node candidate with fewer than `SOLVER_CROSSCHECK_MIN_WIDEN` agreeing nodes in all | `runs`, `uncorroborated` |
+| `no_agreement` | no three nodes fit one aircraft | `runs`, `no_agreement` |
+| `abstained` | the stage declined to judge (a node listed twice, or fewer than three usable measurements) | `fallback` |
+| `error` | the stage raised; the candidate carries on to the solve | `fallback` |
+
+The rest of `crosscheck_meta`: `node_ids` (the agreeing set), `input_node_ids`,
+`pool_node_ids`, `dropped_node_ids`, `adopted_node_ids`; the set's `lat`,
+`lon`, `alt_km` and `speed_ms`; `node_residuals`
+(`{node: [delay_us, doppler_hz]}` for every candidate node, in the set or
+not) with `max_delay_res_us` and `max_doppler_res_hz`; `n_pairs`,
+`n_candidates`; the `delay_gate_us` and `doppler_gate_hz` in force; and
+`elapsed_ms`.
+
+The gate defaults are the tolerances 6.5 and 6.6 already apply to a finished
+solve (3.0 us, and the 60 Hz three-node ceiling). Against simulator noise
+1 us / 20 Hz did better; what real receivers need is not known, and
+`node_residuals` is recorded so the gates can be set from live data. On the
+simulator bench the stage costs about 13 ms median and 65 ms p95 per
+candidate.
+
 ### The LM itself
 
 `solve_multinode` — `libs/retina-geolocator/retina_geolocator/multinode_solver.py`,
@@ -866,6 +920,8 @@ mode per environment and read the two lanes' `rms_delay` and `gt_error_km` off
 | `N2_CONFIRM_CHI2_MAX` (6.9) | 2.0 | `config/constants.py` |
 | `_TRACK_CLAIM_TTL_S` (6.10) | 60.0 s | `services/tasks/solver.py` |
 | `_CONSENSUS_MIN_NODES` | 3 | `services/tasks/solver.py` |
+| `SOLVER_CROSSCHECK_DELAY_GATE_US` / `SOLVER_CROSSCHECK_DOPPLER_GATE_HZ` (cross-check) | 3.0 us / 60.0 Hz | `services/tasks/solver.py` (`_CROSSCHECK_DELAY_GATE_US`, `_CROSSCHECK_DOPPLER_GATE_HZ`) |
+| `SOLVER_CROSSCHECK_MIN_WIDEN` (cross-check, two-node candidates) | 4 | `services/tasks/solver.py` (`_CROSSCHECK_MIN_WIDEN`) |
 | `_SIGMA_DELAY_US` / `_SIGMA_DOPPLER_HZ` | 0.1 / 2.0 | `multinode_solver.py` |
 | `_V_BOUND_MS` / `_VZ_BOUND_MS` | 300.0 / 20.0 m/s | `multinode_solver.py` |
 
@@ -993,6 +1049,7 @@ are all the DARK lane; `lane_split` gives the per-lane record counts and
 | Block | Says | Watch for |
 |---|---|---|
 | `contamination` | Of the dark records that matched ground truth, how many carried a node that could not see the aircraft (`foreign_node_ids` on the record; verdict is the associator's own `_point_in_beam`, the same gate known-lane claiming uses) | `pct` is the live version of the offline ~60 % the cluster-splitting work exists to move. Records with no GT match, or no registered geometry for any contributing node, are **out of the denominator** — abstention, not innocence |
+| `crosscheck` | What the delay-and-Doppler cross-check (§5) would have done. `since_boot` holds its counters; `window` is read off the `crosscheck_meta` on the window's records: `outcomes`, `would_strip`, `would_adopt`, `elapsed_ms`, `vs_contamination` (its verdict against the `contamination` block's foreign-node stamp, dark records only) and `residuals` (per-node delay and Doppler residual percentiles against the agreeing set's fit) | `vs_contamination.contaminated.foreign_kept` is a contaminated candidate it would pass with the foreign node still in; `clean.node_dropped` is a clean one it would cost a node. `no_agreement` and `uncorroborated` are counted on both sides: the first means no three nodes fit one aircraft, the second only that a two-node candidate found too few supporters to be widened. A gate has to sit above `residuals.genuine`'s tail and below `residuals.foreign`'s low percentiles. Ground truth exists for simulated nodes only, so real receivers are read from `residuals.adsb_real`. `window` counts only records written while the mode is `shadow` |
 | `resolve_skips` | Candidates the re-solve suppression refused in this window, from `state.solver_resolve_skips_recent`, with the claims that blocked each one | `attempts_ratio` is all-lane skips over DARK attempts. It read ~2.4 while 6.2 claimed on admission; with the claim on publication it should sit at or below 0.5. The deque holds 500 entries against a live rate of tens per minute, so read `window_effective_minutes` before reading `total` as a window count |
 | `counters.resolve_skips_dark` | Dark share of the since-boot skip counter | — |
 | `counters.node_frames_rate_limited` | Frames `NODE_FRAME_MIN_INTERVAL_S` refused before the tracker saw them (Gate B in §2) | Not the same event as `/api/admin/metrics`' `frames_dropped`, which is `frame_queue` saturation and normally reads zero |

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RETINA node ingest
-  version: 1.6.1
+  version: 1.8.0
   description: |
     The RETINA server's HTTP API. The paths under `/v1/nodes` are the RETINA node
     ingest contract, generated from the server and versioned as a unit; everything
@@ -23,6 +23,7 @@ info:
     | `409` | The frame names a `config_version` this server never issued, or the node already has an owner |
     | `413` | The body exceeded the cap for its path |
     | `429` | Rate limited |
+    | `503` | `mail_unavailable`: this server cannot send mail, so nothing was sent and nothing was recorded |
 
     One refusal does not carry `Error`, and it is the only one: the `409` on
     `PUT /v1/nodes/claim` answers with `ClaimResponse` instead. Nothing the node can
@@ -31,11 +32,13 @@ info:
     reconciles against without a second call. Every other refusal under this prefix
     wears `Error`.
 
-    `403` is deliberately opaque: unknown device, not yet accepted by Mender,
-    already holding a valid token and in cooldown are one response, at one latency,
-    with one `Retry-After`. Registration is limited per `node_id` and answers that
-    same `403` rather than a `429`, since a distinct status would confirm to an
-    unauthenticated caller that the identity it named is one the server tracks.
+    `403` is deliberately opaque: unknown device, not yet accepted by Mender, a
+    signature that does not verify or is missing where one is needed, registered and
+    not yet allowed to register again, and in cooldown are one response, at one
+    latency, with one `Retry-After`. Registration is limited per `node_id` and
+    answers that same `403` rather than a `429`, since a distinct status would
+    confirm to an unauthenticated caller that the identity it named is one the
+    server tracks.
 
     A path under the prefix this server does not route, or a routed one called with
     the wrong method, answers in this same taxonomy too, as `{"error": "not_found"}`
@@ -97,26 +100,106 @@ paths:
         Mender directly, while the request is open, so a node registering in the gap between
         enrolling and being accepted is refused and must retry.
 
+        ## Signing the registration
+
+        A node signs every registration it sends with its device key, the private key whose public
+        half it enrolled with. The signature is over four lines of ASCII, joined by single line feeds
+        with none after the last:
+
+        1. `retina-node-registration-v1`
+        2. the `node_id`, as in the body
+        3. the `Retina-Node-Timestamp` header, exactly as sent
+        4. the SHA-256 of the body, as 64 lowercase hex digits
+
+        The hash is over the exact bytes sent, so serialise the body once, then hash and send those
+        bytes. For the node `ret0a1b2c3d` at Unix time 1790000000, with a body cut down for this
+        example to the 25 bytes `{"node_id":"ret0a1b2c3d"}`, the text to sign is
+
+        ```
+        retina-node-registration-v1
+        ret0a1b2c3d
+        1790000000
+        aaae71823b9e8b4306e7a3a0c5a9386838064e0a439dce3832eb69d490761add
+        ```
+
+        and the request carries both headers, the signature being a placeholder here:
+
+        ```
+        Retina-Node-Timestamp: 1790000000
+        Retina-Node-Signature: v1=c2hvcnRlbmVkIGZvciB0aGUgZXhhbXBsZQ==
+        ```
+
+        The timestamp is Unix time in whole seconds, 1 to 12 digits. The signature header is `v1=`
+        followed by the signature in standard base64 with padding. The key's type says how to sign:
+
+        | Key | Signature |
+        |---|---|
+        | Ed25519 | Ed25519 over the text itself, not prehashed |
+        | ECDSA P-256 | ECDSA with SHA-256, DER-encoded |
+        | RSA, 2048 to 4096 bits | PKCS#1 v1.5 with SHA-256 |
+
+        The type is not named on the wire: the server takes it from the key it holds for the node.
+        A key of any other type or size is not usable.
+
+        Send both headers or neither. When either is there, anything other than one well-formed value
+        of each with a signature that verifies is refused, with the same `403` as every failure below.
+
+        The timestamp has to be within 10 minutes of the server's clock, by default. Use the server's
+        time rather than the board's, which may not be set yet: the `Date` header of its last answer
+        plus the time since. Before any answer there is only the board's clock. If that is wrong the
+        first attempt is refused, and the `Date` on the refusal gets the next one in. Sign each
+        attempt anew.
+
+        A node without a usable key registers without the headers. A server may be set to require
+        them, and once a node has registered with a signature it always needs one.
+
         ## Failure handling
 
         Registration failures are deliberately opaque: unknown device, device not yet accepted by
-        Mender, node already registered and holding a valid token, and an identity in cooldown all
-        answer the same `403`, at the same latency, with the same `Retry-After`. Rate limiting
-        answers it too. Each response carries `x-retry`, which is the field to act on.
+        Mender, a signature that does not verify or is missing where one is needed, a registered node
+        not yet allowed to register again, and an identity in cooldown all answer the same `403`, at
+        the same latency, with the same `Retry-After`. Rate limiting answers it too. Each response
+        carries `x-retry`, which is the field to act on.
 
         Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
-        handful of attempts in its lifetime, so this only bites a retry loop with no backoff, and
-        the backoff is worth making real and jittered: a CGNAT pool rebooting together is a case
-        the server is sized for, but a hot loop is not.
+        handful of attempts in its lifetime. One waiting to be allowed to register again can use
+        them all, and gets them back when it is allowed. The backoff is worth making real and
+        jittered: a CGNAT pool rebooting together is a case the server is sized for, but a hot
+        loop is not.
 
         ## Recovering a node that has lost its token
 
-        A reflashed board comes back with the same `node_id`, a new Mender keypair and no token. On
-        the wire that is indistinguishable from somebody enrolling a keypair of their own under that
-        identity, so registering again revokes the previous token and is alerted on. There is
-        nothing to build for it, but it is worth knowing when a reflashed board sits in a retry loop
-        and the logs say nothing useful: the reason is on the server side.
+        A reflashed board comes back with the same `node_id`, a new Mender keypair and no token. A
+        `node_id` that is already registered registers again only once its owner has allowed it on
+        the node's page in the dashboard, or an administrator has, or, for a node with no verified
+        owner, once nothing has been heard from it for a while. Until then it gets the same `403`,
+        and its verified owner, if it has one, is told by mail that it tried, at most once every
+        6 hours. An approval given after a signed attempt admits only the key that signed it, and a
+        signature does not replace the approval. Registering again revokes the previous token.
+        There is nothing to build for it, but it is worth knowing when a reflashed board sits in a
+        retry loop and the logs say nothing useful: it is waiting for that approval.
       operationId: registerNode
+      parameters:
+      - description: When the registration was signed, as Unix time in whole seconds. Sent with `Retina-Node-Signature`
+          or not at all.
+        required: false
+        schema:
+          type: string
+          maxLength: 12
+          pattern: ^[0-9]{1,12}$
+        example: '1790000000'
+        name: Retina-Node-Timestamp
+        in: header
+      - description: '`v1=` and the signature by the node''s device key, in standard base64 with padding.
+          The operation''s description says what is signed and how.'
+        required: false
+        schema:
+          type: string
+          maxLength: 1024
+          pattern: ^v1=[A-Za-z0-9+/]+={0,2}$
+        example: v1=c2hvcnRlbmVkIGZvciB0aGUgZXhhbXBsZQ==
+        name: Retina-Node-Signature
+        in: header
       requestBody:
         content:
           application/json:
@@ -142,11 +225,14 @@ paths:
           x-retry: never
           x-terminal: false
         '403':
-          description: Refused, without saying why. Unknown device, not yet accepted by Mender, already
-            holding a valid token, and an identity in cooldown are one response, at one latency, with
-            one `Retry-After`. It is also the normal answer while Mender acceptance is pending, and the
-            answer to a node registering too often, so a node that has just been flashed should expect
-            it and keep retrying.
+          description: Refused, without saying why. Unknown device, not yet accepted by Mender, a signature
+            that does not verify or is missing where one is needed, and an identity in cooldown are one
+            response, at one latency, with one `Retry-After`. A node that is already registered gets it
+            too until its owner allows it to register again on the node's page in the dashboard, or an
+            administrator does, or, for a node with no verified owner, until it has been silent for a
+            while. It is also the normal answer while Mender acceptance is pending, and the answer to
+            a node registering too often, so a node that has just been flashed should expect it and keep
+            retrying.
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
@@ -405,6 +491,16 @@ paths:
         grants nothing, and a node with no address at all runs unowned indefinitely and can be
         claimed whenever its owner gets round to it.
 
+        `pending` means the mail is on its way: it leaves just after the answer rather than
+        before it. If it cannot be delivered after all, the claim goes back to `unclaimed` with
+        the address still on file, and `undeliverable` set when the address itself is what the
+        mail could not reach. Either way the `GET` and the heartbeat say so.
+
+        A server that cannot send mail at all answers `503` with `mail_unavailable` instead of
+        `pending`, and records nothing: the claim stands as it did before the call. Say on the
+        setup page that the server cannot send mail, rather than asking anyone to watch an inbox,
+        and offer the address again after `Retry-After` or at the next configuration sync.
+
         Poll the `GET` every few seconds while a setup page is open and somebody is waiting.
         Afterwards stop: `HeartbeatResponse` carries the same three fields once a minute, which
         is how a release performed months later reaches a node that stopped polling long ago.
@@ -487,6 +583,27 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
           x-retry: retry-after
           x-terminal: false
+        '503':
+          description: '`mail_unavailable`: this server cannot send mail, so it did not start the claim,
+            and recorded nothing, neither an address nor a link. The claim stands as it did before the
+            call. `pending` would have somebody watch an inbox nothing is coming to, so say instead that
+            the server cannot send mail right now, and send the request again after `Retry-After`. Not
+            terminal: it clears once mail is configured on the server, and asking again costs nothing
+            in the meantime.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
@@ -518,6 +635,10 @@ paths:
         Refused on a node that already has an owner, and answered without sending on an address
         that bounced hard: a second copy to an address that does not exist earns nothing but a
         second bounce, and bounces are how a sending domain loses its reputation.
+
+        A server that cannot send mail at all answers `503` with `mail_unavailable`, and changes
+        nothing: a link already sent, if one is still live, keeps working. Ask again after
+        `Retry-After`.
       operationId: resendClaim
       responses:
         '200':
@@ -565,6 +686,25 @@ paths:
           description: 'Rate limited, per token and per endpoint. The skipped frames are best dropped
             rather than accumulated: a frame delivered late carries an old timestamp and is rejected by
             the association gate rather than paired against whatever is current.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        '503':
+          description: '`mail_unavailable`: this server cannot send mail, so nothing was sent and nothing
+            changed. A link already sent, if one is still live, keeps working. Say that the server cannot
+            send mail right now, and ask again after `Retry-After`. Not terminal: it clears once mail
+            is configured on the server, and asking again costs nothing in the meantime.'
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
@@ -1266,8 +1406,14 @@ components:
       type: object
       title: NodeConfig
       description: |-
-        The receiver and illuminator geometry, the radio parameters and the association
-        tolerances. Every field is required.
+        The receiver and illuminator geometry, the radio parameters, the association
+        tolerances and the node's hardware. The fifteen fields under `required` must be
+        sent.
+
+        The nine hardware descriptors, from `sdr_model` to `notch_filters`, are optional
+        and each is nullable: absent and null both mean unknown. A descriptor that is
+        sent is checked like any other field, and one out of bounds refuses the whole
+        configuration.
 
         The six coordinate fields are nullable, for a node whose owner cannot supply the
         geometry. Such a node registers and streams, and its detections are counted, but
@@ -1276,7 +1422,7 @@ components:
 
         `tx_callsign` is nullable for the same reason, and the empty string is not: a
         node that cannot name its illuminator sends null, which is the only way to say
-        so.
+        so. `sdr_model` and `antenna_model` refuse the empty string on the same terms.
 
         Necessary but not sufficient. A receiver and illuminator at the same point are
         refused, as is a value that is not a finite number, and neither is expressible
@@ -1357,6 +1503,69 @@ components:
           - type: number
             minimum: 0.0
             exclusiveMaximum: 360.0
+          - type: 'null'
+        sdr_model:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+          - type: 'null'
+        gain_reduction_db:
+          description: The SDR's gain reduction in dB, as `[reference, surveillance]`.
+          anyOf:
+          - type: array
+            items:
+              type: number
+              minimum: 0.0
+              maximum: 100.0
+            minItems: 2
+            maxItems: 2
+          - type: 'null'
+        lna_state:
+          description: The SDR's LNA state register, whose meaning depends on `sdr_model`.
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 255
+          - type: 'null'
+        antenna_model:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+          - type: 'null'
+        antenna_gain_dbi:
+          anyOf:
+          - type: number
+            minimum: -20.0
+            maximum: 40.0
+          - type: 'null'
+        antenna_polarisation:
+          anyOf:
+          - type: string
+            enum:
+            - horizontal
+            - vertical
+            - circular
+          - type: 'null'
+        feedline_loss_db:
+          anyOf:
+          - type: number
+            minimum: 0.0
+            maximum: 30.0
+          - type: 'null'
+        local_adsb_receiver:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+        notch_filters:
+          description: Whether each notch filter is on, as `[dab, rf]`.
+          anyOf:
+          - type: array
+            items:
+              type: boolean
+            minItems: 2
+            maxItems: 2
           - type: 'null'
       required:
       - beam_azimuth_deg

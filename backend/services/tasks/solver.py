@@ -16,7 +16,7 @@ from config.constants import (
     N2_TRACK_ASSOCIATION,
 )
 from core import state
-from services import dark_follow, track_filter
+from services import dark_follow, node_refs, track_filter
 
 # Beam-coverage geometry, used to reject solver results whose range or (at
 # n=2) bearing fall outside a contributing node's detection area.  This
@@ -27,6 +27,7 @@ from services.geo import bearing_deg, bistatic_differential_km, node_beam_params
 from services.geo import haversine_km as _haversine_km
 from services.id_utils import multinode_hex_from_key
 from services.node_config import position_status
+from services.node_kind import node_kind
 from services.tasks import displacement_caps, multinode_identity, solve_history, solver_pool
 
 # Worker-thread lifecycle, owned by start_solver_workers / stop_solver_workers.
@@ -94,6 +95,35 @@ _CONSENSUS_MODE = os.getenv("SOLVER_CONSENSUS_MODE", "off").lower()
 # enough to filter on — the blanket rms_delay gate (and, if it still fails,
 # trimming) is left to make the call on the unfiltered input instead.
 _CONSENSUS_MIN_NODES = 3
+
+# Delay-and-Doppler cross-check (retina_geolocator.crosscheck): which of a
+# candidate's nodes are looking at one aircraft.  Association pairs tracks on
+# delay alone, so a candidate routinely carries a node whose track belongs to
+# a different aircraft (see solve_history._stamp_foreign_nodes); this stage
+# enumerates every position each pair of the candidate's nodes allows and
+# keeps the largest set whose delays AND Dopplers one aircraft could have
+# produced, with the candidate's pool nodes voting too.
+#   off    (default) — never runs.
+#   shadow — runs once per candidate, after epoch alignment and before the
+#            solve, and records what it would have kept, dropped and adopted
+#            on the history record (crosscheck_meta).  The solve, pool
+#            adoption, trimming and every gate still see the candidate exactly
+#            as it arrived: nothing that publishes changes.
+# There is no acting mode yet.  The two gates default to tolerances the
+# solver already applies to a finished solve (_SOLVER_RMS_DELAY_MAX_US and
+# _SOLVER_N3_RMS_DOPPLER_MAX_HZ); against the simulator's noise 1 us / 20 Hz
+# does markedly better, but what real receivers need is not known, and shadow
+# mode exists to find out: crosscheck_meta carries every candidate node's
+# residual against the agreed position, so a tighter pair can be read off the
+# history rather than guessed.  MIN_WIDEN is how many nodes must agree before
+# a two-node candidate counts as corroborated — one extra node never does,
+# because a free altitude can always absorb a third delay.
+_CROSSCHECK_MODE = os.getenv("SOLVER_CROSSCHECK_MODE", "off").strip().lower()
+_CROSSCHECK_DELAY_GATE_US = float(os.getenv("SOLVER_CROSSCHECK_DELAY_GATE_US", "3.0"))
+_CROSSCHECK_DOPPLER_GATE_HZ = float(os.getenv("SOLVER_CROSSCHECK_DOPPLER_GATE_HZ", "60.0"))
+_CROSSCHECK_MIN_WIDEN = int(os.getenv("SOLVER_CROSSCHECK_MIN_WIDEN", "4"))
+if _CROSSCHECK_MODE not in ("off", "shadow"):
+    logging.warning("SOLVER_CROSSCHECK_MODE=%r is not off or shadow; the cross-check stays off", _CROSSCHECK_MODE)
 
 # Node-trimming policy for the rms_delay gate at n≥4 (see above).  Iteratively
 # drop the worst-residual node(s) and re-solve, down to a floor of
@@ -1463,6 +1493,103 @@ def _consensus_select(
     return _filter_s_in_to_nodes(s_in, node_ids), meta
 
 
+def _crosscheck_candidates(s_raw: dict, s_in: dict, node_cfgs: dict, aligned: bool) -> tuple[dict, list[str]]:
+    """The cross-check's input: the candidate's own measurements plus its
+    pool's spare ones, on one epoch.  Returns (stage input, pool node ids).
+
+    A pool measurement joins as a voter when its node is not already in the
+    candidate, it carries both a delay and a Doppler, and its node has a
+    config — and, when the candidate was epoch-aligned, when it can be
+    aligned too.  The widened set is then aligned as one, from the RAW
+    measurements: align_measurement_epochs moves each delay to the newest
+    epoch but leaves t_s as it was, so aligning measurements it has already
+    aligned would move them a second time.  With no pool voters the
+    already-aligned candidate is used as it is.
+
+    Only what the stage reads crosses to the pool process (guess, velocity
+    seed, measurements), not the candidate's history and provenance.
+    """
+    have = {m.get("node_id") for m in (s_raw.get("measurements") or [])}
+    spare: list[dict] = []
+    for m in s_raw.get("pool_measurements") or []:
+        nid = m.get("node_id")
+        cfg = node_cfgs.get(nid)
+        if nid in have or not cfg or m.get("delay_us") is None or m.get("doppler_hz") is None:
+            continue
+        if aligned and (m.get("t_s") is None or not cfg.get("fc_hz", cfg.get("FC"))):
+            continue
+        have.add(nid)
+        spare.append({k: m.get(k) for k in ("node_id", "delay_us", "doppler_hz", "snr", "t_s")})
+    stage_in = {k: s_in[k] for k in ("initial_guess", "initial_velocity") if k in s_in}
+    if not spare:
+        stage_in["measurements"] = s_in.get("measurements") or []
+        return stage_in, []
+    stage_in["measurements"] = [dict(m) for m in (s_raw.get("measurements") or [])] + spare
+    if aligned:
+        stage_in, _ = align_measurement_epochs(stage_in, node_cfgs)
+    return stage_in, [m["node_id"] for m in spare]
+
+
+def _crosscheck_shadow(s_raw: dict, s_in: dict, node_cfgs: dict, aligned: bool, crosscheck_fn) -> dict | None:
+    """Run the cross-check on one candidate and report what it would have done.
+
+    Shadow only: the caller records the returned dict as crosscheck_meta and
+    carries on with the candidate untouched.  s_raw is the candidate as it was
+    queued and s_in the same candidate after epoch alignment (the same object
+    when alignment did not run); neither is mutated.
+
+    Returns None when the stage does not apply — no initial_guess, or fewer
+    than three measurements to compare even with the pool's.  Otherwise the
+    library's selection (see retina_geolocator.crosscheck) plus:
+
+        outcome      the library's "agreed" / "pair_uncorroborated" /
+                     "no_agreement", or "abstained" (it declined to judge)
+                     or "error" (it raised)
+        elapsed_ms   wall time of the stage, pool wait included
+
+    Never raises: a failure here must not cost the solve it was only watching.
+    """
+    if "initial_guess" not in s_in:
+        return None
+    started = time.perf_counter()
+    try:
+        stage_in, pool_ids = _crosscheck_candidates(s_raw, s_in, node_cfgs, aligned)
+        if len(stage_in["measurements"]) < 3:
+            return None
+        selection = crosscheck_fn(
+            stage_in,
+            {m["node_id"]: node_cfgs[m["node_id"]] for m in stage_in["measurements"] if m.get("node_id") in node_cfgs},
+            pool_ids,
+            _CROSSCHECK_DELAY_GATE_US,
+            _CROSSCHECK_DOPPLER_GATE_HZ,
+            _CROSSCHECK_MIN_WIDEN,
+        )
+    except Exception:
+        logging.exception("Solver cross-check failed")
+        state.bump_counter("solver_crosscheck_fallback")
+        return {"outcome": "error"}
+    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    if selection is None:
+        state.bump_counter("solver_crosscheck_fallback")
+        return {"outcome": "abstained", "elapsed_ms": elapsed_ms}
+
+    meta = dict(selection)
+    meta["elapsed_ms"] = elapsed_ms
+    outcome = meta.get("outcome")
+    state.bump_counter("solver_crosscheck_runs")
+    if outcome == "agreed":
+        state.bump_counter("solver_crosscheck_agreed")
+        if meta.get("dropped_node_ids"):
+            state.bump_counter("solver_crosscheck_would_strip")
+        if meta.get("adopted_node_ids"):
+            state.bump_counter("solver_crosscheck_would_adopt")
+    elif outcome == "pair_uncorroborated":
+        state.bump_counter("solver_crosscheck_uncorroborated")
+    else:
+        state.bump_counter("solver_crosscheck_no_agreement")
+    return meta
+
+
 def fov_gate_verdict(fov, n_nodes: int, brg: float, dist_km: float, range_rule_pass: bool) -> bool:
     """The FOV_MODE beam-gate rule for one contributing node, pure over an
     already-resolved fov (EmpiricalCoverageState) and today's range-rule
@@ -1489,11 +1616,52 @@ def fov_gate_verdict(fov, n_nodes: int, brg: float, dist_km: float, range_rule_p
     return range_rule_pass or fov_pass
 
 
+def stamp_archive_contributors(archive_record: dict, measurements=None) -> None:
+    """Stamp a solve's archive copy with its contributors' fleet, refs and figures.
+
+    For the writer's node_kind, contributing_node_refs and per_node columns
+    (services/track_writer.py), all from the contributing_node_ids the copy
+    carries, at both append sites (_process_solver_item, known_lane._publish).
+
+    node_kind takes the handshake verdict (state.node_world), as the live
+    feed's fleet split does, rather than the id prefix. The refs are what the
+    live feed publishes each contributor as, so the archive can serve the row
+    after a mirrored node disconnects. They come from node_refs' maps as they
+    stand (cached_owner_identity), which never reads the registry or waits on
+    its lock from a solver thread; a contributor the maps do not hold is an
+    empty slot, resolved when the row is read.
+
+    per_node has one entry per id, in the same order, under the same refs: the
+    solver keys its residuals by raw id, and no id goes into an entry. snr is
+    the node's largest in ``measurements``, the solve's input; a caller without
+    them leaves it null, as does a node with no number there (None or NaN).
+    delay_res_us is the solver's value, null if it has none for the node, and
+    doppler_res_hz is null, as the solver returns none per node. per_node is
+    None when there are no ids.
+    """
+    ids = archive_record.get("contributing_node_ids") or []
+    refs = [node_refs.cached_owner_identity(n) or "" for n in ids]
+    archive_record["node_kind"] = node_kind(ids, is_synthetic=lambda n: state.node_world(n) == "sim")
+    archive_record["contributing_node_refs"] = refs
+    best_snr: dict = {}
+    for m in measurements or ():
+        node, snr = m.get("node_id"), m.get("snr")
+        # False for NaN, so one never stands in for a real value.
+        if isinstance(snr, (int, float)) and snr > best_snr.get(node, float("-inf")):
+            best_snr[node] = snr
+    delay_res = archive_record.get("per_node_delay_res_us") or {}
+    archive_record["per_node"] = [
+        {"node_ref": ref, "snr": best_snr.get(n), "delay_res_us": delay_res.get(n), "doppler_res_hz": None}
+        for n, ref in zip(ids, refs)
+    ] or None
+
+
 def _process_solver_item(
     item: tuple,
     solve_fn,
     select_fn=solver_pool._pool_select_consensus,
     multistart_fn=solver_pool._pool_solve_multistart,
+    crosscheck_fn=solver_pool._pool_select_crosscheck,
 ) -> dict | None:
     """Process a single solver queue entry. Returns the solver result (or None).
 
@@ -1511,6 +1679,11 @@ def _process_solver_item(
     (solver_pool._pool_solve_multistart by default; tests substitute a stub),
     reached only when state.SOLVER_ALT_MODE is "free" — see
     _solve_best_altitude.
+
+    crosscheck_fn is the delay-and-Doppler cross-check
+    (solver_pool._pool_select_crosscheck by default; tests substitute a stub).
+    It runs only when _CROSSCHECK_MODE is "shadow", and only to be recorded:
+    see _crosscheck_shadow.
     """
     s_in, node_cfgs = item[0], item[1]
     enqueued_at: float | None = item[2] if len(item) > 2 else None
@@ -1548,8 +1721,17 @@ def _process_solver_item(
     # ahead of consensus and the altitude sweep so both judge the same aligned
     # numbers the published solve is fitted to.
     epoch_meta: dict = {"epoch_aligned": False}
+    s_raw = s_in
     if state.SOLVER_EPOCH_ALIGN and isinstance(s_in, dict):
         s_in, epoch_meta = align_measurement_epochs(s_in, node_cfgs)
+    # Shadow only, so it sits outside the solve's own try block and ahead of
+    # consensus: it judges the candidate association produced, not whatever a
+    # later stage narrows it to, and nothing below reads its answer.
+    crosscheck_meta: dict | None = None
+    if _CROSSCHECK_MODE == "shadow" and isinstance(s_in, dict):
+        crosscheck_meta = _crosscheck_shadow(
+            s_raw, s_in, node_cfgs, bool(epoch_meta.get("epoch_aligned")), crosscheck_fn
+        )
     consensus_meta: dict | None = None
     try:
         if "initial_guess" not in s_in:
@@ -1605,6 +1787,8 @@ def _process_solver_item(
             _extra["n_nodes_pre_adopt"] = n_nodes_pre_adopt
         if consensus_meta is not None:
             _extra["consensus_meta"] = consensus_meta
+        if crosscheck_meta is not None:
+            _extra["crosscheck_meta"] = crosscheck_meta
         # How this solve got its altitude, and — in free mode — what each
         # start altitude fitted to.  Stamped on every record, published or
         # rejected, and in BOTH modes (the sweep's solves report
@@ -2367,6 +2551,14 @@ def _process_solver_item(
         # solve_ts_ms records when the solve completed (server wallclock) so
         # analysts can measure end-to-end latency vs. result["timestamp_ms"].
         archive_record = dict(result)
+        # The key, the follow marker and the contributors' fleet, refs and
+        # figures go on the archive copy only, for the writer's track_key,
+        # lane, node_kind, contributing_node_refs and per_node columns
+        # (services/track_writer.py).
+        archive_record["track_key"] = key
+        if isinstance(s_in, dict) and (s_in.get("follow_key") or s_in.get("lane") == "dark_follow"):
+            archive_record["follow_lane"] = True
+        stamp_archive_contributors(archive_record, s_in.get("measurements") if isinstance(s_in, dict) else None)
         archive_record["solve_ts_ms"] = int(time.time() * 1000)
         state.track_archive_buffer.append(archive_record)
         # The re-solve claim, taken here and nowhere else: this aircraft is now
@@ -2397,15 +2589,16 @@ def _process_solver_item(
         # path incremented nothing — staging showed hundreds of solves
         # vanishing with no observable reason.  trim_meta never applies here
         # (trimming only starts once a solve has already succeeded), but
-        # consensus_meta can — the hypothesis stage ran before this solve
-        # was even attempted.
+        # consensus_meta and crosscheck_meta can — both stages ran before
+        # this solve was even attempted.
         state.bump_counter("solver_failures")
         state.bump_counter("solver_fail_unconverged")
+        _stage_meta = {"consensus_meta": consensus_meta, "crosscheck_meta": crosscheck_meta}
         solve_history._record_solve_history(
             "unconverged",
             s_in,
             result,
-            extra={"consensus_meta": consensus_meta} if consensus_meta is not None else None,
+            extra={k: v for k, v in _stage_meta.items() if v is not None} or None,
         )
     return result
 

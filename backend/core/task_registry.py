@@ -37,7 +37,22 @@ TASK_EXPECTED_INTERVAL_S: dict[str, int] = {
     "solver": 120,
     "storage_refresh": 720,  # expected every 300 s; alert if >2× late
     "track_archive_flush": 180,  # flush every 60 s; alert if >3× late
+    # Flushes every 60 s, reporting only while no write is failing; alert if >3×
+    # late.  Switched off it never reports, and a task that never reported is not stale.
+    "adsb_snapshot": 180,
+    "activity_flush": 180,  # flushes every 60 s; alert if >3x late
+    # Hourly by default (ENTITLEMENT_REFRESH_INTERVAL_S), so stale after 4 h; a
+    # longer configured interval needs this raised.
+    "entitlement_refresh": 7200,
     "users_db_backup": 86400 * 2,  # daily; alert if it hasn't run in 2 days
+    # Weekly (AIRCRAFT_DB_REFRESH_INTERVAL_S); stale at 2x.  Switched off, it never reports.
+    "aircraft_db_refresh": 7 * 86400,
+    # Daily at PERFORMANCE_JOB_TIME_UTC; stale at 2x.  Switched off, it never reports.
+    "performance_refresh": 86400,
+    # Weekly; a running loop reports at least hourly.  Switched off, it never reports.
+    "tower_outcome_post": 7 * 86400,
+    # Every 600 s plus the pass; one ended by three failed lookups in a row and a switched-off task never report.
+    "tower_match_refresh": 3600,
 }
 
 

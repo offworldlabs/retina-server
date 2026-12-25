@@ -35,9 +35,10 @@ services:
       - "443:443"
     environment:
       # Matches staging, which is the point of this droplet. Relaxes the
-      # JWT_SECRET boot check and the missing-key warnings in radar.py and
+      # JWT_SECRET boot check and the missing-RADAR_NODE_TOKEN warning in
       # tcp_handler.py while the build-out continues (ClickUp 86cb1emcx);
-      # production now names itself honestly, see docker-compose.prod.yml.
+      # RADAR_API_KEY is required here all the same. Production now names
+      # itself honestly, see docker-compose.prod.yml.
       - RETINA_ENV=test
       # Overnight dark-solver run 2026-09-05: exercise the free-altitude
       # multistart solve (feat/free-altitude-solve) on this droplet only.
@@ -62,6 +63,12 @@ services:
       # replay put 20 at a tenth of the turning breaks for 20% worse Doppler RMS;
       # main keeps the library's 0.5 until this measures the same live.
       - TRACKER_PROCESS_NOISE_DOPPLER=20
+      # Delay-and-Doppler cross-check (retina_geolocator.crosscheck), shadow
+      # only: records what it would keep, drop and adopt for each solver
+      # candidate (crosscheck_meta on the solve-history record), so its gates
+      # can be set from this droplet's data. Nothing published changes; it
+      # costs one extra solver-pool call per candidate.
+      - SOLVER_CROSSCHECK_MODE=shadow
       # This environment's Access application, on test-admin.retina.fm.
       - CF_ACCESS_AUD=e5ff9de8d1ca5fbc62b38d102d92a1fc7d910d5f89ef388caf63c83e828493b3
       # The simulation subsystem, likewise asked for by name rather than
@@ -69,18 +76,22 @@ services:
       # synthetic fleet and nothing else, so the ingest write path main.py gates
       # on this flag is the whole of its data in.
       - SYNTHETIC_FLEET_ENABLED=1
-      # Sign-in links go to this container's log, not to a mailbox. This box is
-      # deployed to from any branch on a whim, so real mail from it means
-      # mailing whoever a half-finished change happens to name; and it holds no
-      # Cloudflare token, so `cloudflare` would resolve to unconfigured and answer 503,
-      # leaving the flow untestable here. Read one with:
+      # Mail goes by Cloudflare as everywhere else (docker-compose.yml), but only
+      # to the addresses listed here; everything else is written to this
+      # container's log, as MAIL_TRANSPORT=log would write it. This box is
+      # deployed to from any branch on a whim and holds real owners' addresses
+      # through the registry mirror, so real mail from it would reach whoever a
+      # half-finished change happens to name. A listed address also lands in the
+      # log until CLOUDFLARE_EMAIL_TOKEN is set in backend/.env. Each logged mail
+      # is written whole as multipart MIME; print the sign-in and claim links
+      # with:
       #
-      #     docker compose logs server | grep -A 12 'not sent'
+      #     docker compose logs server | grep -oE 'https?://[^ "<>?]+/auth/(link|claim)/[A-Za-z0-9_-]+(\?[^ "<>]*)?' | sort -u
       #
-      # services/mail.py refuses this value outright when RETINA_ENV=production,
-      # so it cannot travel. Staging deliberately keeps `cloudflare`: a transport only
-      # production exercises is one nobody has tested.
-      - MAIL_TRANSPORT=log
+      # services/mail.py refuses MAIL_ALLOWLIST outright when RETINA_ENV=production,
+      # so it cannot travel. Comma-separated; organisation mailboxes only, as
+      # this repository is public.
+      - MAIL_ALLOWLIST=cloud@offworldlabs.com
       # Labels alerts. It matches RETINA_ENV above only because this droplet is
       # named for what it is; the two answer different questions, and staging
       # sets them to different values. See services/alerting.py.
@@ -89,6 +100,11 @@ services:
       # docker-compose.prod.yml for what they do and why the cooldown sits here.
       - ALERT_WEBHOOK_FORMAT=clickup_chat
       - ALERT_COOLDOWN_S=3600
+      # Production alone asks Mender every 15 minutes whether it still accepts
+      # MENDER_PAT (services/tasks/mender_token_check.py): it is where real nodes
+      # register, and the only box whose token alerts should page anyone. 0
+      # switches the check off.
+      - MENDER_TOKEN_CHECK_INTERVAL_S=0
       - CORS_ORIGINS=https://test-towers.retina.fm,https://test-api.retina.fm,https://test-admin.retina.fm,https://test-app.retina.fm
       # Hostnames consumed by deploy/render-nginx-config.py, which start.sh runs
       # at boot to render deploy/nginx/nginx.conf.template.

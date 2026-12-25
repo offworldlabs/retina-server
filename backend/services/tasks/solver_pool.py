@@ -13,6 +13,7 @@ import threading
 from concurrent.futures.process import BrokenProcessPool
 
 from core import state
+from services import solver_weights
 
 _N_SOLVER_WORKERS = int(os.getenv("SOLVER_WORKERS", "2"))
 
@@ -45,8 +46,9 @@ _solver_pool_lock = threading.Lock()
 # build the pool explicitly.
 #
 # Gated on SOLVER_POOL (conftest.py sets 0), not RETINA_ENV: every deploy tier
-# currently runs RETINA_ENV=test (see docker-compose.*.yml / ClickUp 86cb1emcx),
-# and keying off it silently reverted deployments to inline GIL-bound solving.
+# ran RETINA_ENV=test through the build-out (ClickUp 86cb1emcx; the test
+# droplet still does), and keying off it silently reverted deployments to
+# inline GIL-bound solving.
 _POOL_ENABLED = os.getenv("SOLVER_POOL", "1").strip().lower() not in ("0", "false", "off")
 
 # Wall-clock ceiling on one pool round trip.  A solve runs well under a
@@ -140,10 +142,13 @@ def _pool_call(fn, *args, **kwargs):
 
 
 def _pool_solve_multinode(s_in, node_cfgs):
-    """solve_multinode via the process pool (inline when no pool exists)."""
+    """solve_multinode via the process pool (inline when no pool exists).
+
+    The performance weights, when the setting is on, are attached here in the parent from the node performance files.
+    """
     from retina_geolocator.multinode_solver import solve_multinode
 
-    return _pool_call(solve_multinode, s_in, node_cfgs)
+    return _pool_call(solve_multinode, solver_weights.with_weights(s_in, node_cfgs), node_cfgs)
 
 
 def _pool_solve_multistart(s_in, node_cfgs, alt_starts_km):
@@ -152,11 +157,14 @@ def _pool_solve_multistart(s_in, node_cfgs, alt_starts_km):
     What it submits is a module-level retina_geolocator function taking only
     picklable arguments, because the pool is a *spawn* pool: a child imports
     retina_geolocator and nothing of the backend, so what crosses is that
-    function's qualified name plus the input dicts.
+    function's qualified name plus the input dicts.  The performance weights,
+    when the setting is on, are attached in the parent like _pool_solve_multinode's.
     """
     from retina_geolocator.multinode_solver import solve_multinode_multistart
 
-    return _pool_call(solve_multinode_multistart, s_in, node_cfgs, alt_starts_km, True)
+    return _pool_call(
+        solve_multinode_multistart, solver_weights.with_weights(s_in, node_cfgs), node_cfgs, alt_starts_km, True
+    )
 
 
 def _pool_select_consensus(s_in, node_cfgs):
@@ -164,6 +172,13 @@ def _pool_select_consensus(s_in, node_cfgs):
     from retina_geolocator.consensus import select_consensus
 
     return _pool_call(select_consensus, s_in, node_cfgs)
+
+
+def _pool_select_crosscheck(s_in, node_cfgs, pool_node_ids, delay_gate_us, doppler_gate_hz, min_widen):
+    """select_crosscheck via the process pool (inline when no pool exists)."""
+    from retina_geolocator.crosscheck import select_crosscheck
+
+    return _pool_call(select_crosscheck, s_in, node_cfgs, pool_node_ids, delay_gate_us, doppler_gate_hz, min_widen)
 
 
 def start_pool() -> bool:

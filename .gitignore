@@ -40,6 +40,8 @@ backend/data/*.json.migrated
 backend/data/users.db
 backend/data/users.db-shm
 backend/data/users.db-wal
+backend/data/mail-outbox.key
+backend/data/.mail-outbox.key.*
 .vscode/*
 .claude/*
 skills-lock.json
@@ -47,6 +49,9 @@ skills-lock.json
 # error-context.md, traces and screenshots here. Unanchored, because Playwright
 # writes it relative to wherever it was invoked from, not just under e2e/.
 test-results/
+# The desktop screenshots' fallback folder, used only when E2E_PIXEL_DIR is
+# unset: they belong to the machine that took them, never to the repository.
+/e2e/screenshots/
 .playwright-mcp/*
 
 # Ad-hoc PNG screenshots captured during dev/QA in the repo root

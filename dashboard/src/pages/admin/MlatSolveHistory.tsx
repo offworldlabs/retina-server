@@ -1,8 +1,14 @@
 import { api } from "../../api/client";
-import { DataTable } from "../../components/DataTable";
+import { DataTable, type ColumnHint } from "../../components/DataTable";
 import { FetchNotice } from "../../components/Notice";
 import { usePolling } from "../../hooks/usePolling";
 import { DASH, formatRelativeTime } from "../../utils/format";
+import { appPageUrl } from "../../utils/siblings";
+import { mapLink } from "../map/mapLink";
+
+const SOLVE_HINTS: (ColumnHint | undefined)[] = [
+  "title", "primary", "primary", "primary", "secondary", "secondary", "primary", undefined,
+];
 
 /** A matched aircraft from /api/test/mlat-verification's `tracks`. */
 export interface MlatTrack {
@@ -22,12 +28,31 @@ export interface MlatTrack {
 
 interface Solve {
   ts_ms: number;
+  /** When the measurements it solved were taken. */
+  measurement_ts_ms?: number;
+  /** The lane that solved it: `known_lane` on the known lane's records,
+   *  `lane` on some of the regular pipeline's, such as "dark_follow". */
+  known_lane?: boolean;
+  lane?: string | null;
+  /** Whether a known-lane solve reached the feed. */
+  published?: boolean;
   n_nodes: number;
   gt_error_km: number | null;
   heading_err_deg: number | null;
   rms_delay: number;
   rms_doppler: number;
   gt_hex: string | null;
+  outcome?: string;
+  solver_hex?: string | null;
+  /** The published position; null on a known-lane publish, which has only
+   *  the raw one. */
+  lat?: number | null;
+  lon?: number | null;
+  raw_lat?: number | null;
+  raw_lon?: number | null;
+  /** Whether the public archive map replays this solve, or why not. Absent
+   *  from an older backend, null while the backend cannot tell. */
+  archive_map?: "shown" | "unpublished" | "synthetic" | "private" | null;
 }
 
 interface SolveHistory {
@@ -50,15 +75,90 @@ export const positionErrorColour = (km: number | null | undefined) => bandColour
  *  has no meaningful velocity. */
 const headingErrorColour = (deg: number | null) => bandColour(deg, 15, 45);
 
+/** Why the archive map leaves a solve out, by its `archive_map`. */
+const NOT_ON_MAP: Partial<Record<string, string>> = {
+  unpublished: "Not published, so not in the archive.",
+  synthetic: "Synthetic fleet: the archive map shows the real fleet only.",
+  private: "A private node contributed: the public archive leaves this solve out.",
+};
+
+const finite = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Where the solve was: the published position, else the raw one. */
+function solvePosition(s: Solve): { lat: number; lon: number } | null {
+  if (finite(s.lat) && finite(s.lon)) return { lat: s.lat, lon: s.lon };
+  if (finite(s.raw_lat) && finite(s.raw_lon)) return { lat: s.raw_lat, lon: s.raw_lon };
+  return null;
+}
+
+/** A solve as the backend recorded it: its time, lane and measurement epoch,
+ *  and every value its row shows, all fixed when it was solved. Not its
+ *  archive verdict or its nodes' refs, which each request works out again. */
+function solveIdentity(s: Solve): string {
+  return JSON.stringify([
+    s.ts_ms, s.measurement_ts_ms, s.known_lane, s.lane, s.outcome, s.published, s.solver_hex, s.n_nodes,
+    s.lat, s.lon, s.raw_lat, s.raw_lon, s.rms_delay, s.rms_doppler, s.gt_hex, s.gt_error_km, s.heading_err_deg,
+  ]);
+}
+
+interface PageLocation {
+  host: string;
+  protocol: string;
+}
+
+/** The solve on the public app's archive map, selected, or why it cannot be. */
+function ShowOnMap({ solve, hex, at }: { solve: Solve; hex: string; at: PageLocation }) {
+  if (solve.archive_map !== "shown") {
+    const reason = solve.archive_map ? NOT_ON_MAP[solve.archive_map] : undefined;
+    return reason ? <NotOnMap reason={reason} /> : <>{DASH}</>;
+  }
+  const position = solvePosition(solve);
+  if (!position) return <NotOnMap reason="No position recorded for this solve." />;
+  // Up to the second: the hash floors its time, and the archive stamped the
+  // row's solve time before this record's, so the replay has it by then.
+  const t = Math.ceil(solve.ts_ms / 1000) * 1000;
+  const href = appPageUrl(mapLink({ ...position, z: 10, t, hex: solve.solver_hex || hex }), at.host, at.protocol);
+  return (
+    <a className="btn btn-secondary btn-sm" target="_blank" rel="noreferrer" href={href}>
+      Show on map
+    </a>
+  );
+}
+
+/** Disabled rather than aria-disabled: the shared .btn takes an aria-disabled
+ *  button's pointer events, and with them the title that gives the reason. */
+function NotOnMap({ reason }: { reason: string }) {
+  return (
+    <button type="button" className="btn btn-secondary btn-sm" disabled title={reason}>
+      Show on map
+    </button>
+  );
+}
+
 /**
  * The published solves behind one MLAT marker over the stores' window, newest
  * first, and the gate rejections near its latest position. `gt_error_km` is
  * frozen at solve time against the nearest ground-truth point, so a change of
  * hex down the truth column is a visible re-bind of the truth match.
+ *
+ * `at` is the page's own host and protocol, which the map links are derived
+ * from; it defaults to window.location.
  */
-export function SolveHistoryTable({ history }: { history: SolveHistory }) {
+export function SolveHistoryTable({ history, at = window.location }: { history: SolveHistory; at?: PageLocation }) {
   const solves = history.solves ?? [];
   const rejects = history.rejects_nearby;
+  // Keyed on the solve itself (solveIdentity) rather than its place, so an open
+  // More stays with its solve when newer ones arrive above it, and when one
+  // from its millisecond is listed ahead of it or drops out, which a poll can
+  // do as either lane's store gains or evicts a record. Only solves equal in
+  // all of it, whose rows read the same, are told apart by their order.
+  const seen = new Map<string, number>();
+  const keys = solves.map((s) => {
+    const id = solveIdentity(s);
+    const n = (seen.get(id) ?? 0) + 1;
+    seen.set(id, n);
+    return n === 1 ? id : `${id}-${n}`;
+  });
   return (
     <>
       <div style={{ padding: "4px 16px" }}>
@@ -79,12 +179,13 @@ export function SolveHistoryTable({ history }: { history: SolveHistory }) {
           style upper-cases µs into MS. */}
       <div style={{ maxHeight: 480, overflowY: "auto" }}>
         <DataTable
-          headers={["Age", "Nodes", "Truth error", "Heading error", "RMS delay", "RMS Doppler", "Truth"]}
+          headers={["Age", "Nodes", "Truth error", "Heading error", "RMS delay", "RMS Doppler", "Truth", "Map"]}
+          hints={SOLVE_HINTS}
           count={solves.length}
           empty={`No published solves in the last ${history.window_minutes} min.`}
         >
           {solves.map((s, i) => (
-            <tr key={`${s.ts_ms}-${i}`}>
+            <tr key={keys[i]}>
               <td style={{ whiteSpace: "nowrap" }}>{formatRelativeTime(s.ts_ms / 1000)}</td>
               <td>{s.n_nodes}</td>
               <td style={{ color: positionErrorColour(s.gt_error_km) }}>
@@ -96,6 +197,9 @@ export function SolveHistoryTable({ history }: { history: SolveHistory }) {
               <td>{s.rms_delay} µs</td>
               <td>{s.rms_doppler} Hz</td>
               <td>{s.gt_hex || DASH}</td>
+              <td data-label="">
+                <ShowOnMap solve={s} hex={history.hex} at={at} />
+              </td>
             </tr>
           ))}
         </DataTable>

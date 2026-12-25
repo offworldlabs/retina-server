@@ -13,15 +13,19 @@ from fastapi.responses import Response
 
 from config.constants import ANALYTICS_REFRESH_INTERVAL_S, FT_TO_M, is_num
 from core import state
+from core.radar_key import radar_key_admits
 from core.task_registry import get_stale_tasks
 from core.users import require_admin
 from services import known_claiming, node_tracks
+from services.custody import is_verified_window
 from services.frame_processor import resolve_ground_truth_hex
 from services.geo import haversine_km
 from services.id_utils import normalize_hex_key
-from services.node_refs import id_for_identity
+from services.node_kind import node_kind
+from services.node_refs import id_for_identity, owner_identity
 from services.public_geometry import without_receiver_geometry
 from services.public_location import fuzz_enabled, public_latlon, translate_polygon
+from services.publication import PublicationUnavailable, private_node_ids
 from services.solver_report import (
     _LANES,
     _cap_per_lane,
@@ -36,33 +40,15 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 _RADAR_API_KEY = os.getenv("RADAR_API_KEY", "")
-_RETINA_ENV = os.getenv("RETINA_ENV", "").lower()
-
-# In production the simulation-injection endpoints would otherwise fail-open
-# (any caller can push fake aircraft / ground truth) if RADAR_API_KEY is left
-# unset. Refuse to start rather than silently expose them.
-if not _RADAR_API_KEY and _RETINA_ENV == "production":
-    raise RuntimeError(
-        "RADAR_API_KEY environment variable is required when "
-        "RETINA_ENV=production. /api/test/ground-truth/push and "
-        "/api/sim/adsb/push would otherwise accept unauthenticated callers."
-    )
-if not _RADAR_API_KEY:
-    logger.warning(
-        "RADAR_API_KEY is not set (RETINA_ENV=%r) — /api/test/ground-truth/push "
-        "and /api/sim/adsb/push accept ANY caller without authentication.",
-        _RETINA_ENV or "unset",
-    )
 
 
 def _verify_sim_key(x_api_key: str = Header(default="", alias="X-API-Key")):
     """Require X-API-Key for simulation data injection endpoints.
 
-    Production fails fast at import time when no key is configured, so by the
-    time we reach this function in prod a key always exists and we always
-    enforce it. Outside production the check is opt-in for dev convenience.
+    A configured key is always enforced. Without one only a laptop admits
+    callers here, and any other server refuses to start (core.radar_key).
     """
-    if _RADAR_API_KEY and x_api_key != _RADAR_API_KEY:
+    if not radar_key_admits(_RADAR_API_KEY, x_api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
@@ -207,6 +193,9 @@ def _build_dashboard_data() -> bytes:
             "chain_of_custody": {
                 "registered_keys": len(state.node_identities),
                 "chain_entries_total": sum(len(e) for e in list(state.chain_entries.values())),
+                "verified_entries_total": sum(
+                    1 for entries in list(state.chain_entries.values()) for e in list(entries) if is_verified_window(e)
+                ),
                 "iq_commitments_total": sum(len(c) for c in list(state.iq_commitments.values())),
                 "nodes_with_chains": len(state.chain_entries),
             },
@@ -428,8 +417,25 @@ async def put_known_hold(body: dict = Body(...), _admin=Depends(require_admin)):
 # ── Simulation physics config ─────────────────────────────────────────────────
 
 
+async def require_admin_or_radar_key_where_no_fleet(
+    request: Request, x_api_key: str = Header(default="", alias="X-API-Key")
+):
+    """For the scene: anyone where the synthetic fleet runs, else as the reads above.
+
+    The fleet polls its scene with no credentials, so the box that runs it keeps
+    the read open. Where none runs (production, staging) there is no one to keep
+    it open for. The rule is the one that mounts the fleet's ingest routes.
+    """
+    # Here rather than at the top: routes.sim_ingest imports this module.
+    from routes.sim_ingest import synthetic_fleet_enabled
+
+    if synthetic_fleet_enabled(os.environ):
+        return
+    await require_admin_or_radar_key(request, x_api_key)
+
+
 @router.get("/api/simulation/config")
-async def get_simulation_config():
+async def get_simulation_config(_operator=Depends(require_admin_or_radar_key_where_no_fleet)):
     """Return current simulation physics configuration plus live object-type counts."""
     counts: dict[str, int] = {
         "anomalous": 0,
@@ -478,8 +484,8 @@ async def put_simulation_config(body: dict = Body(...), _admin=Depends(require_a
     """Update simulation physics fractions.
 
     Admin only, like the physics page on the admin console that calls it. The
-    GET beside it stays open because the fleet polls it with no credentials
-    (retina_simulation.orchestrator, deploy/fleet-entrypoint.sh).
+    GET beside it stays open where the fleet runs, because the fleet polls it
+    with no credentials (retina_simulation.orchestrator, deploy/fleet-entrypoint.sh).
 
     Accepted keys: frac_anomalous, frac_drone, frac_dark (0.0–1.0 each).
     Sum of the three must not exceed 1.0 — the remainder is commercial aircraft.
@@ -737,6 +743,27 @@ def _claim_history_response(hex_code: str | None, minutes: float, cutoff_ms: int
     return Response(content=orjson.dumps(payload), media_type="application/json")
 
 
+def _archive_map(rec: dict, private) -> str | None:
+    """Whether the public archive map shows a raw solve record, or why not.
+
+    None when the publication policy (``private``) could not be read.
+    """
+    # Mirrors the tracks archive's read rules: the appends at
+    # services/tasks/solver.py:2400 and services/tasks/known_lane.py:521, the
+    # fleet=real filter at services/tracks_store.py:426 on the node_kind
+    # solver.py:1509 stamps, and the rows tracks_store.py:438-480 drops.
+    if rec.get("outcome") != "published" and rec.get("published") is not True:
+        return "unpublished"
+    ids = rec.get("contributing_node_ids") or []
+    if node_kind(ids, is_synthetic=lambda n: state.node_world(n) == "sim") != "real":
+        return "synthetic"
+    if private is None:
+        return None
+    if any(n in private or owner_identity(n) is None for n in ids if n):
+        return "private"
+    return "shown"
+
+
 @router.get("/api/test/mlat-history")
 async def mlat_history(
     hex: str | None = None,
@@ -753,7 +780,10 @@ async def mlat_history(
     (matched on the solver-minted mn<sha256[:10]> hex), newest first, plus
     ``rejects_nearby``: gate-rejected solves within 10 km of the marker's
     newest published position — the signal for "the gates starved this track
-    and the display held a stale point".  ``?all=1`` dumps the whole window
+    and the display held a stale point".  Each solve carries ``archive_map``:
+    "shown" when the public archive map replays it, else "unpublished",
+    "synthetic" or "private" for why not, and null while the publication
+    policy cannot be read (see _archive_map).  ``?all=1`` dumps the whole window
     for scripted debugging.  Records are written by the solver worker
     (services.tasks.solve_history._record_solve_history) into one deque per
     lane and merged here, so both lanes answer either query exactly as they
@@ -866,6 +896,12 @@ async def mlat_history(
                 and r.get("raw_lat") is not None
                 and haversine_km(ref_lat, ref_lon, r["raw_lat"], r["raw_lon"]) <= 10.0
             ]
+    try:
+        private = private_node_ids()
+    except PublicationUnavailable:
+        private = None
+    # Copies, so the history's own records never carry the field.
+    served = [{**r, "archive_map": _archive_map(r, private)} for r in solves[:500]]
     payload = {
         "hex": norm,
         "window_minutes": minutes,
@@ -873,7 +909,7 @@ async def mlat_history(
         "lane": lane,
         "lane_counts": lane_counts,
         "n_solves": len(solves),
-        "solves": _published_records(solves[:500]),
+        "solves": _published_records(served),
         "rejects_nearby": {
             "n": len(rejects_nearby),
             "by_outcome": {

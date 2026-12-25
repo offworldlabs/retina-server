@@ -1,12 +1,54 @@
 """The adsb-service client: point queries, capture times and the rate-limit signal."""
 
+import asyncio
+import logging
+
 import httpx
 import pytest
 
 from clients import adsb_service
 from clients.adsb_service import AdsbServiceClient, RateLimited, parse_point_response
+from services import adsb_budget
+from services.adsb_budget import AdsbBudget
 
 _NOW_MS = 1_790_000_000_000
+
+
+@pytest.fixture(autouse=True)
+def _fresh_budget():
+    # A 429 leaves a penalty on the process-wide budget, which later tests would meet.
+    adsb_budget.shared.reset()
+    yield
+    adsb_budget.shared.reset()
+
+
+class _FakeTime:
+    """A clock whose sleep lets other callers run before it wakes at its deadline."""
+
+    def __init__(self):
+        self.now, self.sleeps = 100.0, []
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds):
+        until = self.now + seconds
+        self.sleeps.append(seconds)
+        await asyncio.sleep(0)
+        self.now = max(self.now, until)
+
+
+def _budget():
+    t = _FakeTime()
+    return AdsbBudget(rate_per_s=1.0, burst=2, max_wait_s=2.0, clock=t, sleep=t.sleep), t
+
+
+async def _refused(budget):
+    """The retry_after_s of a refused acquire; None when it passed."""
+    try:
+        await budget.acquire()
+    except RateLimited as exc:
+        return exc.retry_after_s
 
 
 def _row(**over):
@@ -99,14 +141,21 @@ async def test_fetch_point_asks_the_point_endpoint_and_parses_the_answer():
     assert seen[0].headers["User-Agent"].startswith("retina-server/")
 
 
-async def test_a_429_raises_rate_limited_carrying_retry_after():
+async def test_a_429_raises_rate_limited_carrying_retry_after_and_warns_once(caplog):
+    caplog.set_level(logging.DEBUG)
     client = _client(lambda request: httpx.Response(429, headers={"Retry-After": "7"}))
     try:
         with pytest.raises(RateLimited) as exc:
             await client.fetch_point(34.0, -84.0, 100)
+        assert exc.value.retry_after_s == 7.0
+        # The next request is refused by the local gate before any request goes out, and says nothing.
+        with pytest.raises(RateLimited):
+            await client.fetch_point(34.0, -84.0, 100)
     finally:
         await client.aclose()
-    assert exc.value.retry_after_s == 7.0
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "clients.adsb_service"] == [
+        ("WARNING", "adsb-service answered 429, holding every request for 7 s")
+    ]
 
 
 async def test_a_429_without_a_usable_retry_after_waits_the_default():
@@ -126,3 +175,84 @@ async def test_any_other_error_status_raises():
             await client.fetch_point(34.0, -84.0, 100)
     finally:
         await client.aclose()
+
+
+async def test_concurrent_callers_take_successive_slots_and_a_far_slot_is_refused():
+    budget, t = _budget()
+    results = await asyncio.gather(*[_refused(budget) for _ in range(5)])
+    assert results == [None, None, None, None, 3.0]
+    assert t.sleeps == [1.0, 2.0]
+    # The refused caller spent no token: the next slot is 1 s away, not 2.
+    assert await _refused(budget) is None
+    assert t.sleeps == [1.0, 2.0, 1.0]
+
+
+async def test_a_penalty_keeps_its_latest_deadline_and_is_capped():
+    budget, t = _budget()
+    budget.penalize(10)
+    budget.penalize(5)
+    t.now += 9
+    assert await _refused(budget) == 1.0
+    t.now += 2
+    assert await _refused(budget) is None
+    budget.penalize(120)
+    t.now += 59
+    assert await _refused(budget) == 1.0
+    t.now += 2
+    assert await _refused(budget) is None
+
+
+async def test_a_429_to_one_client_holds_back_every_other_client(monkeypatch):
+    t = _FakeTime()
+    monkeypatch.setattr(adsb_budget, "shared", AdsbBudget(clock=t, sleep=t.sleep))
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"now": _NOW_MS, "ac": [_row()]})
+
+    first = _client(lambda request: httpx.Response(429, headers={"Retry-After": "30"}))
+    second = _client(answer)
+    try:
+        with pytest.raises(RateLimited):
+            await first.fetch_point(34.0, -84.0, 100)
+        with pytest.raises(RateLimited) as exc:
+            await second.fetch_point(34.0, -84.0, 100)
+        assert (exc.value.retry_after_s, len(asked)) == (30.0, 0)
+        t.now += 31
+        assert [r["hex"] for r in await second.fetch_point(34.0, -84.0, 100)] == ["a1b2c3"]
+    finally:
+        await first.aclose()
+        await second.aclose()
+
+
+async def test_the_service_url_comes_from_the_environment_unless_it_is_unusable(monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    hosts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        return httpx.Response(200, json={"now": _NOW_MS, "ac": []})
+
+    for value in ("http://adsb-stub.example.com:18431", "ftp://nowhere", "not a url"):
+        monkeypatch.setenv("ADSB_SERVICE_URL", value)
+        client = _client(handler)
+        try:
+            await client.fetch_point(34.0, -84.0, 100)
+        finally:
+            await client.aclose()
+    assert hosts == ["adsb-stub.example.com", "adsb.retina.fm", "adsb.retina.fm"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "ADSB_SERVICE_URL is not a usable http(s) URL, using the default"
+    ] * 2
+
+
+def test_registration_type_and_vertical_rate_ride_along_only_when_usable():
+    def parse(**over):
+        (row,) = parse_point_response({"now": _NOW_MS, "ac": [_row(**over)]}, recv_s=_NOW_MS / 1000)
+        return row
+
+    full = parse(r="N123AB ", t="B738", baro_rate=-640)
+    assert (full["registration"], full["type"], full["baro_rate"]) == ("N123AB", "B738", -640)
+    for over in ({}, {"r": "", "t": 5, "baro_rate": True}, {"r": " ", "t": None, "baro_rate": "x"}):
+        assert {"registration", "type", "baro_rate"}.isdisjoint(parse(**over))

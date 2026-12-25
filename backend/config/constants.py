@@ -11,6 +11,8 @@ retina_tracker YAML config stays separate (loaded at runtime via config.yaml).
 import logging
 import math
 import os
+from datetime import datetime, time
+from typing import NamedTuple
 
 from core.env_parsing import parse_comma_list
 
@@ -314,6 +316,14 @@ CAL_CLAIM_DOPPLER_HZ = 8.0
 CAL_CLAIM_MIN_CLAIMS = 3
 CAL_CLAIM_STREAK_GAP_S = 10.0
 
+# ── FOV disappearance detector (services/tasks/analytics_refresh.py, services/fov_detectability.py) ──
+# A vanished aircraft counts against a node's learned FOV only where the node should
+# still see it, and never beyond the learned range cut.  On: inside that cut, the node's
+# measured Pd for the aircraft's class at that range and altitude must be at least 0.5
+# on a bearing in view, and the range cut alone decides wherever the Pd can't be read.
+# 0 keeps the range cut alone.  Read through the module attribute.
+FOV_DISAPPEARANCE_PD = os.getenv("FOV_DISAPPEARANCE_PD", "1").strip().lower() not in ("0", "false", "no", "off")
+
 # ── ADS-B seeding (ADSB_SEED_MODE) ────────────────────────────────────────────
 # A track view exports its ADS-B tag only if one of the newest N history
 # detections carries it.  A swapped track's newest detections go untagged
@@ -414,6 +424,86 @@ ARCHIVE_BATCH_MAX = 10000  # Safety cap; should not normally trigger
 ARCHIVE_BUFFER_FAIL_TTL_S = float(os.getenv("ARCHIVE_BUFFER_FAIL_TTL_S", "21600"))
 TRACK_ARCHIVE_FLUSH_INTERVAL_S = 60  # Multi-node solver track archive flush cadence
 
+# ── Public tracks archive reads (routes/tracks_archive.py) ───────────────────
+TRACKS_WINDOW_MAX_MS = 60 * 60 * 1000  # /api/data/tracks: widest from..to window
+TRACKS_ROW_CAP = 50_000  # /api/data/tracks: rows per answer; past it, truncated
+TRACKS_AVAILABILITY_MAX_DAYS = 92  # /api/data/tracks/availability: widest range, days inclusive
+# A row lands in the partition of the UTC day its batch was flushed, normally
+# within a flush interval of its solve, so a window reads this far into the
+# day after it. A batch held back longer across a midnight (a write retried
+# after a disk failure) is missed by windows before that midnight.
+TRACKS_PARTITION_SLACK_MS = 10 * 60 * 1000
+
+
+def _parse_non_negative_int(name: str, raw: str | None, default: int) -> int:
+    """``raw``, the value of ``name``, as a non-negative int, else ``default``.
+
+    Unset or blank is the default; negative or not an integer is the default
+    with a warning naming the variable.
+    """
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logging.warning("%s=%r is not an integer, using %d", name, raw, default)
+        return default
+    if value < 0:
+        logging.warning("%s=%r is negative, using %d", name, raw, default)
+        return default
+    return value
+
+
+# What services/tracks_store.py keeps in memory: decoded row groups, footer
+# summaries and per-day hour counts, together. 0 caches nothing.
+TRACKS_CACHE_MAX_BYTES = _parse_non_negative_int(
+    "TRACKS_CACHE_MAX_BYTES", os.getenv("TRACKS_CACHE_MAX_BYTES"), 256 * 1024 * 1024
+)
+
+# ── Public archive read limit (services/archive_rate_limit.py) ──────────────
+# Reads per client address across the map's archive routes, in two fixed
+# windows that must both have room. backend/.env.example says what the map
+# spends against them.
+ARCHIVE_RATE_BURST_DEFAULT = 30  # per 10 s
+ARCHIVE_RATE_PER_MINUTE_DEFAULT = 120  # per 60 s
+
+
+def archive_rate_limits() -> tuple[int, int]:
+    """(ARCHIVE_RATE_BURST, ARCHIVE_RATE_PER_MINUTE), read at call time.
+
+    Each is a non-negative integer and 0 turns that window off; unset or blank
+    it is the default, and negative or not an integer, the default with a
+    warning. Not bound at import, for the reason force_retire_prefixes() gives
+    below: main.py calls load_dotenv() after the route imports, so an
+    import-time read would miss a limit set in backend/.env.
+    """
+    return (
+        _parse_non_negative_int("ARCHIVE_RATE_BURST", os.getenv("ARCHIVE_RATE_BURST"), ARCHIVE_RATE_BURST_DEFAULT),
+        _parse_non_negative_int(
+            "ARCHIVE_RATE_PER_MINUTE", os.getenv("ARCHIVE_RATE_PER_MINUTE"), ARCHIVE_RATE_PER_MINUTE_DEFAULT
+        ),
+    )
+
+
+# ── Public detections archive reads (routes/detections_archive.py) ──────────
+DETECTIONS_WINDOW_MAX_MS = 10 * 60 * 1000  # /api/data/detections: widest from..to window
+DETECTIONS_ROW_CAP = 100_000  # /api/data/detections: rows per answer; past it, truncated
+# What a flush that started after a frame was taken may still miss of it: a
+# node clock running behind the server's, and the flush cycle itself.
+DETECTIONS_FLUSH_ALLOWANCE_MS = 10 * 60 * 1000
+# A detection lands in the partition of the UTC day its node's buffer was
+# flushed, up to a flush interval after the frame, so a window reads this far
+# into the day after it: the interval plus the allowance above. A batch held
+# back longer across a midnight (a write retried after a disk failure) is
+# missed by windows before that midnight. It is also how long after a window
+# ends the archive may still be writing it (/api/data/detections' pending).
+DETECTIONS_PARTITION_SLACK_MS = ARCHIVE_FLUSH_INTERVAL_S * 1000 + DETECTIONS_FLUSH_ALLOWANCE_MS
+# How far ahead of the server a node's clock may run: a flush writes frames
+# taken before it, so a file whose name says it was flushed more than this
+# before a window opened is not opened for it. Frames from a node running
+# further ahead are missed by windows that open after their flush.
+DETECTIONS_CLOCK_SKEW_MS = 10 * 60 * 1000
+
 # ── Detection mirror (production forwards accepted v1 frames elsewhere) ──────
 DETECTION_MIRROR_FLUSH_INTERVAL_S = 1.0  # One batched POST per second
 # Ten flush intervals at the contract's ceiling (12 nodes at 2 Hz = 24 frames/s).
@@ -423,21 +513,236 @@ DETECTION_MIRROR_QUEUE_MAX = 240
 DETECTION_MIRROR_TIMEOUT_S = 2.0  # Bounds a hung receiver
 DETECTION_MIRROR_LOG_INTERVAL_S = 60.0  # Throttle for the drop/failure line
 
-# ── Archive lifecycle (R2 offload + local disk cleanup) ──────────────────────
-ARCHIVE_OFFLOAD_AGE_DAYS = 1  # Upload to R2 after this many days
-# Must be > ARCHIVE_OFFLOAD_AGE_DAYS. Files land in R2 after 1 day, then local
-# copies are deleted after 3 days (2-day retry window if R2 upload fails).
+# ── Registry mirror (production pushes its node registry to the same receivers) ──
+REGISTRY_MIRROR_INTERVAL_S = 60.0  # One diff per minute
+REGISTRY_MIRROR_FULL_INTERVAL_S = 6 * 3600.0  # Full resync, which also restores prod's rows over local edits
+REGISTRY_MIRROR_TIMEOUT_S = 20.0  # A first sync carries the whole registry
+# Under nginx's default 1 MiB request cap with room to spare, so no location
+# needs a cap of its own.
+REGISTRY_MIRROR_CHUNK_BYTES = 512 * 1024
+
+# ── ADS-B snapshot archive (services/tasks/adsb_snapshot.py, routes/adsb_archive.py) ──
+# The server's ADS-B picture (node receivers, the simulator's own fleet, ADSBHub
+# via adsb.retina.fm) is snapshotted every ADSB_SNAPSHOT_INTERVAL_S and written to
+# coverage_data/adsb/ once per ADSB_SNAPSHOT_FLUSH_INTERVAL_S.  On unless set to 0.
+ADSB_SNAPSHOT_ENABLED = os.getenv("ADSB_SNAPSHOT_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+ADSB_SNAPSHOT_INTERVAL_S = 10
+ADSB_SNAPSHOT_FLUSH_INTERVAL_S = 60
+# Snapshots held while raw-part writes keep failing (one hour of them); past it
+# the oldest are dropped, so a failing disk costs bounded memory.
+ADSB_SNAPSHOT_BUFFER_MAX = 360
+ADSB_WINDOW_MAX_MS = TRACKS_WINDOW_MAX_MS  # /api/data/adsb: widest from..to window
+ADSB_ROW_CAP = 100_000  # /api/data/adsb: rows per answer; past it, truncated
+# A row lands in the partition of the UTC day its batch was flushed, normally
+# within a flush interval of its snapshot, so a window reads this far into the
+# day after it (the tracks store's slack).
+ADSB_PARTITION_SLACK_MS = TRACKS_PARTITION_SLACK_MS
+
+# ── Archive lifecycle (object store offload + local disk cleanup) ────────────
+ARCHIVE_OFFLOAD_AGE_DAYS = 1  # Upload to the object store after this many days
+# Must be > ARCHIVE_OFFLOAD_AGE_DAYS. Files land in the object store after
+# 1 day, then local copies are deleted after 3 days (2-day retry window if
+# the upload fails).
 ARCHIVE_RETENTION_DAYS = 3  # Delete local copy 3 days after creation
 ARCHIVE_LIFECYCLE_INTERVAL_S = 3600  # Run lifecycle check every hour
 
-# ── users.db backup to R2 ────────────────────────────────────────────────────
-# Daily snapshot via VACUUM INTO + upload to R2 under backups/users-db/.
+# ── Archive compaction and cold reads (services/compaction.py) ───────────────
+
+
+def _parse_env_count(name: str, default: int) -> int:
+    """The environment variable ``name`` as an int >= 0, else ``default``, warning when it is set but unusable."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logging.warning("%s=%r is not an integer, using %d", name, raw, default)
+        return default
+    if value < 0:
+        logging.warning("%s=%r is negative, using %d", name, raw, default)
+        return default
+    return value
+
+
+# A tracks day partition is compacted this long after its UTC end, so a flush
+# that began before midnight has landed in it.
+TRACKS_COMPACT_SETTLE_MS = 30 * 60 * 1000
+# Compacted tracks days kept on local disk; 0 keeps them forever.
+TRACKS_COMPACT_RETENTION_DAYS = _parse_env_count("TRACKS_COMPACT_RETENTION_DAYS", 365)
+# The bound of the local cache of compacted days fetched from object storage;
+# 0 keeps nothing between requests.
+TRACKS_COLD_CACHE_MAX_BYTES = _parse_env_count("TRACKS_COLD_CACHE_MAX_BYTES", 2 * 1024 * 1024 * 1024)
+# Seconds "this tracks day has no compact in object storage" is remembered; 0 remembers nothing.
+TRACKS_COLD_MISS_TTL_S = _parse_env_count("TRACKS_COLD_MISS_TTL_S", 600)
+
+# The ADS-B snapshot store (ADS-B block above) is compacted and read back the
+# same way, with knobs of its own. A day partition is compacted this long after
+# its UTC end, so a flush that began before midnight has landed in it.
+ADSB_COMPACT_SETTLE_MS = 30 * 60 * 1000
+# Compacted ADS-B days kept on local disk; 0 keeps them forever.
+ADSB_COMPACT_RETENTION_DAYS = _parse_env_count("ADSB_COMPACT_RETENTION_DAYS", 365)
+# The bound of the local cache of compacted ADS-B days fetched from object
+# storage; 0 keeps nothing between requests.
+ADSB_COLD_CACHE_MAX_BYTES = _parse_env_count("ADSB_COLD_CACHE_MAX_BYTES", 1024 * 1024 * 1024)
+# Seconds "this ADS-B day has no compact in object storage" is remembered; 0 remembers nothing.
+ADSB_COLD_MISS_TTL_S = _parse_env_count("ADSB_COLD_MISS_TTL_S", 600)
+
+# ── Aircraft type database (services/tasks/aircraft_db_refresh.py, services/aircraft_db.py) ──
+# A child process downloads the Mictronics and FAA aircraft files and builds
+# coverage_data/aircraft_db/aircraft_db.npz, ICAO hex to ICAO type, every
+# AIRCRAFT_DB_REFRESH_INTERVAL_S.  On unless AIRCRAFT_DB_ENABLED is set to 0.
+AIRCRAFT_DB_REFRESH_INTERVAL_S = 7 * 86400
+AIRCRAFT_DB_RETRY_S = 6 * 3600  # After a failed run
+
+
+class AircraftDbSettings(NamedTuple):
+    enabled: bool
+    mictronics_url: str
+    faa_url: str
+    # The registry's CDN answers 403 to anything but a browser string.
+    faa_user_agent: str
+    # Before the first fetch of a boot: the boot stays free of the child's load, a
+    # crash loop doesn't re-download, and a `with TestClient(app)` lifespan ends long
+    # before it, so the suite never reaches the sources.
+    start_delay_s: int
+    timeout_s: int  # The child is killed past this
+
+
+def aircraft_db_settings() -> AircraftDbSettings:
+    """The aircraft database's AIRCRAFT_DB_* settings, read at call time.
+
+    Not bound at import, for the reason force_retire_prefixes() gives below: an
+    import-time read would miss anything set in backend/.env.
+    """
+    return AircraftDbSettings(
+        enabled=os.getenv("AIRCRAFT_DB_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"),
+        mictronics_url=os.getenv("AIRCRAFT_DB_MICTRONICS_URL")
+        or "https://github.com/Mictronics/aircraft-database/raw/refs/heads/main/indexedDB_old.zip",
+        faa_url=os.getenv("AIRCRAFT_DB_FAA_URL") or "https://registry.faa.gov/database/ReleasableAircraft.zip",
+        faa_user_agent=os.getenv("AIRCRAFT_DB_FAA_USER_AGENT")
+        or "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0 Safari/537.36",
+        start_delay_s=_parse_env_count("AIRCRAFT_DB_START_DELAY_S", 600),
+        timeout_s=_parse_env_count("AIRCRAFT_DB_TIMEOUT_S", 1800),
+    )
+
+
+# ── Node performance job (services/tasks/performance_refresh.py, services/performance_job.py) ──
+# Once a day a child process reads yesterday's archive one node at a time, keeps a
+# table of counts per node and day under coverage_data/performance/days/, and writes
+# each node's coverage_data/performance_<id>.json from the trailing window.  On unless
+# PERFORMANCE_JOB_ENABLED is set to 0.  The tower lookup that opens each run gets
+# PERFORMANCE_JOB_TOWER_BUDGET_S of it, so the nodes keep the rest.
+PERFORMANCE_WINDOW_DAYS = 7
+PERFORMANCE_TABLES_KEPT_DAYS = 35
+PERFORMANCE_REFIT_INTERVAL_DAYS = 30
+PERFORMANCE_RETRY_S = 6 * 3600  # After a failed run
+# Under coverage_data: the child writes it last, and the task reads when a run ended from it.
+PERFORMANCE_LAST_RUN_FILE = "performance/last_run.json"
+_PERFORMANCE_JOB_TIME_UTC = time(2, 30)
+
+
+class PerformanceSettings(NamedTuple):
+    enabled: bool
+    # After the day's last archive flush and compaction's settle.
+    time_utc: time
+    timeout_s: int  # The child is killed past this
+    tower_budget_s: int  # The tower lookup starts no request past this, so keep it under timeout_s
+    # Before the first run of a boot, which then catches up on a slot it missed.
+    start_delay_s: int
+    tower_finder_url: str
+
+
+def _performance_job_time() -> time:
+    """PERFORMANCE_JOB_TIME_UTC (HH:MM), else the default, warning when it is set but unusable."""
+    raw = os.getenv("PERFORMANCE_JOB_TIME_UTC")
+    if raw is None or not raw.strip():
+        return _PERFORMANCE_JOB_TIME_UTC
+    try:
+        return datetime.strptime(raw.strip(), "%H:%M").time()
+    except ValueError:
+        logging.warning("PERFORMANCE_JOB_TIME_UTC=%r is not HH:MM, using %s", raw, _PERFORMANCE_JOB_TIME_UTC)
+        return _PERFORMANCE_JOB_TIME_UTC
+
+
+def performance_settings() -> PerformanceSettings:
+    """The node performance job's settings, read at call time, for the reason aircraft_db_settings() gives."""
+    return PerformanceSettings(
+        enabled=os.getenv("PERFORMANCE_JOB_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"),
+        time_utc=_performance_job_time(),
+        timeout_s=_parse_env_count("PERFORMANCE_JOB_TIMEOUT_S", 1800),
+        tower_budget_s=_parse_env_count("PERFORMANCE_JOB_TOWER_BUDGET_S", 900),
+        start_delay_s=_parse_env_count("PERFORMANCE_JOB_START_DELAY_S", 600),
+        tower_finder_url=os.getenv("TOWER_FINDER_URL") or "http://tower-finder-service:8000",
+    )
+
+
+# ── Solver performance weights (services/solver_weights.py) ──
+# With this on, the solver weights each node's measurements by the performance figures
+# in its coverage_data/performance_<id>.json; nodes without them keep the SNR weight.
+# Off by default.  Read through the module attribute at call time.
+SOLVER_PERFORMANCE_WEIGHTS = os.getenv("SOLVER_PERFORMANCE_WEIGHTS", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+# ── Weekly archive feedback to tower-finder (services/tasks/tower_outcome_post.py, services/tower_outcome.py) ──
+# Once a week, from Monday 04:00 UTC, each real public node's performance figures go
+# to tower-finder's POST /api/feedback/tower-outcome as one archive row.  Nothing is
+# sent, and no connection made, while TOWER_FINDER_FEEDBACK_TOKEN is unset or blank.
+TOWER_OUTCOME_BATCH_SIZE = 100  # tower-finder's MAX_BATCH: a longer list is refused whole
+TOWER_OUTCOME_RETRY_S = 3600  # After a failed run, and the longest sleep between checks
+TOWER_OUTCOME_DUE_WEEKDAY = 0  # Monday, as datetime.weekday() counts
+TOWER_OUTCOME_DUE_TIME_UTC = time(4, 0)  # After the daily performance run has written its files
+TOWER_OUTCOME_TIMEOUT_S = 30.0  # Per request
+# A file whose window ended longer ago than this before the post day is a node gone
+# quiet, and its old figures are not sent again under a new week.
+TOWER_OUTCOME_MAX_WINDOW_AGE_DAYS = 7
+# Under coverage_data: the last ISO week posted, written once every batch was taken.
+TOWER_OUTCOME_STATE_FILE = "tower_outcome_posted.json"
+
+
+class TowerOutcomeSettings(NamedTuple):
+    token: str  # Blank: the weekly post is off
+    tower_finder_url: str
+
+
+def tower_outcome_settings() -> TowerOutcomeSettings:
+    """The weekly post's settings, read at call time, for the reason aircraft_db_settings() gives."""
+    return TowerOutcomeSettings(
+        token=os.getenv("TOWER_FINDER_FEEDBACK_TOKEN", "").strip(),
+        tower_finder_url=os.getenv("TOWER_FINDER_URL") or "http://tower-finder-service:8000",
+    )
+
+
+# ── Tower match on the node's config row (services/tasks/tower_match_refresh.py) ──
+# A background task asks tower-finder's lookup for each active node's configured
+# tower and keeps the answer on the node's config row.
+TOWER_MATCH_START_DELAY_S = 120  # After boot, so the first pass stays off the startup load
+TOWER_MATCH_INTERVAL_S = 600  # Between passes
+TOWER_MATCH_MAX_AGE_S = 7 * 86400  # A match older than this is asked for again
+
+
+class TowerMatchSettings(NamedTuple):
+    enabled: bool  # False: the task does nothing and makes no connection
+    tower_finder_url: str
+
+
+def tower_match_settings() -> TowerMatchSettings:
+    """The tower match task's settings, read at call time, for the reason aircraft_db_settings() gives."""
+    return TowerMatchSettings(
+        enabled=os.getenv("TOWER_MATCH_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"),
+        tower_finder_url=os.getenv("TOWER_FINDER_URL") or "http://tower-finder-service:8000",
+    )
+
+
+# ── users.db backup to the object store ──────────────────────────────────────
+# Daily snapshot via VACUUM INTO + upload to the object store under
+# backups/users-db/.
 # 30 days is the cheapest "sane" retention: enough to recover from a
 # realised-too-late deletion (a node owner cleared by mistake typically
 # surfaces within a week), short enough that the bucket doesn't grow
 # unbounded as the user table itself does.
 USERS_DB_BACKUP_INTERVAL_S = 86400  # Once per day
-USERS_DB_BACKUP_RETENTION_DAYS = 30  # Keep last N daily snapshots in R2
+USERS_DB_BACKUP_RETENTION_DAYS = 30  # Keep last N daily snapshots in the object store
 
 # ── Geolocation solver ───────────────────────────────────────────────────────
 GEO_INTERVAL_S = 10.0  # Per-track solver rate limit (seconds)
@@ -507,11 +812,164 @@ ADSB_BACKOFF_S = 300  # Rate-limit backoff (s)
 # region once per cycle.  A fix waits on average half this long before a frame
 # claims against it, and calibration refuses one older than CAL_MAX_ADSB_AGE_S.
 ADSB_FALLBACK_INTERVAL_S = 5.0
+# One process-wide budget for adsb-service requests (services/adsb_budget.py).
+# The droplet allows 2 requests a second, burst 10, per address, and the fleet's
+# own client shares that address.  The fallback poller peaks at 8 requests per
+# 5 s cycle (1.6 a second), and 2.0 minus the fleet's 0.2 leaves 1.8, so the
+# bucket refills 1.7 a second and holds 6, which sits under the limit.
+# The poller keeps its pace and queues for a token as before.  The aircraft
+# lookups draw only on what the bucket holds above ADSB_BUDGET_SKY_RESERVE
+# tokens, and never queue, so under a poller busy with many regions the sky is
+# refused and answers stale or unavailable.
+# A poller caller whose token is more than MAX_WAIT_S away is refused rather
+# than held, and a 429 closes the gate for its Retry-After, capped at
+# PENALTY_MAX_S.
+ADSB_BUDGET_RATE_PER_S = 1.7
+ADSB_BUDGET_BURST = 6
+ADSB_BUDGET_MAX_WAIT_S = 2.0
+ADSB_BUDGET_PENALTY_MAX_S = 60.0
+ADSB_BUDGET_SKY_RESERVE = 3
 # How much newer an adsb-service fix must be than a node's own for the same hex
 # before claiming takes it instead.  Past this the node's fix can never pass
 # calibration's age limit where the fallback's still can; inside it the node's
 # own evidence is kept.
 ADSB_NODE_FIX_PRECEDENCE_S = CAL_MAX_ADSB_AGE_S
+
+
+_warned_bounded_env: set[str] = set()
+
+
+def parse_bounded_float_env(name: str, default: float, low: float, high: float) -> float:
+    """The environment variable ``name`` as a number in [low, high], else ``default``.
+
+    A set but unusable value (not a number, NaN, infinite, out of range) warns by
+    name and range only: the value itself is never quoted.  It warns once per
+    name, as callers read it on every request.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not low <= value <= high:  # False for NaN too
+        if name not in _warned_bounded_env:
+            _warned_bounded_env.add(name)
+            logging.warning("%s must be a number from %g to %g, using %g", name, low, high, default)
+        return default
+    return value
+
+
+# ── Aircraft above a point's horizon (services/sky_aircraft.py) ──────────────
+# Answered from a per-cell cache refreshed on demand: a cell is fetched at most
+# every REFRESH_S however many users ask, a fetch that fails serves the last
+# answer up to STALE_MAX_S, and at most SKY_MAX_CELLS cells are held.  The
+# SKY_AIRCRAFT_RANGE_KM, _REFRESH_S and _STALE_MAX_S settings are read when a
+# request comes in (services/sky_aircraft.py), not here: main.py loads
+# backend/.env after this module is imported.
+SKY_MAX_CELLS = 128
+# A signed-in account can post any place, and every cell not yet cached costs
+# one upstream request.  This caps how fast cells enter the cache, for all
+# accounts together; a few accounts asking for many new places can delay other
+# users' first request in a new place.  A cold cell over the cap is answered
+# unavailable and not cached, and a cached cell is not affected.
+SKY_COLD_CELL_RATE_PER_S = 0.5
+SKY_COLD_CELL_BURST = 3
+# httpx's timeouts are per read, so a body that trickles never times out; this
+# bounds the whole fetch of one cell.
+SKY_FETCH_DEADLINE_S = 10.0
+
+# ── Satellites for the app's sky view (services/sky_satellites.py) ───────────
+# One CelesTrak query, kept in the provider_snapshots table so the schedule
+# holds across restarts and processes.  CelesTrak updates GP data once every
+# 2 hours and refuses a second download of the same query inside that window
+# with a 403 (https://celestrak.org/usage-policy.php), so a fetch is due
+# REFRESH_S after the last one, a minute past the window.
+SKY_SATELLITES_REFRESH_S = 2 * 3600 + 60
+# After a 403, 404, 301 or any other answer that is not a 200 and not a 5xx: a
+# second error inside the window counts towards the 50 that get the server
+# firewalled, so no attempt for a whole window.
+SKY_SATELLITES_REFUSED_RETRY_S = 2 * 3600
+# After a 5xx, a timeout or a network error: "All requests should stop for at
+# least 15 minutes".  It is also the fetch lease: a process that dies mid-fetch
+# leaves an outcome nobody knows, which is waited out as a timeout is.
+SKY_SATELLITES_FAILED_RETRY_S = 15 * 60
+SKY_SATELLITES_LEASE_S = SKY_SATELLITES_FAILED_RETRY_S
+# How long a request waits for this process's fetch when it has no copy it may serve:
+# nothing stored, or the stored one older than SKY_SATELLITES_UNAVAILABLE_S.  The app
+# gives up on a request after 10 s, so the answer has to leave before that; a slower
+# fetch still lands in the store for the next request.
+SKY_SATELLITES_FIRST_WAIT_S = 8.0
+# A stored copy older than STALE_S is served marked stale, and one older than
+# UNAVAILABLE_S is not served at all.
+SKY_SATELLITES_STALE_S = 4 * 3600
+SKY_SATELLITES_UNAVAILABLE_S = 7 * 24 * 3600
+
+# ── Weather balloons for the app's sky view (services/sky_balloons.py) ───────
+# An in-memory mirror of SondeHub's live MQTT feed (clients/sondehub.py), opened
+# by an app request and closed when nobody asks.  SondeHub: "Do not regularly
+# poll these APIs! ... We have a Websockets MQTT feed which is the recommended
+# way of accessing 'live' data", and "Rather than having each client connect to
+# SondeHub directly consider running a proxy/mirror of the data for your users".
+# The feed closes once nobody has asked for this long: no upstream traffic while nobody asks.
+SKY_BALLOONS_IDLE_S = 600
+# A request waits for a new connection's first batch until that connection is this old,
+# inside the 10 s the app gives a request.
+SKY_BALLOONS_FIRST_WAIT_S = 8.0
+# A sonde whose last frame is older than this is no longer live: not served, and pruned.
+SKY_BALLOONS_LIVE_S = 30 * 60
+# Frames carry GPS time, which runs a few seconds ahead; one further ahead than this is refused.
+SKY_BALLOONS_FUTURE_S = 300
+# A new connection's answers, and those of a feed that resumes after SKY_BALLOONS_LIVE_S of silence, are marked stale until it has been receiving for this long.
+SKY_BALLOONS_WARM_S = 60
+# Answers are marked stale when no batch has arrived for this long (the feed carries ~58 a second).
+SKY_BALLOONS_SILENT_S = 60
+# After a failed connection none is opened for RETRY_MIN_S, doubling per failure up to RETRY_MAX_S.
+SKY_BALLOONS_RETRY_MIN_S = 30
+SKY_BALLOONS_RETRY_MAX_S = 600
+# A connection that lived this long counts as healthy: its failure starts the backoff over.
+SKY_BALLOONS_HEALTHY_S = 300
+# At most this many sondes are held (about 190 fly at once near a launch peak); new ones beyond are refused.
+SKY_BALLOONS_MAX_SONDES = 5000
+# At most this many balloons in one answer, the nearest ones.
+SKY_BALLOONS_MAX_ANSWER = 50
+# The websocket lookup, the websocket handshake and each MQTT handshake step end by then.
+SONDEHUB_FETCH_DEADLINE_S = 10.0
+# MQTT keepalive announced in CONNECT: a ping goes out every half of it, and a
+# connection that hears nothing for one and a half of it is dead.
+SONDEHUB_MQTT_KEEPALIVE_S = 60
+# The largest websocket message or MQTT packet taken (a batch averages 7.5 KB).
+SONDEHUB_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+# ── Rocket launches for the app's sky view (services/sky_launches.py) ───────
+# Launch Library 2 (https://thespacedevs.com/llapi): "You can make 15 requests an
+# hour without a key."  One fetch at most every REFRESH_S after a 200 keeps this
+# server to 4 an hour, and the schedule is stored, so restarts add none.
+SKY_LAUNCHES_REFRESH_S = 15 * 60
+# After a 5xx, a timeout, a network error, a 200 that is not a readable launch list (not the
+# LL2 shape, or every result dropped) or any other answer that is not a 200 (a 429 aside):
+# no retry before 15 minutes, and the stored copy is kept.
+SKY_LAUNCHES_FAILED_RETRY_S = 15 * 60
+# After a 429: the wait its Retry-After asks for, never less than SKY_LAUNCHES_FAILED_RETRY_S,
+# and never more than a day, so a broken header cannot switch launches off for good.
+SKY_LAUNCHES_RETRY_AFTER_CAP_S = 24 * 3600
+# The fetch lease: a process that dies mid-fetch leaves an outcome nobody knows,
+# which is waited out as a failure is.
+SKY_LAUNCHES_LEASE_S = 15 * 60
+# How long a request waits for this process's fetch when it has no copy it may serve:
+# nothing stored, or the stored one older than SKY_LAUNCHES_UNAVAILABLE_S.  Inside the
+# 10 s the app gives a request.
+SKY_LAUNCHES_FIRST_WAIT_S = 8.0
+# A stored copy older than SKY_LAUNCHES_STALE_S is served marked stale. One older than
+# SKY_LAUNCHES_UNAVAILABLE_S is not served at all: launch times slip, and a day-old list
+# would show launches that moved.
+SKY_LAUNCHES_STALE_S = 3600
+SKY_LAUNCHES_UNAVAILABLE_S = 24 * 3600
+# The answer holds the launches whose NET falls between SKY_LAUNCHES_WINDOW_BEFORE_S ago and
+# SKY_LAUNCHES_WINDOW_AFTER_S ahead, ends included: one that just went is still in the sky.
+SKY_LAUNCHES_WINDOW_BEFORE_S = 3600
+SKY_LAUNCHES_WINDOW_AFTER_S = 7 * 24 * 3600
 
 # ── Node reputation penalties ────────────────────────────────────────────────
 # Multiplier applied to EVERY reputation penalty in retina-analytics
@@ -608,6 +1066,9 @@ EXTERNAL_TRUTH_MAX_AGE_S = 120.0
 
 # ── Admin / ops ──────────────────────────────────────────────────────────────
 EVENT_LOG_MAX = 2000  # Event log buffer capacity
+# The cadence the v1 contract sets for /v1/nodes/heartbeat, which the TCP client
+# also beats on (s).
+NODE_HEARTBEAT_INTERVAL_S = 60.0
 NODE_OFFLINE_THRESHOLD_S = 120  # Heartbeat timeout → offline (s)
 # A node heard from that files fewer than one frame a minute across the
 # starvation window, capped at this many, is starved: 15 over the default 15
@@ -622,6 +1083,11 @@ INFRASTRUCTURE_BUILD_TIMEOUT_S = 8.0  # Deadline on one snapshot build (s), unde
 
 # ── Chain of custody limits ──────────────────────────────────────────────────
 CHAIN_ENTRIES_MAX_PER_NODE = 500  # Max chain entries per node (rolling)
+# A custody batch is canonical ASCII JSON, so inside a JSON string only `"` and
+# `\` grow (to 2 bytes); the 64 KiB covers the entry and the envelope.
+# Provisional until a 15-minute batch is measured on the test droplet.
+CUSTODY_BATCH_MAX_CHARS = 4 * 1024 * 1024
+CUSTODY_CHAIN_ENTRY_MAX_BODY_BYTES = 2 * CUSTODY_BATCH_MAX_CHARS + 64 * 1024  # 8256 KiB
 IQ_COMMITMENTS_MAX_PER_NODE = 200  # Max IQ commitments per node (rolling)
 RATE_BUCKETS_MAX_IPS = 10_000  # Max unique IPs in rate limiter
 

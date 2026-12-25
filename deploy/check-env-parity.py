@@ -80,9 +80,10 @@ ALLOWED_DIVERGENCE = (
     r"^services\.server\.environment\.RETINA_ENV$",
     # The name a droplet gives itself in an alert, which is a different question
     # from RETINA_ENV above and so a different variable. RETINA_ENV picks which
-    # backend guards apply, and staging and test both answer `test` to that
-    # during the build-out (ClickUp 86cb1emcx), so it cannot tell an alert's
-    # origin apart. See services/alerting.py.
+    # backend guards apply and moves with a guard decision: staging answered
+    # `test` to it through the build-out (ClickUp 86cb1emcx) and the test
+    # droplet still does, so it could not tell an alert's origin apart. See
+    # services/alerting.py.
     r"^services\.server\.environment\.ALERT_ENVIRONMENT$",
     r"^services\.server\.environment\.CORS_ORIGINS$",
     r"^services\.server\.environment\.CSP_CONNECT_SRC$",
@@ -109,6 +110,12 @@ ALLOWED_DIVERGENCE = (
     # Registration follows polling: a radar registered where nothing polls it
     # would never be heard, so the others leave it unset too.
     r"^services\.server\.environment\.POLLED_RADAR_REGISTRATION_ENABLED$",
+    # Production alone sets the auth_token cookie on the parent domain, so its
+    # sign-in is presented to test and staging, whose registry mirror holds
+    # the session (services/registry_mirror.py). A receiver setting it too
+    # would have its own sign-ins overwrite production's cookie in the
+    # browser, so the others leave it unset. See backend/.env.example.
+    r"^services\.server\.environment\.SESSION_COOKIE_DOMAIN$",
     # AUTH_ALLOW_ANONYMOUS_ADMIN is deliberately absent from this list, so a
     # difference between environments is drift rather than a decision. It is
     # set in none, and keeping it off this list is what fails CI if it is ever
@@ -134,44 +141,39 @@ ALLOWED_DIVERGENCE = (
     # server silently off the network — which 502s /api/towers, and is exactly
     # what this check exists to catch.
     # The dark-solver configuration the test droplet is measured under (PR
-    # #306): free-altitude solve, the per-node frame interval the synthetic
-    # fleet's ~1 Hz cadence needs, the stale-track cutoff tuned to its miss
-    # rate, and the dark track-following lane in binding mode after two
-    # solves. Test only, on purpose: the code defaults (sweep / 1.0 / 3 s /
-    # shadow / 3) are what staging and production run until the numbers from
-    # the test droplet say the defaults should move, which is a code change
-    # in backend/core/state.py and config/constants.py, not an overlay one.
-    # TRACKER_PROCESS_NOISE_DOPPLER is the same shape: the test droplet runs
-    # the turn-break A/B at 20 while staging and production keep the tracker
-    # library's packaged 0.5 until the live numbers say otherwise.
+    # #306): free-altitude solve, the per-node frame interval, the stale-track
+    # cutoff, the dark track-following lane in binding mode after two solves,
+    # and the tracker's Doppler process noise of 20. Production and staging now
+    # carry the same six values as the test droplet; the allowance stays so a
+    # new value can be tried on the test droplet first, as before.
     (
         "test",
         r"^services\.server\.environment\.(SOLVER_ALT_MODE|NODE_FRAME_MIN_INTERVAL_S"
         r"|TRACK_MAX_STALE_S|DARK_FOLLOW_MODE|DARK_FOLLOW_MIN_SOLVES"
         r"|TRACKER_PROCESS_NOISE_DOPPLER)$",
     ),
-    # The test droplet writes sign-in links to its own log rather than mailing
-    # them. It is the box that gets deployed to on a whim, from any branch, so
-    # sending real mail from it means mailing whoever a half-finished change
-    # happens to name — and it carries no Cloudflare token anyway, which would
-    # otherwise make the endpoint answer 503 and the flow untestable there.
-    # Refused in production by services/mail.py regardless of this entry, so
-    # widening it to another environment cannot silently disable delivery on
-    # the one that matters. Staging keeps `cloudflare` deliberately: a transport only
-    # production exercises is one nobody has tested.
-    ("test", r"^services\.server\.environment\.MAIL_TRANSPORT$"),
+    # The test droplet alone runs the solver's delay-and-Doppler cross-check,
+    # in shadow: it records a verdict per candidate and changes nothing that
+    # publishes, so the stage's gates can be set from that droplet's data.
+    # Production and staging leave it off.
+    ("test", r"^services\.server\.environment\.SOLVER_CROSSCHECK_MODE$"),
+    # The test droplet mails only the addresses it lists and writes the rest to
+    # its own log. It is the box that gets deployed to on a whim, from any
+    # branch, and it holds real owners' addresses through the registry mirror,
+    # so mailing everyone from it means mailing whoever a half-finished change
+    # happens to name. Refused in production by services/mail.py regardless of
+    # this entry, so widening it cannot silently narrow delivery on the one that
+    # matters. MAIL_TRANSPORT itself is compared again: all three send by
+    # Cloudflare.
+    ("test", r"^services\.server\.environment\.MAIL_ALLOWLIST$"),
     # The test droplet alone leaves the adsb-service claim fallback off and the
     # known lane at its binding default: its fleet already relays that traffic
     # and polls the service from the same address. See docker-compose.prod.yml.
     ("test", r"^services\.server\.environment\.(ADSB_FALLBACK_ENABLED|KNOWN_LANE_MODE)$"),
-    # Staging runs the known lane in binding one step ahead of production,
-    # which still shadows: the rehearsal of production's own switch, on the
-    # same mirrored real nodes (see docker-compose.staging.yml). TEMPORARY:
-    # remove this entry in the change that moves docker-compose.prod.yml to
-    # binding, so the two overlays are compared on this key again. The
-    # fallback flag is not included; staging stays production's rehearsal
-    # there.
-    ("staging", r"^services\.server\.environment\.KNOWN_LANE_MODE$"),
+    # Production alone runs the scheduled MENDER_PAT check, being where real
+    # nodes register; staging and test set its interval to 0 to switch it off.
+    # See services/tasks/mender_token_check.py.
+    r"^services\.server\.environment\.MENDER_TOKEN_CHECK_INTERVAL_S$",
     # Compose records the file list it was assembled from.
     r"^name$",
     r"^services\.[^.]+\.(build|image)\.?.*labels.*$",

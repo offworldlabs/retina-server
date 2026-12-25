@@ -1,4 +1,4 @@
-"""Daily SQLite backup of users.db to R2 with N-day retention.
+"""Daily SQLite backup of users.db to the object store with N-day retention.
 
 Why this exists: users.db holds all auth state — users, node ownership and
 the addresses nodes were claimed with. Losing it means every user has to be
@@ -11,12 +11,14 @@ Implementation choices worth flagging:
   - SQLite's online backup API produces a self-consistent snapshot without
     copying live WAL/SHM files. Plain `cp` of users.db can miss committed WAL
     data or capture an inconsistent file while writes are in flight.
-  - We upload to R2 under `backups/users-db/YYYY-MM-DD.db`. One key per day
+  - The snapshot is scrubbed before it leaves the host (_scrub_copy): no
+    account's live location, alerts or fixed alert location goes off-host.
+  - We upload to the object store under `backups/users-db/YYYY-MM-DD.db`. One key per day
     means re-running the task on the same day is idempotent (overwrites,
     same key) and the prefix lists chronologically.
   - Retention is enforced after the upload — we list all backup keys, sort
-    by date in the key, and delete anything older than _RETENTION_DAYS. R2
-    is the source of truth for what counts as "still retained".
+    by date in the key, and delete anything older than _RETENTION_DAYS. The
+    object store is the source of truth for what counts as "still retained".
 """
 
 import logging
@@ -62,18 +64,62 @@ def _today_key() -> str:
     return f"{_BACKUP_PREFIX}{datetime.now(timezone.utc).date().isoformat()}.db"
 
 
+def _scrub_copy(path: Path) -> None:
+    """Take every account's whereabouts out of the backup copy at `path`.
+
+    The copy leaves the host, so it keeps an account's alert choice (mode and
+    max_distance_km) but never where the account is: live locations and alerts
+    go, fixed coordinates are nulled and alerts are off. A table an older
+    users.db lacks is skipped. Raises sqlite3.Error if any step fails.
+    """
+    from sqlalchemy import delete, update
+    from sqlalchemy.dialects import sqlite
+
+    from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
+
+    scrubs = {
+        AnomalyAlertLocation.__tablename__: delete(AnomalyAlertLocation),
+        AnomalyAlert.__tablename__: delete(AnomalyAlert),
+        AnomalyAlertSetting.__tablename__: update(AnomalyAlertSetting).values(
+            enabled=False, fixed_lat=None, fixed_lon=None
+        ),
+    }
+    dialect = sqlite.dialect()
+    conn = sqlite3.connect(str(path))
+    try:
+        # The online backup copies the source's header, WAL mode included. A WAL
+        # copy holds these writes in its -wal file until close checkpoints them,
+        # and a checkpoint that cannot run fails silently; in rollback-journal
+        # mode they are in the file the upload sends. SQLite answers a refused
+        # change with the mode it kept.
+        (mode,) = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        if mode != "delete":
+            raise sqlite3.OperationalError("the backup copy kept its journal mode")
+        # Deleted and rewritten rows are zeroed, not left in the page's free space.
+        conn.execute("PRAGMA secure_delete=ON")
+        present = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table, statement in scrubs.items():
+            if table in present:
+                conn.execute(str(statement.compile(dialect=dialect, compile_kwargs={"literal_binds": True})))
+        conn.commit()
+        # Rewrites the whole file, so no freed page keeps the old bytes either.
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
 def run_users_db_backup() -> dict:
     """Synchronous — designed to be run inside a thread executor.
 
     Returns {"uploaded": str|None, "deleted": int, "skipped": str|None}.
     """
-    from services.r2_client import delete_keys, is_enabled, list_keys, upload_file
+    from services.object_store import delete_keys, is_enabled, list_keys, upload_file
 
     stats: dict = {"uploaded": None, "deleted": 0, "skipped": None}
 
     if not is_enabled():
-        stats["skipped"] = "r2-disabled"
-        logger.warning("users_backup: R2 disabled — skipping (data has no off-host copy)")
+        stats["skipped"] = "object-store-disabled"
+        logger.warning("users_backup: object store disabled — skipping (data has no off-host copy)")
         return stats
 
     db_path = _users_db_path()
@@ -105,6 +151,14 @@ def run_users_db_backup() -> dict:
         finally:
             src.close()
 
+        # The copy, never the live users.db: no location leaves the host.
+        try:
+            _scrub_copy(tmp_path)
+        except sqlite3.Error as exc:
+            stats["skipped"] = "scrub-failed"
+            logger.warning("users_backup: could not scrub the copy (%s), not uploading it", type(exc).__name__)
+            return stats
+
         key = _today_key()
         if not upload_file(key, str(tmp_path), content_type="application/x-sqlite3"):
             stats["skipped"] = "upload-failed"
@@ -118,7 +172,7 @@ def run_users_db_backup() -> dict:
             pass
 
     # Retention: drop any backup older than RETENTION_DAYS based on the date
-    # encoded in the key (not R2's LastModified, which would surprise anyone
+    # encoded in the key (not the object store's LastModified, which would surprise anyone
     # who manually re-uploads an old snapshot).
     cutoff_ts = datetime.now(timezone.utc).timestamp() - USERS_DB_BACKUP_RETENTION_DAYS * 86400
     expired: list[str] = []

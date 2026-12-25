@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from collections import deque
 
 import pytest
 
@@ -9,6 +10,7 @@ from core import state
 from core.nodes import Node
 from core.users import async_session_maker
 from services import node_refs
+from tests.route_helpers import entitled_key_headers
 
 
 @pytest.fixture(autouse=True)
@@ -84,8 +86,12 @@ class TestSolverAircraft:
             state.latest_aircraft_json_public = {}
 
     def test_solver_aircraft_multinode_real(self, client):
-        """Multinode aircraft with at least one real contributing node passes real_only filter."""
+        """real_only keeps a multinode solve only when EVERY contributing node
+        is real: one the synthetic fleet joined is not real-node evidence
+        (the solver no longer builds such solves — solver_input_purity — and
+        the feed holds the same line for anything that still carries one)."""
         state.connected_nodes["test-real-1"] = {"is_synthetic": False, "status": "active"}
+        state.connected_nodes["test-real-2"] = {"is_synthetic": False, "status": "active"}
         state.latest_aircraft_json_public = {
             "aircraft": [
                 {
@@ -96,14 +102,23 @@ class TestSolverAircraft:
                     "multinode": True,
                     "contributing_node_refs": ["synth-node-1", "test-real-1"],
                 },
+                {
+                    "hex": "MULTI02",
+                    "lat": 33.46,
+                    "lon": -112.08,
+                    "node_ref": "test-real-1",
+                    "multinode": True,
+                    "contributing_node_refs": ["test-real-1", "test-real-2"],
+                },
             ]
         }
         try:
             r = client.get("/api/v1/solver/aircraft?real_only=true")
             assert r.status_code == 200
-            assert r.json()["count"] == 1
+            assert [a["hex"] for a in r.json()["aircraft"]] == ["MULTI02"]
         finally:
             state.latest_aircraft_json_public = {}
+            state.connected_nodes.pop("test-real-2", None)
 
     def test_real_only_matches_a_registered_node_by_its_ref(self, client):
         """The filter holds node_ids and the feed holds refs, so it translates.
@@ -187,11 +202,11 @@ class TestFormatAircraft:
 
 class TestRealNodeIds:
     def test_real_node_ids(self):
-        from routes.output import _real_node_ids
+        from routes.output import real_node_ids
 
         state.connected_nodes["test-real-1"] = {"is_synthetic": False}
         state.connected_nodes["synth-node-1"] = {"is_synthetic": True}
-        ids = _real_node_ids()
+        ids = real_node_ids()
         assert "test-real-1" in ids
         assert "synth-node-1" not in ids
 
@@ -299,3 +314,26 @@ class TestApiDocs:
             assert f"<td>{field}</td>" in html
         for field in ("node_id", "contributing_node_ids"):
             assert f"<td>{field}</td>" not in html
+
+
+# ── A keyed caller ───────────────────────────────────────────────────────────
+
+
+def test_a_key_is_served_the_real_fleet_alone_whatever_it_asks_for(client):
+    """Internal access (the suite's anonymous administrator) sees the synthetic
+    node and the simulation; a key sees neither, real_only=false or not."""
+    state.connected_nodes["test-real-1"] = {"is_synthetic": False, "status": "active"}
+    state.connected_nodes["synth-node-1"] = {"is_synthetic": True, "status": "active"}
+    state.latest_aircraft_json_public = {
+        "aircraft": [{"hex": "REAL01", "node_ref": "test-real-1"}, {"hex": "SYNTH01", "node_ref": "synth-node-1"}]
+    }
+    state.ground_truth_trails["GT01"] = deque([{"lat": 33.45, "lon": -112.07, "ts": 1.0}])
+    key = asyncio.run(entitled_key_headers("analyst@example.com"))
+    solver, truth = "/api/v1/solver/aircraft?real_only=false", "/api/v1/ground-truth/aircraft"
+
+    assert [ac["hex"] for ac in client.get(solver).json()["aircraft"]] == ["REAL01", "SYNTH01"]
+    keyed = client.get(solver, headers=key).json()
+    assert (keyed["real_only"], [ac["hex"] for ac in keyed["aircraft"]]) == (True, ["REAL01"])
+    assert [ac["hex"] for ac in client.get(truth).json()["aircraft"]] == ["GT01"]
+    keyed = client.get(truth, headers=key).json()
+    assert (keyed["count"], keyed["source"], keyed["aircraft"]) == (0, "simulation", [])
