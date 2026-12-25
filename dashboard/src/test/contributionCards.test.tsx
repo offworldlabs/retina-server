@@ -81,6 +81,8 @@ async function open(board: Leaderboard = BOARD) {
   );
   await screen.findByRole("heading", { name: "Network Rankings" });
   await screen.findByText("Detections per Node — Top 20");
+  // Asked for only once the owner's nodes are known, so it lands last.
+  await screen.findByRole("heading", { name: "Your nodes" });
 }
 
 const rows = (title: string) =>

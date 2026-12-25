@@ -140,3 +140,27 @@ class TestAdsbClaimFallback:
     def test_neighbouring_keys_stay_compared(self, parity):
         for key in ("ADSB_SEED_MODE", "KNOWN_LANE_MODE_X", "ADSB_FALLBACK_ENABLED_X"):
             assert not parity.allowed(f"services.server.environment.{key}", "test")
+
+
+class TestSolverCrosscheck:
+    """The test droplet alone runs the solver's cross-check, in shadow.
+
+    Shadow records a verdict and changes nothing that publishes, so the
+    droplet that measures the dark solver may run it while production and
+    staging leave it off. Only the mode is allowed to differ: its gates are
+    compared, so a tuned value cannot sit on one environment unnoticed.
+    """
+
+    def test_the_test_droplet_may_run_it(self, parity):
+        assert parity.allowed("services.server.environment.SOLVER_CROSSCHECK_MODE", "test")
+
+    def test_staging_may_not(self, parity):
+        assert not parity.allowed("services.server.environment.SOLVER_CROSSCHECK_MODE", "staging")
+
+    def test_its_gates_stay_compared(self, parity):
+        for key in (
+            "SOLVER_CROSSCHECK_DELAY_GATE_US",
+            "SOLVER_CROSSCHECK_DOPPLER_GATE_HZ",
+            "SOLVER_CROSSCHECK_MIN_WIDEN",
+        ):
+            assert not parity.allowed(f"services.server.environment.{key}", "test")

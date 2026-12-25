@@ -84,7 +84,7 @@ print("PROBE:" + json.dumps({
 
 # Named for a radar's own path, so a line that carried the URL would show it.
 REQUEST_PATH = "/probe-radar-7f3a/api/detection"
-LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite")
+LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite", "websockets")
 
 # The local stack (`just up`, the worktree stacks), and a box with RETINA_ENV
 # unset, which core/users.py treats as production and so asks for a JWT_SECRET
