@@ -28,9 +28,9 @@ from config.constants import EVENT_LOG_MAX
 from core import sessions, users
 from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
 from core.api_access import ApiKey, Entitlement
-from core.auth import create_magic_link, peek_magic_link
+from core.auth import MAGIC_LINK_EXPIRY_S, create_magic_link, peek_magic_link, sweep_expired_links
 from core.mail_outbox import MailOutbox
-from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
+from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, NodeLabel, NodeReregisterApproval, PolledRadar
 from core.push import NodePushMute, NotificationPreference, PushToken
 from core.rate_counters import RateCounter
 from core.sessions import COOKIE_NAME, LEGACY_TOKEN_LIFETIME
@@ -215,6 +215,18 @@ async def _bearer(node_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+async def _saved_approvals(*saved: tuple[str, str, str, str]) -> None:
+    """Cancelled approvals for NODES[0] to register again, saved while owners
+    were named by address: the granter's role and id, who granted, who cancelled."""
+    await register_node_row(NODES[0])
+    at = dict.fromkeys(("created_at", "expires_at", "cancelled_at"), datetime.now(UTC))
+    async with async_session_maker() as db:
+        async with db.begin():
+            for role, user_id, granted_by, cancelled_by in saved:
+                given = {"granted_by_role": role, "granted_by_user_id": user_id, "granted_by": granted_by}
+                db.add(NodeReregisterApproval(node_id=NODES[0], cancelled_by=cancelled_by, **given, **at))
+
+
 async def _polled_radar(owner_id: str, owner_email: str = ADA) -> str:
     async with async_session_maker() as db:
         async with db.begin():
@@ -388,6 +400,33 @@ class TestWhatGoes:
         assert [(row.user_id, row.kind) for row in await _rows(Entitlement)] == [(bob_id, "customer")]
         assert [(row.user_id, row.prefix) for row in await _rows(ApiKey)] == [(bob_id, "bobkey01")]
 
+    async def test_the_names_it_gave_nodes_go_from_one_it_handed_back_too(self, client):
+        ada, bob = await _sign_in(client), await _sign_in(client, BOB)
+        for node_id, cookie, email in ((NODES[0], ada, ADA), (NODES[1], ada, ADA), (BOBS_NODE, bob, BOB)):
+            await own_registered_node(node_id, await _id_of(email))
+            client.patch(f"/api/auth/me/nodes/{node_id}", json={"name": "Roof"}, headers=_as(cookie))
+        client.delete(f"/api/auth/me/nodes/{NODES[0]}/claim", headers=_as(ada))
+        assert {row.node_id for row in await _rows(NodeLabel)} == {NODES[0], NODES[1], BOBS_NODE}
+
+        assert _delete(client, ada).json() == {"ok": True, "released": 1}
+
+        assert [(row.node_id, row.label) for row in await _rows(NodeLabel)] == [(BOBS_NODE, "Roof")]
+
+    async def test_saved_approvals_name_it_by_its_id_and_everybody_else_as_before(self, client):
+        cookie, ada_id = await _moved(client)
+        administrator = "admin@example.com"
+        await _saved_approvals(
+            ("owner", ada_id, ADA, "Ada.New@Example.COM"),
+            ("admin", "admins-id", administrator, ADA),
+            ("admin", "admins-id", administrator, administrator),
+            ("owner", "bobs-id", BOB, BOB),
+        )
+
+        assert _delete(client, cookie, NEW).status_code == 200
+
+        named = [(row.granted_by, row.cancelled_by) for row in await _rows(NodeReregisterApproval)]
+        assert named == [(ada_id, ada_id), (administrator, ada_id), (administrator, administrator), (BOB, BOB)]
+
     async def test_the_row_goes_and_the_deletion_is_recorded(self, client):
         cookie = await _sign_in(client)
         ada_id = await _id_of()
@@ -484,6 +523,19 @@ class TestWhatGoes:
         assert statuses == {NODES[0]: "cancelled", NODES[1]: "queued", NODES[2]: "queued"}
         assert await claim_links.peek(own) is not None
         assert await claim_links.peek(bobs) is not None
+
+    async def test_a_claim_whose_forwarded_link_has_expired_dies_with_the_account_too(self, client, claim_mail):
+        """The expired link's row is gone by then, and the challenge it leaves
+        could still renew it from the claim page."""
+        cookie, _ = await _moved(client)
+        await _mailed_claim_link(ADA, NODES[0])
+        await sweep_expired_links(time.time() + MAGIC_LINK_EXPIRY_S + 1)
+        assert await _rows(MagicLink) == []
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 0}
+
+        assert await _rows(NodeClaimChallenge, node_id=NODES[0]) == []
+        assert [row.status for row in await _rows(MailOutbox, node_id=NODES[0])] == ["cancelled"]
 
     async def test_the_used_links_of_every_address_it_had_go_with_it(self, client, claim_mail):
         claimed = await _claim_link(ADA, NODES[0])
@@ -861,6 +913,10 @@ class TestAFailurePartWay:
         phone = await _sign_in(client)
         ada_id = await _id_of()
         stale = await create_magic_link(ADA)
+        await _saved_approvals(("owner", ada_id, ADA, ADA))
+        async with async_session_maker() as db:
+            async with db.begin():
+                db.add(NodeLabel(node_id=NODES[0], user_id=ada_id, label="Roof"))
 
         def refused(_conn, _cursor, statement, *_):
             if statement.startswith("DELETE FROM user "):
@@ -878,3 +934,5 @@ class TestAFailurePartWay:
         assert _me(client, laptop).status_code == _me(client, phone).status_code == 200
         assert await peek_magic_link(stale, intent="signin") is not None
         assert len(await _rows(MagicLink, email=ADA)) >= 1
+        assert [row.label for row in await _rows(NodeLabel, user_id=ada_id)] == ["Roof"]
+        assert [(row.granted_by, row.cancelled_by) for row in await _rows(NodeReregisterApproval)] == [(ADA, ADA)]

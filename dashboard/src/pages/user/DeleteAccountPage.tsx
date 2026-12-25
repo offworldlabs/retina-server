@@ -8,9 +8,10 @@ import "./DeleteAccountPage.css";
  * Open to anyone: the app stores link here, and somebody who has already
  * removed the app still needs the way to do it. Every statement follows the
  * deletion itself (backend/services/accounts.py, delete_account, and
- * core/sessions.py, remove_account) and the copies the registry mirror keeps
- * on test and staging (services/registry_mirror.py), so a change to what a
- * deletion removes or keeps is a change to this page too.
+ * core/sessions.py, remove_account), the sweep of expired emailed links
+ * (services/tasks/link_sweep.py) and the copies the registry mirror keeps on
+ * test and staging (services/registry_mirror.py), so a change to what is
+ * removed or kept is a change to this page too.
  */
 export default function DeleteAccountPage() {
   // Only the app console routes this page and /account, so its own host is
@@ -106,6 +107,7 @@ export default function DeleteAccountPage() {
                 Your ownership of every node. Each node is released so that anyone can claim it, just as if you had
                 released it yourself, and the email address it was claimed with is cleared.
               </li>
+              <li>The names you gave your nodes, including nodes you no longer own.</li>
               <li>
                 Radars you added by their address are removed from the network. We stop polling them and delete their
                 address, any stored password and their contact details.
@@ -116,7 +118,11 @@ export default function DeleteAccountPage() {
                 muted.
               </li>
               <li>Your anomaly alert settings, the location kept for them, and the alerts sent to you.</li>
-              <li>Sign-in links and email change links you have not used yet. They stop working.</li>
+              <li>
+                Sign-in links and email change links you have not used yet. They stop working. An expired link of any
+                kind, including one to claim a node, is deleted within about 10 minutes of expiring, whether or not you
+                delete your account.
+              </li>
               <li>
                 Old email addresses you changed away from. Claim links for those addresses stop working, and claim
                 emails for them that have not been sent yet are cancelled.
@@ -141,16 +147,13 @@ export default function DeleteAccountPage() {
                 stay with the node until it is set up again or retired.
               </li>
               <li>
-                A name you gave one of your nodes stays stored with it, with the account&rsquo;s internal ID, shown to
-                nobody, until its next owner names it.
-              </li>
-              <li>
-                If a node asked you by email to claim it, that request belongs to the node, so it keeps your address
-                and its link keeps working. Opening the link later creates a new, separate account.
+                If a node asked you by email to claim it, that request belongs to the node, so it keeps the address it
+                was given, even one you have changed away from. A link for the address you have now keeps working until
+                it expires, and opening it after you delete your account creates a new, separate account.
               </li>
               <li>
                 If you allowed one of your nodes to register again, or cancelled that, the node&rsquo;s record of it
-                keeps your email address and the account&rsquo;s internal ID.
+                keeps only the account&rsquo;s internal ID.
               </li>
               <li>
                 Some records keep the account&rsquo;s internal ID. A node&rsquo;s history records which account renamed
@@ -158,11 +161,11 @@ export default function DeleteAccountPage() {
                 and that you removed it, and a node records which account it last sent an offline alert to.
               </li>
               <li>
-                The administrators&rsquo; event log notes, by the account&rsquo;s internal ID, that the account was
-                deleted, which nodes it released and actions administrators took on it. If an administrator granted
-                the account data API access, or you allowed one of your nodes to register again or cancelled that, the
-                entry for it names your email address. The log keeps only a set number of recent entries, so each of
-                these is eventually replaced.
+                The administrators&rsquo; event log names the account by its internal ID. It notes that the account
+                was deleted, which nodes it released, actions administrators took on it, and that you allowed one of
+                your nodes to register again or cancelled that. Older entries about data API access or about letting a
+                node register again may still name your email address. The log keeps only a set number of recent
+                entries, so each of these is eventually replaced.
               </li>
               <li>
                 A record of each email we sent you (the address, the subject and whether it was delivered, but not the

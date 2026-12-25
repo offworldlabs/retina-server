@@ -14,12 +14,20 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import cast
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.nodes import NodeClaim
-from core.users import MagicLink, _account_at, async_session_maker, forwarding_address, normalise_email
+from core.users import (
+    MagicLink,
+    PendingAddressChange,
+    _account_at,
+    async_session_maker,
+    forwarding_address,
+    normalise_email,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,9 +153,9 @@ async def create_magic_link(
 async def sweep_magic_links(session: AsyncSession, email: str, now: float) -> None:
     """Delete an address's expired links, in the caller's transaction.
 
-    Nothing else sweeps this table, and the alternative is a row per
-    unredeemed request kept for ever. Every intent at once, since a dead row is
-    dead whatever it was for.
+    sweep_expired_links deletes every address's on a timer; this clears one
+    address's as its next link is minted. Every intent at once, since a dead
+    row is dead whatever it was for.
 
     A DELETE takes SQLite's write lock even when it matches nothing, so run
     first in a transaction it holds every other writer off until the commit,
@@ -156,6 +164,26 @@ async def sweep_magic_links(session: AsyncSession, email: str, now: float) -> No
     await session.execute(
         delete(MagicLink).where(MagicLink.email == normalise_email(email), MagicLink.expires_at < now)
     )
+
+
+async def sweep_expired_links(now: float | None = None) -> int:
+    """Delete every address's expired links, of every kind, and the address
+    changes waiting for one. Returns how many rows went.
+
+    An address nobody asks a link for again is never minted another, so
+    without this its last rows would be kept for ever
+    (services/tasks/link_sweep.py runs it). A change shares its link's expiry,
+    and the two go in one transaction, so neither is found without the other.
+
+    A node's claim challenge stays, expired or not: it is what an expired
+    claim link is renewed by (services/claim_resend.py, resend_by_link).
+    """
+    now = time.time() if now is None else now
+    async with async_session_maker() as session:
+        async with session.begin():
+            links = await session.execute(delete(MagicLink).where(MagicLink.expires_at < now))
+            changes = await session.execute(delete(PendingAddressChange).where(PendingAddressChange.expires_at < now))
+    return cast(CursorResult, links).rowcount + cast(CursorResult, changes).rowcount
 
 
 async def create_magic_link_in(

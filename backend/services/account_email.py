@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from pydantic import EmailStr, TypeAdapter, ValidationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.auth import (
@@ -57,6 +57,7 @@ from core.auth import (
     peek_magic_link,
     redeem_magic_link_in,
 )
+from core.nodes import NodeClaimChallenge
 from core.rate_counters import RateCounter
 from core.users import (
     MagicLink,
@@ -70,7 +71,7 @@ from core.users import (
 )
 from services import claim_links, mail, mail_outbox, mail_templates
 from services.email_address import MAX_ADDRESS_LENGTH, is_address
-from services.node_claim_store import drop_challenge, read_challenge
+from services.node_claim_store import drop_challenge
 from services.node_rate_limits import CLAIM_LIMITS, _counter_key, _spend
 
 logger = logging.getLogger(__name__)
@@ -503,8 +504,12 @@ async def _swap(session: AsyncSession, token: str, now: float) -> tuple[str, str
                 MagicLink.used_at.is_(None),
             )
         )
-        # So would a claim link there, binding its node to the account first.
-        await _withdraw_claims(session, mailed_to_old)
+        # So would a claim link there, binding its node to the account first:
+        # one for the old address, or one for an address the account retired
+        # before, which claim_links.queue forwarded there. Either finds the
+        # account through the address it names. A node that asks again is
+        # mailed at the account's new address.
+        await withdraw_claims(session, mailed_to_old)
         rendered = mail_templates.address_changed()
         await mail_outbox.enqueue(
             session,
@@ -526,38 +531,40 @@ async def _retired_by(session: AsyncSession, user_key: str) -> list[str]:
     return [email for email in retired.all() if await forwarding_address(session, email) is not None]
 
 
-async def _withdraw_claims(session: AsyncSession, addresses: list[str]) -> None:
-    """Kill every claim link still out for `addresses`, in confirm's transaction,
-    and with it the challenge it was for and the claim mail queued to carry it.
-
-    Those are the links in the old mailbox: the ones for the old address, and
-    the ones for addresses the account retired before, whose mail
-    claim_links.queue forwarded there. Any of them finds the account through
-    the address it names, so whoever reads that mailbox could bind its node to
-    the account and be signed in by the click.
+async def withdraw_claims(session: AsyncSession, addresses: list[str]) -> None:
+    """Kill every claim link still out for `addresses`, in the caller's
+    transaction, and with it the challenge it was for and the claim mail queued
+    to carry it. For an address change here, and for an account's deletion
+    (core/sessions.py, remove_account).
 
     A node waiting on one reads unclaimed with its address on file, as a
-    declined link leaves it, so whoever is at the node can ask again, and that
-    mail goes to the account's new address. A node whose challenge is another
-    link by now keeps it, and the mail queued for it.
+    declined link leaves it, so whoever is at the node can ask again. A node
+    whose challenge is for another address by now keeps it, and the mail queued
+    for it.
+
+    The challenges are found by the address they are for, which is always their
+    link's, rather than through the link: an expired link's row is swept
+    (core/auth.py, sweep_expired_links), and its challenge, which can still
+    renew it, has to go all the same. One whose link is still there once the
+    unspent ones are deleted stays, since that link is spent: its click or its
+    decline is being recorded, in a transaction after the spend's
+    (services/node_claiming.py), and a decline is recorded by its challenge.
     """
-    links = (
-        await session.execute(
-            select(MagicLink.token_hash, MagicLink.node_id).where(
-                MagicLink.email.in_(addresses),
-                MagicLink.intent == claim_links.INTENT_CLAIM,
-                MagicLink.used_at.is_(None),
-            )
+    if not addresses:
+        return
+    await session.execute(
+        delete(MagicLink).where(
+            MagicLink.email.in_(addresses),
+            MagicLink.intent == claim_links.INTENT_CLAIM,
+            MagicLink.used_at.is_(None),
         )
-    ).all()
-    for handle, node_id in links:
-        await claim_links.invalidate_in(session, handle)
-        if node_id is None:
-            continue
-        challenge = await read_challenge(session, node_id)
-        if challenge is not None and challenge.handle == handle:
-            # Every claim mail queued for the node carries this challenge's
-            # link, since a new challenge cancels the mail queued for the one
-            # it replaces.
-            await mail_outbox.cancel(session, node_id=node_id)
-            await drop_challenge(session, node_id)
+    )
+    spent = exists().where(MagicLink.token_hash == NodeClaimChallenge.handle)
+    waiting = await session.scalars(
+        select(NodeClaimChallenge.node_id).where(NodeClaimChallenge.email.in_(addresses), ~spent)
+    )
+    for node_id in waiting.all():
+        # Every claim mail queued for the node carries this challenge's link,
+        # since a new challenge cancels the mail queued for the one it replaces.
+        await mail_outbox.cancel(session, node_id=node_id)
+        await drop_challenge(session, node_id)

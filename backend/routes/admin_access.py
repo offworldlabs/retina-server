@@ -75,7 +75,7 @@ async def grant_user_access(
     ends_at = _iso(grant.ends_at)
     log_event(
         "user",
-        f"Customer access granted to {account.email} " + (f"until {ends_at}" if ends_at else "with no end date"),
+        f"Customer access granted to account {account.id} " + (f"until {ends_at}" if ends_at else "with no end date"),
         "info",
         {"user_id": str(account.id), "entitlement_id": grant.id, "ends_at": ends_at, "by": admin["email"]},
     )

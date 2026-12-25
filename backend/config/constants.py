@@ -1105,6 +1105,12 @@ RATE_BUCKETS_MAX_IPS = 10_000  # Max unique IPs in rate limiter
 # synth- ids, or that node loses its coverage whenever it is away.
 DISPOSABLE_SWEEP_INTERVAL_S = 600
 
+# ── Emailed links ────────────────────────────────────────────────────────────
+# How often expired sign-in, claim and address-change links are deleted
+# (services/tasks/link_sweep.py).  A link lives 15 minutes
+# (core.auth.MAGIC_LINK_EXPIRY_S), so its row is gone within 25 minutes.
+LINK_SWEEP_INTERVAL_S = 600
+
 
 def force_retire_prefixes() -> tuple[str, ...]:
     """Node id prefixes that may be force-retired, read at call time.

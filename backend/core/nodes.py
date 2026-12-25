@@ -316,7 +316,9 @@ class NodeLabel(Base):
     node's owner in `node_claims`, so a node that changes hands, by a release,
     a new claim or an administrator, stops showing the last owner's label
     without any of those paths having to clear it. One row per node: the next
-    owner's label replaces it.
+    owner's label replaces it. Deleting the account that set a label deletes it
+    (core/sessions.py, remove_account), also on a node the account no longer
+    owns.
 
     `user_id` is held as node_claims holds it, without a foreign key to `user`:
     an owner can be an administrator's Access identity, which has no account
@@ -380,7 +382,11 @@ class NodeReregisterApproval(Base):
     Good for one registration until `expires_at`. Registering with it sets
     `used_at`; cancelling it, or a newer approval for the node, sets
     `cancelled_at` and `cancelled_by`. Closed rows are kept as the record of who
-    allowed what, and `granted_by` is the granter's address for that record.
+    allowed what. `granted_by` and `cancelled_by` name who allowed or cancelled:
+    an owner by their account's id, an administrator by their Access identity.
+    A row written before owners were named by id can hold the owner's address,
+    and deleting that account rewrites it to the id (core/sessions.py,
+    remove_account).
 
     `granted_by_role` is 'owner' or 'admin'. An owner's approval counts only
     while `granted_by_user_id` is still the node's verified owner, so one given
