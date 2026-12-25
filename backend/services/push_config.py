@@ -70,3 +70,9 @@ class PushNote:
     title: str
     body: str
     data: dict[str, str]
+    #: The Android notification channel it shows in. The app creates each one;
+    #: Android shows nothing sent to a channel the app has not created.
+    channel_id: str = "node-status"
+    #: Seconds Expo and the platforms may hold it for a device that is offline,
+    #: then drop it. None leaves each platform's own default.
+    ttl: int | None = None
