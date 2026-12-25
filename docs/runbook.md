@@ -650,6 +650,40 @@ Registration recovers on the next accepted push, within 30 s. `GET
 
 ---
 
+### `mender_token_rejected`
+
+**Trigger:** The scheduled token check
+(`services/tasks/mender_token_check.py`, every
+`MENDER_TOKEN_CHECK_INTERVAL_S`, default 900 s) got a 401 or 403 from Mender
+for `MENDER_PAT`. Only runs on production (staging and test set the interval
+to 0) and in `api` and `shadow` mode. Every registration is
+refused with `mender_unreachable` until it is fixed; nodes already registered
+keep streaming.
+
+A token that has not expired is refused when it was deleted, or when the Mender
+user who made it was removed from the tenant, which revokes every token that
+user made. Mender's user list shows whether the user named by the token's `sub`
+claim still exists. To fix it, make a new token in hosted Mender (Settings,
+Personal access tokens) as a user who will stay, put it in `backend/.env` as
+`MENDER_PAT`, keep the file at mode 0600, and recreate the server:
+```bash
+docker compose up -d server
+# 200 means Mender accepts the new token
+docker compose exec -w /app/backend server python -c "import asyncio; from services import mender; print(asyncio.run(mender.token_status()))"
+```
+The restart forgets the alert, so no `resolved:` follows a fix; the alert just
+stops.
+
+---
+
+### `mender_token_expiring`
+
+**Trigger:** The same check found `MENDER_PAT`'s own `exp` claim less than 14
+days away, or past. The message gives the date. Replace the token as for
+`mender_token_rejected` before then.
+
+---
+
 ### `mender_snapshot_source_changed`
 
 **Trigger:** An accepted push carried a `source` different from the stored one.
