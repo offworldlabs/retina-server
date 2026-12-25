@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import typed_codes
 from core.auth import MAGIC_LINK_EXPIRY_S, consume_magic_link_in
@@ -28,6 +29,9 @@ from core.users import SignInRequest, async_session_maker, normalise_email
 # the same mail still works.
 MAX_TRIES = 5
 
+# How long the code in a mail is: 25.6 billion of them, against that many tries.
+_CODE_LETTERS = 8
+
 # What an HMAC under a handle is of, so that one of an address never equals one
 # of a code.
 _OF_ADDRESS = b"address:"
@@ -36,10 +40,6 @@ _OF_CODE = b"code:"
 # Stands in for the hash of a code in a request that has none: as long as one,
 # and equal to none, which are all hexadecimal.
 _NO_CODE = "-" * 64
-
-# Anything longer is not a code, whatever filler came with it. Reading one back
-# looks at every character, and a body can hold millions.
-_LONGEST_TYPED = 100
 
 
 def _bytes(text: str) -> bytes:
@@ -89,6 +89,24 @@ async def record(handle: str, email: str, *, now: float | None = None) -> None:
             )
 
 
+async def attach_code(session: AsyncSession, handle: str, link_hash: str) -> str | None:
+    """Make the code for a request's mail, and return it as the mail shows it.
+
+    `link_hash` is the link in the same mail, which the code redeems. In the
+    transaction that mints that link, so a request never has the one without the
+    other. None, and nothing written, for a request that is not on record: its
+    code could never be checked, so the mail carries the link alone.
+    """
+    code = typed_codes.make(_CODE_LETTERS)
+    attached = await session.scalar(
+        update(SignInRequest)
+        .where(SignInRequest.handle_hash == _handle_hash(handle))
+        .values(link_hash=link_hash, code_hash=code_hash(handle, code))
+        .returning(SignInRequest.handle_hash)
+    )
+    return None if attached is None else typed_codes.shown(code)
+
+
 class Result(Enum):
     """What came of checking a code."""
 
@@ -125,8 +143,7 @@ async def check(handle: str, code: str, *, now: float | None = None) -> Checked:
     none, and whatever became of its link, so it says nothing about either.
     """
     now = time.time() if now is None else now
-    # An over-long one is hashed as an empty one, which no mail carries.
-    typed = code_hash(handle, code if len(code) <= _LONGEST_TYPED else "")
+    typed = code_hash(handle, code)
     this_request = SignInRequest.handle_hash == _handle_hash(handle)
     alive = SignInRequest.expires_at >= now
     async with async_session_maker() as session:
@@ -151,3 +168,21 @@ async def check(handle: str, code: str, *, now: float | None = None) -> Checked:
                 return Checked(Result.EXPIRED)
             await session.execute(delete(SignInRequest).where(this_request))
             return Checked(Result.RIGHT, email=email)
+
+
+async def spend(handle: str, *, now: float | None = None) -> bool:
+    """End a live request that signs somebody in by other than its mailed code,
+    and say whether this call ended it.
+
+    One statement, so of two sign-ins with one request only one is told so. The
+    tries do not matter here: `check` has counted the one that led to this.
+    """
+    now = time.time() if now is None else now
+    async with async_session_maker() as session:
+        async with session.begin():
+            ended = await session.scalar(
+                delete(SignInRequest)
+                .where(SignInRequest.handle_hash == _handle_hash(handle), SignInRequest.expires_at >= now)
+                .returning(SignInRequest.handle_hash)
+            )
+            return ended is not None

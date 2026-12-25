@@ -18,6 +18,9 @@ ALPHABET = "BCDFGHJKLMNPQRSTVWXZ"
 _GROUP = 4
 # The minus sign is a mathematical symbol to Unicode, not a dash (Pd).
 _MINUS = "\u2212"
+# Anything longer is not a code, whatever filler came with it. Reading one back
+# looks at every character, and a body can hold millions.
+_LONGEST_TYPED = 100
 
 
 def make(letters: int) -> str:
@@ -36,8 +39,11 @@ def normalised(typed: str) -> str:
     Upper case, with white space, dashes of any kind, and control and format
     characters dropped: a phone turns two hyphens into a dash, and a paste
     brings along line ends and zero-width spaces nobody can see. Anything else
-    stays, so what is not a code does not become one.
+    stays, so what is not a code does not become one. What is over-long reads as
+    empty, which no code is.
     """
+    if len(typed) > _LONGEST_TYPED:
+        return ""
     return "".join(c for c in typed.upper() if not _is_filler(c))
 
 

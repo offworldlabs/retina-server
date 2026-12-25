@@ -423,6 +423,113 @@ trust. Keep the queue for this subscription alone.
 
 ---
 
+## Sign-in codes
+
+A sign-in mail somebody asked for, from the console or the app, has a code of 8
+letters (`WDJB-MJHT`) under its link, to type where the mail was asked for. The
+code works once, for 15 minutes, and only with the request that asked for it,
+which has 5 tries. The code and the link spend each other. A mail an
+administrator sends ("Send sign-in link") has the link alone.
+
+One network (an IPv4 address, or an IPv6 /64) may check 5 codes a minute, then
+the answer is 429. nginx's limit on `/api/auth/`, also 5 a minute
+(`deploy/nginx-security.conf`), counts asking and checking together.
+
+When somebody's code does not work, they can ask for a new mail and use the code
+in the newest one, or open the link. Wrong codes leave the link working.
+
+### Review sign-in
+
+One address can also sign in with a fixed code of 16 letters, for app store
+reviewers, who cannot read a mailbox of ours. It is off unless both
+`REVIEW_SIGNIN_EMAIL` and `REVIEW_SIGNIN_CODE_HASH` are in `backend/.env`. The
+account is an ordinary one: it owns no node until it is given one, and is never
+an administrator.
+
+**Switch it on.** Pick an address with `review` before the @, at a mailbox of
+your own, since each request still mails it a link and a code:
+
+```bash
+cd /opt/retina-server && docker compose exec -w /app/backend server python3 -m scripts.review_code app-review@example.com
+```
+
+It prints the code, once, and two lines:
+
+```
+REVIEW_SIGNIN_EMAIL=...
+REVIEW_SIGNIN_CODE_HASH=scrypt:...
+```
+
+The code cannot be shown again, so copy it now for the store's review form. Put
+the two lines into `backend/.env`, apply them and read the start-up line:
+
+```bash
+cd /opt/retina-server && docker compose up -d server
+docker compose logs server | grep -i "review sign-in"
+```
+
+`Review sign-in is on: ...` says it is on. The reviewer asks for a mail with
+that address and types the fixed code; no mail has to be read.
+
+**Change the code** by running the command again, replacing both lines and
+running `docker compose up -d server`. The two lines belong together: after the
+address alone is changed, the old code no longer works.
+
+**Switch it off** by deleting both lines, then `docker compose up -d server`.
+
+**Open sessions stay open** after a change or a switch off: a session lasts 7
+days without use and 30 at most ([Auth model](architecture.md#auth-model)). To
+end them, deactivate or delete the account in the admin console, under Users. A
+deactivated account refuses the review sign-in until it is reactivated. Deleting
+it releases its nodes, and while the sign-in is on, the next review sign-in
+makes a new account. The same goes for a reviewer who deletes the account
+themselves.
+
+**Give the account a node.** The account exists from its first sign-in, so sign
+in once with the address and the code. Then, in the admin console:
+
+1. Open Nodes and click the node. Its card names the present owner under "Owner
+   email".
+2. On the node's page, under Claim, press "Assign owner", or "Reassign owner"
+   when it has one.
+3. In "Search accounts by email", type part of the address, pick the account and
+   press "Assign" (or "Reassign").
+
+A node has one owner, so this takes it from whoever has it now: it leaves their
+account, and its claim address and verification are cleared. Giving it back the
+same way restores neither, and their view of its records starts again from that
+moment. The review account sees what any owner does, the node's true location
+included, so give it a node of your own.
+
+**Log lines.** At start the server logs `Review sign-in is on: the account at
+REVIEW_SIGNIN_EMAIL also signs in with its fixed code.`, or `Review sign-in is
+off:` and a reason. With neither setting in `backend/.env` it logs nothing.
+
+| Reason it is off | What to do |
+|---|---|
+| `REVIEW_SIGNIN_EMAIL is not set.` | Add the line, or delete the other one to leave the sign-in off. |
+| `REVIEW_SIGNIN_CODE_HASH is not set.` | Add the line, or delete the other one to leave the sign-in off. |
+| `REVIEW_SIGNIN_EMAIL is not an email address.` | Run the command again with the right address and replace both lines. |
+| `REVIEW_SIGNIN_EMAIL has no "review" before the @.` | Run the command again with an address that has it and replace both lines. |
+| `REVIEW_SIGNIN_CODE_HASH is not a line printed by scripts.review_code.` | Run the command again and copy both lines whole. The value is the `scrypt:` hash, not the code. |
+| `REVIEW_SIGNIN_CODE_HASH is weak: its scrypt cost or salt is below what scripts.review_code uses.` | Run the command again and replace both lines. |
+| `REVIEW_SIGNIN_CODE_HASH asks for far more work than scripts.review_code does.` | Run the command again and replace both lines. |
+
+A sign-in that is turned away logs `Refusing a review sign-in:` and a reason,
+while the reviewer is told only that the code is not right.
+
+| Reason it is refused | What to do |
+|---|---|
+| `the account is flagged as an administrator's.` | Run the command again with another address and replace both lines. |
+| `Cloudflare Access knows the address as an administrator's.` | Run the command again with another address and replace both lines. |
+| `the address is one another account used before.` | Run the command again with another address and replace both lines. |
+| `the account is deactivated.` | Reactivate it under Users, if it should sign in again. |
+
+Each review sign-in is in the admin console's event log, under Events, as
+`Review sign-in to account <id>`.
+
+---
+
 ## Mender mirror
 
 mender-auto-accept, on the central host that holds the Mender token, pushes the

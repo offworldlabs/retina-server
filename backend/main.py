@@ -250,9 +250,12 @@ async def lifespan(app: FastAPI):
 
     # Where sign-in mail is going, said out loud once per boot. Loud when it is
     # going to this log rather than to a mailbox.
-    from services import mail
+    from services import mail, review_sign_in
 
     mail.log_destination()
+
+    # And whether one account also signs in with a fixed code.
+    review_sign_in.log_state()
 
     # Start runtime coverage if COVERAGE_ENABLED=1
     _start_coverage()

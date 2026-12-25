@@ -135,7 +135,8 @@ class User(Base):
     # False once deactivated: no sign-in link is issued to the address, no link
     # of either kind is redeemed for it, and no session resolves to it.
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Read by nothing, so it grants nothing whatever it holds.
+    # Grants nothing whatever it holds. The review sign-in refuses an account
+    # that has it (services/review_sign_in.py).
     is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
     # Whether a link sent to the address has been redeemed. An account an
     # administrator made reads False until then.
@@ -520,12 +521,28 @@ def _access_user_dict(email: str) -> dict:
     }
 
 
+# Every address Access has verified since this process started. No larger than
+# the Access group, since only a verified assertion adds to it.
+_access_addresses: set[str] = set()
+
+
+def is_access_address(email: str) -> bool:
+    """Whether Access has shown this process the address, as an administrator's.
+
+    False says only that it has not yet: there is no list of the group here.
+    """
+    return normalise_email(email) in _access_addresses
+
+
 async def _access_user_from_request(request: Request) -> dict | None:
     """The verified Access identity for this request, or None."""
     if not access_identity.is_configured():
         return None
     email = await access_identity.identity(request.headers.get(ACCESS_ASSERTION_HEADER))
-    return _access_user_dict(email) if email else None
+    if not email:
+        return None
+    _access_addresses.add(normalise_email(email))
+    return _access_user_dict(email)
 
 
 async def has_access_session(request: Request) -> bool:

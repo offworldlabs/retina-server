@@ -52,7 +52,15 @@ from core.users import (
     user_to_dict,
 )
 from routes.sim_ingest import synthetic_fleet_enabled
-from services import account_email, claim_resend, mail, mail_outbox, mail_templates, polled_registration
+from services import (
+    account_email,
+    claim_resend,
+    mail,
+    mail_outbox,
+    mail_templates,
+    polled_registration,
+    review_sign_in,
+)
 from services.claim_resend import Result
 from services.client_source import client_source
 from services.node_claiming import (
@@ -123,6 +131,10 @@ async def _exchange_legacy_cookie(
 # and a direct caller has neither. Unbounded, that is a way to mail arbitrary
 # strangers thirty times a second from our own domain, so the limit that
 # matters lives here rather than only at the edge.
+#
+# Checks of mailed codes are held to the same limit in a window of their own, on
+# top of the tries each request allows (core/sign_in_requests.py): a source that
+# asks for more mails gets no more checks for it.
 _MAGIC_LINK_WINDOW_S = 60.0
 _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE = 5
 # Distinct sources tracked at once: without a bound, a flood from many addresses
@@ -132,25 +144,26 @@ _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE = 5
 _MAX_MAGIC_LINK_SOURCES = 4096
 
 _magic_link_requests: dict[str, list[float]] = {}
+_code_checks: dict[str, list[float]] = {}
 _magic_link_lock = threading.Lock()
 
 
-def _magic_link_quota_available(source: str) -> bool:
-    """Whether this source may ask for another link, recording it if so."""
+def _quota_available(admitted: dict[str, list[float]], source: str) -> bool:
+    """Whether this source may do again what `admitted` counts, recording it there if so."""
     with _magic_link_lock:
         now = monotonic()
-        for key, times in list(_magic_link_requests.items()):
+        for key, times in list(admitted.items()):
             fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
             if fresh:
-                _magic_link_requests[key] = fresh
+                admitted[key] = fresh
             else:
-                del _magic_link_requests[key]
-        recent = _magic_link_requests.get(source)
+                del admitted[key]
+        recent = admitted.get(source)
         if recent is None:
-            if len(_magic_link_requests) >= _MAX_MAGIC_LINK_SOURCES:
+            if len(admitted) >= _MAX_MAGIC_LINK_SOURCES:
                 logger.warning("Magic-link source table is full; refusing new sources")
                 return False
-            recent = _magic_link_requests.setdefault(source, [])
+            recent = admitted.setdefault(source, [])
         if len(recent) >= _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE:
             return False
         recent.append(now)
@@ -285,9 +298,10 @@ def _link_query(path: str | None, client: Client) -> str:
 
 
 async def _mail_sign_in_link(
-    receive: Receive, email: str, landing: str, next_path: str | None, client: Client = "web"
+    receive: Receive, handle: str, email: str, landing: str, next_path: str | None, client: Client = "web"
 ) -> None:
-    """Mint a sign-in link for `email` and queue its mail, once the request is answered.
+    """Mint a sign-in link for `email`, with a code for the request `handle`
+    names, and queue the mail that carries both, once the request is answered.
 
     The route's background task, so it runs inside the request's ASGI call:
     the server waits for it at shutdown, and a test client finds the mail
@@ -310,7 +324,8 @@ async def _mail_sign_in_link(
     write lock the link is minted under, so a change of address confirmed
     meanwhile has either committed before the read, which then sees it, or
     waits for the link's commit and kills it with the rest of the old
-    mailbox's links (services/account_email.py).
+    mailbox's links (services/account_email.py). The code redeems that link, so
+    it goes with it.
     """
     try:
         while (await receive())["type"] != "http.disconnect":
@@ -324,17 +339,23 @@ async def _mail_sign_in_link(
                 await sweep_magic_links(session, email, now)
                 email = await forwarding_address(session, email) or email
                 token = await create_magic_link_in(session, email, now=now)
+                code = await sign_in_requests.attach_code(session, handle, _hash_token(token)) if token else None
     except Exception as exc:
         logger.error("Could not issue a sign-in link (%s)", type(exc).__name__)
         return
     if token:
-        await queue_sign_in_mail(email, token, landing + token + _link_query(next_path, client), now)
+        await queue_sign_in_mail(email, token, landing + token + _link_query(next_path, client), now, code)
 
 
-async def queue_sign_in_mail(email: str, token: str, link: str, now: float) -> bool:
-    """Queue the mail carrying a minted sign-in link, and say whether it was. Never raises."""
+async def queue_sign_in_mail(email: str, token: str, link: str, now: float, code: str | None = None) -> bool:
+    """Queue the mail carrying a minted sign-in link, and say whether it was. Never raises.
+
+    `code` is the one to type instead of opening the link. A mail whose reader
+    has no page or app waiting for it, such as one an administrator sends
+    (routes/admin.py), goes without.
+    """
     try:
-        rendered = mail_templates.sign_in(link)
+        rendered = mail_templates.sign_in(link, code)
         message = mail.Message(to=email, subject=rendered.subject, text=rendered.text, html=rendered.html)
         async with async_session_maker() as session:
             await mail_outbox.enqueue(
@@ -393,13 +414,13 @@ async def request_magic_link(body: MagicLinkRequest, request: Request, backgroun
     landing = sign_in_landing()
     handle = sign_in_requests.new_handle()
 
-    if _magic_link_quota_available(client_source(request)):
+    if _quota_available(_magic_link_requests, client_source(request)):
         try:
             await sign_in_requests.record(handle, body.email)
         except Exception as exc:
             # The type alone, as _mail_sign_in_link logs it and for its reason.
             logger.error("Could not record a sign-in request (%s); its mail carries the link alone", type(exc).__name__)
-        background.add_task(_mail_sign_in_link, request.receive, body.email, landing, body.next, body.client)
+        background.add_task(_mail_sign_in_link, request.receive, handle, body.email, landing, body.next, body.client)
 
     return MagicLinkAccepted(status="accepted", request=handle)
 
@@ -493,13 +514,33 @@ async def sign_in_with_code(body: SignInCode, request: Request):
     cookie. The app's, client "app", is the `session_token` in the answer, with
     no cookie set.
     """
+    if not _quota_available(_code_checks, client_source(request)):
+        raise _code_refused("throttled")
+    review_account = None
+    request_spent = False
     try:
         checked = await sign_in_requests.check(body.request, body.code)
+        if checked.result is sign_in_requests.Result.WRONG:
+            # Not the code from the mail, but it may be the review account's own.
+            review_account = await review_sign_in.account_for(body.request, body.code, checked.address_hash)
+            if review_account is not None:
+                request_spent = await sign_in_requests.spend(body.request)
     except Exception as exc:
         # The type alone: what a database error says quotes the statement's
         # parameters, which are hashes made from the request and the code.
         logger.error("Could not check a sign-in code (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Signing in with a code is temporarily unavailable") from None
+    if review_account is not None:
+        # That code works again, but a request signs in once, whichever code it was.
+        if not request_spent:
+            raise _code_refused("expired")
+        try:
+            signed_in = await _open_session(review_account, request, app=body.client == "app")
+        except sessions.InactiveAccount:
+            # Deactivated since it was found, which is answered as one found deactivated is.
+            raise _code_refused("wrong_code") from None
+        review_sign_in.record(review_account.id, body.client)
+        return signed_in
     if checked.result is sign_in_requests.Result.WRONG:
         raise _code_refused("too_many_tries" if checked.last_try else "wrong_code")
     if checked.result is sign_in_requests.Result.TOO_MANY_TRIES:
