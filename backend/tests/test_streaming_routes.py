@@ -18,8 +18,9 @@ from main import app
 from services.tasks.aircraft_flush import _flush_once
 from tests.route_helpers import entitled_key_headers
 
-# One real node's aircraft and arcs around London and Paris, and two aircraft a
-# box of 40..50 N, 10 W..10 E holds that the box clipped to 500 km does not.
+# One real node's aircraft and arcs around London and Paris, and three aircraft a
+# box of 40..50 N, 10 W..10 E holds that the box clipped to 500 km does not, all
+# in one cell of the sample around it but SOUTH.
 _FRAME = {
     "now": 1.0,
     "aircraft": [
@@ -27,7 +28,9 @@ _FRAME = {
         {"hex": "PAR1", "lat": 48.9, "lon": 2.3, "node_id": "test-n1"},
         {"hex": "CORE", "lat": 45.0, "lon": 0.0, "node_id": "test-n1"},
         {"hex": "SOUTH", "lat": 41.0, "lon": 0.0, "node_id": "test-n1"},
+        {"hex": "ARC", "lat": 45.1, "lon": 5.1, "node_id": "test-n1", "position_source": "single_node_ellipse_arc"},
         {"hex": "EAST", "lat": 45.0, "lon": 5.0, "node_id": "test-n1"},
+        {"hex": "EAST2", "lat": 45.2, "lon": 5.2, "node_id": "test-n1"},
     ],
     "detection_arcs": [
         {"hex": "LON1", "ambiguity_arc": [[51.4, -0.3], [51.6, 0.1]], "node_id": "test-n1"},
@@ -119,12 +122,15 @@ class TestLiveWebSocket:
 
 
 class TestLivePollingJson:
-    def test_a_box_is_required_and_an_oversized_one_is_clipped(self, client, live_frame):
+    def test_a_box_is_required_and_an_oversized_one_is_clipped_with_a_sample_around_it(self, client, live_frame):
         assert client.get("/api/radar/data/aircraft-live.json").status_code == 422
 
         body = client.get("/api/radar/data/aircraft-live.json?bbox=40,-10,50,10").json()
         assert body["viewport"] == {"bbox": [42.751699, -3.061819, 47.248301, 3.061819], "clipped": True}
-        assert [a["hex"] for a in body["aircraft"]] == ["CORE"]
+        # All of the clipped box, then one aircraft for each cell around it that
+        # holds any: EAST for its cell, ahead of an arc the map draws no icon for.
+        assert [a["hex"] for a in body["aircraft"]] == ["CORE", "PAR1", "SOUTH", "EAST"]
+        assert body["messages"] == 4
 
 
 class TestAircraftWSInitialSnapshot:
