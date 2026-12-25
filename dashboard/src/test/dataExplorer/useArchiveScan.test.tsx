@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { HttpError } from "@retina/shared";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -218,6 +219,75 @@ describe("useArchiveScan, across the two archives", () => {
     rerender({ source: "owner" });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(fetchMock.mock.calls[2][3]).toBe("owner");
+    await waitFor(() => expect(result.current.entries.get("2026-09-17|*")?.status).toBe("done"));
+  });
+});
+
+describe("useArchiveScan, an archive that refuses the account", () => {
+  const SENTENCE = "This account has no access to the data API.";
+  /** The data API's answer to a signed-in account without access. */
+  const refused = () => new HttpError(403, "Forbidden", { detail: { reason: "not_entitled", message: SENTENCE } });
+  const DAYS = ["2026-09-13", "2026-09-14", "2026-09-15", "2026-09-16", "2026-09-17"];
+
+  it("stops at the first refusal: lets go of every other day, lists none again, and gives the server's sentence", async () => {
+    const first = deferred<ArchiveFile[]>();
+    const signals: AbortSignal[] = [];
+    fetchMock.mockImplementation((_d: string, _r: string | null, signal: AbortSignal) => {
+      signals.push(signal);
+      return signals.length === 1 ? first.promise : new Promise<ArchiveFile[]>(() => {});
+    });
+    const { result, rerender } = renderHook(({ days }) => useArchiveScan(days, null, "public"), {
+      initialProps: { days: DAYS },
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(MAX_INFLIGHT));
+    expect(result.current.refusal).toBeNull();
+
+    await act(async () => first.reject(refused()));
+
+    expect(result.current.refusal).toBe(SENTENCE);
+    // Not a failure of any one day, and no day left reading as loading.
+    expect(result.current.entries.size).toBe(0);
+    for (const signal of signals.slice(1)) expect(signal.aborted).toBe(true);
+    // The two days still queued never go out, a retry asks for nothing, and
+    // neither does another range.
+    act(() => result.current.retry("2026-09-13"));
+    rerender({ days: ["2026-09-10", "2026-09-11"] });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_INFLIGHT);
+    expect(result.current.entries.size).toBe(0);
+    expect(result.current.refusal).toBe(SENTENCE);
+  });
+
+  it("goes on listing the owner's own archive, which is not behind that gate", async () => {
+    fetchMock.mockImplementation((day: string, _r: string | null, _s: AbortSignal, source: string) =>
+      source === "owner" ? Promise.resolve([file(day, "nde-roof")]) : Promise.reject(refused()),
+    );
+    const { result, rerender } = renderHook(({ source }) => useArchiveScan(["2026-09-17"], null, source), {
+      initialProps: { source: "public" as "owner" | "public" },
+    });
+    await waitFor(() => expect(result.current.refusal).toBe(SENTENCE));
+
+    rerender({ source: "owner" });
+    await waitFor(() => expect(result.current.entries.get("2026-09-17|*")?.status).toBe("done"));
+    expect(result.current.refusal).toBeNull();
+    expect(result.current.nodeIds).toEqual(new Set(["nde-roof"]));
+
+    // Back on the network's: still refused, and not asked again.
+    rerender({ source: "public" });
+    expect(result.current.refusal).toBe(SENTENCE);
+    expect(fetchMock.mock.calls.filter((call) => call[3] === "public")).toHaveLength(1);
+  });
+
+  it("records any other 403 as that day's failure, to be retried", async () => {
+    fetchMock.mockRejectedValueOnce(new HttpError(403, "Forbidden", { detail: "Forbidden" }));
+    fetchMock.mockImplementation((day: string) => Promise.resolve([file(day)]));
+    const { result } = renderHook(() => useArchiveScan(["2026-09-17"], null, "public"));
+    await waitFor(() => expect(result.current.entries.get("2026-09-17|*")?.status).toBe("error"));
+    expect(result.current.refusal).toBeNull();
+
+    act(() => result.current.retry("2026-09-17"));
     await waitFor(() => expect(result.current.entries.get("2026-09-17|*")?.status).toBe("done"));
   });
 });

@@ -1,7 +1,8 @@
-"""Public ADS-B archive: the known aircraft of a past window.
+"""ADS-B archive: the known aircraft of a past window.
 
-Unauthenticated, like the tracks archive in routes/tracks_archive.py, and read
-from the snapshots services/adsb_writer.py names. The file work is
+Behind the data-access gate (core/data_access.py), like the tracks archive in
+routes/tracks_archive.py, and read from the snapshots services/adsb_writer.py
+names. The file work is
 services/adsb_store.py's and runs off the event loop, on the thread pool it
 shares with the tracks archive (routes/archive_common.py): a day kept only in
 object storage downloads while its readers wait, which must not hold the loop's
@@ -17,14 +18,16 @@ reporters apart; nothing a withheld node reported is served.
 """
 
 import orjson
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from config.constants import ADSB_ROW_CAP, ADSB_WINDOW_MAX_MS
+from core.data_access import require_data_access
 from routes.archive_common import (
     ArchiveViewport,
     Fleet,
+    fleet_filter,
     in_store_pool,
     invalid_parameter,
     parse_instant_ms,
@@ -35,10 +38,11 @@ from services import adsb_store, cold_store
 from services.known_claiming import KNOWN_CLAIM_MAX_FIX_AGE_S
 from services.publication import private_node_ids
 
-router = APIRouter(tags=["archive"])
+router = APIRouter(tags=["archive"], dependencies=[Depends(require_data_access)])
 
 _FLEET_HELP = (
     "real (the default): real-world traffic from node receivers and ADSBHub; synthetic: the simulated fleet; all: both."
+    " synthetic and all are for internal access; a key or a session asking for either is refused 403."
 )
 
 
@@ -95,7 +99,7 @@ async def archived_adsb(
         description="south,west,north,east; west > east crosses the antimeridian."
         " Required. A box longer than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.",
     ),
-    fleet: Fleet = Query("real", description=_FLEET_HELP),
+    fleet: Fleet = Depends(fleet_filter(_FLEET_HELP)),
 ) -> Response:
     """The ADS-B traffic the server knew of with from <= snapshot time < to.
 

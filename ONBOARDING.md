@@ -21,7 +21,7 @@ session cookie is host-only and a login has to cover all of them:
 | Surface | What it is |
 | --- | --- |
 | **map** (`/map`, where `/` opens) | Live aircraft map, the console's front page. Every deployed environment shows real radar nodes only here; the synthetic fleet, where one runs, is on the admin console at `/sim`. The `/map` default is chosen by hostname in `dashboard/src/utils/domains.ts`, and only the laptop keeps both fleets on it. |
-| **console** (the rest of `/`) | Your nodes and their data, the node claim page with resend, the account page with name, sessions, address change and deletion, metrics. Auth required, bar the public pages such as the map and the detection archive browser at `/data`. |
+| **console** (the rest of `/`) | Your nodes and their data, the node claim page with resend, the account page with name, sessions, address change and deletion, metrics. Auth required, bar the public pages such as the map. The detection archive browser at `/data` needs a session, and API access for the network's files. |
 | **admin** (`admin.retina.fm`) | The same dashboard bundle with the admin route table, user management included, on a hostname of its own so a Cloudflare Access application can gate it. |
 
 Illuminator search is deliberately absent from that table: **tower-finder-service**
@@ -88,7 +88,7 @@ RETINA_ENV=dev AUTH_ALLOW_ANONYMOUS_ADMIN=1 SYNTHETIC_FLEET_ENABLED=1 uvicorn ma
 Fill in `backend/.env` with what you need (see below).
 
 API at `http://localhost:8000`, and its reference at `/`. That page and
-`/openapi.json` list only the public routes; with the bypass below, the whole
+`/openapi.json` list the node API, the public reads and the keyed reads; with the bypass below, the whole
 schema is at `/api/admin/openapi.json`.
 
 `AUTH_ALLOW_ANONYMOUS_ADMIN=1` grants the anonymous-admin bypass, so you need

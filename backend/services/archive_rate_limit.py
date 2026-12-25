@@ -1,16 +1,19 @@
 """The per-address limit on the map's archive reads.
 
-The archive routes answer anyone, and every answer is file work: Parquet
-footers and row groups for the map's tracks, availability, detections and
-ADS-B traffic. main.py puts those routers, and whatever later ones it adds to
-that tuple, behind `limit_archive_read`, so all of them spend one budget per
-client address. The address is the one services/client_source.py derives, the
-transport peer after uvicorn's trusted-proxy handling, never a forwarding
-header, so a caller cannot widen its budget by naming somebody else. The Data
-Explorer's listing and downloads are not counted here: its scans and download
-scripts read in bursts, so they stay behind nginx's per-IP `api` zone alone.
-That zone bounds requests per second at the edge; this limit bounds how much
-archive reading one address can ask of this process for the map.
+Every answer of the map's archive routes is file work: Parquet footers and
+row groups for its tracks, availability, detections and ADS-B traffic. main.py
+puts those routers, and whatever later ones it adds to that tuple, behind
+`limit_archive_read`, so all of them spend one budget per client address. It
+is asked after the data-access gate (core/data_access.py), so a caller the
+gate refuses is not counted, and it holds beside the gate's own limit: an
+account's tier bounds its requests a minute across every gated read, and this
+bounds the archive reading one address can ask of this process for the map,
+whichever accounts and keys it calls with, internal access included. The
+address is the one services/client_source.py derives, the transport peer
+after uvicorn's trusted-proxy handling, never a forwarding header, so a caller
+cannot widen its budget by naming somebody else. The Data Explorer's listing
+and downloads are not counted here: its scans and download scripts read in
+bursts, so the tier's minute and nginx's per-IP `api` zone bound them.
 
 Two fixed windows per address, both of which must have room: ARCHIVE_RATE_BURST
 reads per 10 s and ARCHIVE_RATE_PER_MINUTE per 60 s (config/constants.py, 30
@@ -156,9 +159,9 @@ async def limit_archive_read(request: Request) -> None:
 # reference documents the refusal on every route that can give it.
 RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
     429: {
-        "description": "Too many archive requests from this address. The map's archive routes spend "
-        "from one budget per client address, counted over 10 seconds and over a minute. Wait "
-        "`Retry-After` seconds, then ask again.",
+        "description": "Too many archive requests from this address, or over the tier's requests a minute. "
+        "The map's archive routes spend from one budget per client address, counted over 10 seconds and over a "
+        "minute, beside the tier's. Wait `Retry-After` seconds, then ask again.",
         "headers": {
             "Retry-After": {
                 "description": "Whole seconds until every full window has room again.",
@@ -170,7 +173,13 @@ RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
             "application/json": {
                 "schema": {
                     "type": "object",
-                    "properties": {"detail": {"type": "string", "description": "The refusal, naming the wait."}},
+                    "properties": {
+                        "detail": {
+                            "description": "The refusal, naming the wait: a sentence for the address's budget, "
+                            "`{reason, message}` with reason `rate_limited` for the tier's.",
+                            "anyOf": [{"type": "string"}, {"type": "object"}],
+                        }
+                    },
                     "required": ["detail"],
                 }
             }

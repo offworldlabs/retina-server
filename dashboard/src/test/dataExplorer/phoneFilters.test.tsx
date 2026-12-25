@@ -13,7 +13,7 @@ import { stubViewport } from "../matchMedia";
 
 const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }));
 vi.mock("@retina/shared", () => ({ request: requestMock }));
-// A visitor, so the page reads the network's archive and asks for no owner list.
+// No session, so the page reads the network's archive and asks for no owner list.
 vi.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: null, loading: false }) }));
 
 const FLEET = { "ret-a": { name: "A" }, "ret-b": { name: "B" }, "ret-c": { name: "C" } };

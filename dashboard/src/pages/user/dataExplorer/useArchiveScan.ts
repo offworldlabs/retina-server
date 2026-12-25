@@ -12,10 +12,17 @@
  * public one are different answers, and neither may stand in for the other.
  * The files themselves are one map, since a key names the same file whichever
  * route listed it, so a basket filled in one view still resolves in the other.
+ *
+ * The network's archive answers only an account with API access. Its refusal
+ * of one without (a 403 that names why) is the same for every day, so the
+ * first one stops that archive's scan: what is queued or in flight is let go
+ * of, no day is listed again, and the page shows the refusal in place of a
+ * failure per day. The owner's archive is not behind that gate and scans on.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { accessRefusal } from "../../../components/AccessRequired";
 import {
   type ArchiveSource,
   cacheKey,
@@ -65,6 +72,9 @@ export interface Scan {
   /** Which archive listed which key, whichever is being read: a file is
    *  fetched through a route whose archive listed it. */
   listed: Listed;
+  /** The server's sentence when the archive being read refused this account
+   *  for want of API access; null otherwise. Nothing is listed from it then. */
+  refusal: string | null;
   retry: (day: string) => void;
 }
 
@@ -95,6 +105,12 @@ export function useArchiveScan(
     entriesRef.current = entries;
   }, [entries]);
 
+  // The sentence each archive refused this account with, once it has.
+  const [refusals, setRefusals] = useState<BySource<string | null>>(() => ({ public: null, owner: null }));
+  // Read by a listing that is about to run, which may have been queued before
+  // the refusal landed.
+  const refused = useRef<BySource<boolean>>({ public: false, owner: false });
+
   const inflight = useRef(0);
   const queue = useRef<Task[]>([]);
   const aborts = useRef<Map<AbortController, Claim>>(new Map());
@@ -109,50 +125,6 @@ export function useArchiveScan(
       });
     }
   }, []);
-
-  const start = useCallback(
-    (day: string, nodeRef: string | null, from: ArchiveSource) => {
-      const key = cacheKey(day, nodeRef);
-      const write = (entry: DayEntry) =>
-        setEntries((prev) => ({ ...prev, [from]: new Map(prev[from]).set(key, entry) }));
-
-      // Written before the task runs, so the next pass over `days` sees this
-      // day as claimed rather than queueing it again.
-      write({ day, nodeRef, status: "loading", files: [] });
-
-      queue.current.push({
-        source: from,
-        key,
-        run: async () => {
-          const controller = new AbortController();
-          aborts.current.set(controller, { source: from, key });
-          try {
-            const listing = await fetchDayListing(day, nodeRef, controller.signal, from);
-            for (const f of listing) files.set(f.key, f);
-            setNodeIds((prev) => {
-              const next = new Set(prev[from]);
-              for (const f of listing) next.add(f.node);
-              return next.size === prev[from].size ? prev : { ...prev, [from]: next };
-            });
-            write({ day, nodeRef, status: "done", files: listing });
-          } catch (e) {
-            if (controller.signal.aborted) return;
-            write({
-              day,
-              nodeRef,
-              status: "error",
-              files: [],
-              error: e instanceof Error ? e.message : String(e),
-            });
-          } finally {
-            aborts.current.delete(controller);
-          }
-        },
-      });
-      pump();
-    },
-    [files, pump],
-  );
 
   // Leaving an archive leaves its work: what is queued is dropped and what is
   // in flight is aborted, so the one now wanted is not kept waiting behind a
@@ -187,6 +159,64 @@ export function useArchiveScan(
       return next;
     });
   }, []);
+
+  const start = useCallback(
+    (day: string, nodeRef: string | null, from: ArchiveSource) => {
+      // An archive that refused this account lists nothing more: the answer
+      // for any other day, or the same one asked again, would be the same.
+      if (refused.current[from]) return;
+      const key = cacheKey(day, nodeRef);
+      const write = (entry: DayEntry) =>
+        setEntries((prev) => ({ ...prev, [from]: new Map(prev[from]).set(key, entry) }));
+
+      // Written before the task runs, so the next pass over `days` sees this
+      // day as claimed rather than queueing it again.
+      write({ day, nodeRef, status: "loading", files: [] });
+
+      queue.current.push({
+        source: from,
+        key,
+        run: async () => {
+          const controller = new AbortController();
+          aborts.current.set(controller, { source: from, key });
+          try {
+            const listing = await fetchDayListing(day, nodeRef, controller.signal, from);
+            for (const f of listing) files.set(f.key, f);
+            setNodeIds((prev) => {
+              const next = new Set(prev[from]);
+              for (const f of listing) next.add(f.node);
+              return next.size === prev[from].size ? prev : { ...prev, [from]: next };
+            });
+            write({ day, nodeRef, status: "done", files: listing });
+          } catch (e) {
+            if (controller.signal.aborted) return;
+            const refusal = accessRefusal(e);
+            if (refusal !== null) {
+              // Not this day's failure but the archive's answer to the
+              // account. Its other days are let go of with this one, whose
+              // claim is still held here, and none is left reading as
+              // loading or as failed.
+              refused.current[from] = true;
+              setRefusals((prev) => ({ ...prev, [from]: refusal }));
+              release(from === "public" ? "owner" : "public");
+              return;
+            }
+            write({
+              day,
+              nodeRef,
+              status: "error",
+              files: [],
+              error: e instanceof Error ? e.message : String(e),
+            });
+          } finally {
+            aborts.current.delete(controller);
+          }
+        },
+      });
+      pump();
+    },
+    [files, pump, release],
+  );
 
   // A selection of exactly one node earns the scoped listing, which is an
   // order of magnitude faster. Having seen only one node is not the same
@@ -234,6 +264,7 @@ export function useArchiveScan(
     files,
     nodeIds: source === null ? NO_NODE_IDS : nodeIds[source],
     listed,
+    refusal: source === null ? null : refusals[source],
     retry,
   };
 }

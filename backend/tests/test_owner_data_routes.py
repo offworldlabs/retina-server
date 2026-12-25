@@ -37,6 +37,7 @@ from services.parquet_writer import write_detections_parquet
 from tests.node_helpers import register_test_node
 from tests.owner_helpers import as_user, real_sessions, sign_in, user_id_of
 from tests.ownership_helpers import own, register_node_row, set_node_owner
+from tests.route_helpers import entitled_key_headers
 
 MINE = "ret0a1b2c3d"  # ada's, private
 ALSO_MINE = "retc0ffee00"  # ada's, public
@@ -627,6 +628,12 @@ def files(fleet, archive_dir):
     return SimpleNamespace(refs=fleet, stored=stored, published=published)
 
 
+def _published(client, path: str, **kwargs):
+    """A read of the published archive, as an entitled account that owns none of these nodes reads it by key."""
+    as_user(client, None)
+    return client.get(path, headers=asyncio.run(entitled_key_headers("reader@example.com")), **kwargs)
+
+
 def _markers(files, listing: dict) -> list[float]:
     by_key = {key: marker for marker, key in files.published.items()}
     return sorted(by_key[f["key"]] for f in listing["files"])
@@ -699,8 +706,7 @@ class TestArchiveListing:
     def test_the_public_archive_does_list_the_public_file_it_leaves_out(self, client, files):
         """The control: the public node's file is there to be listed, so its
         absence above is the scope's doing."""
-        as_user(client, None)
-        assert 5.0 in _markers(files, client.get("/api/data/archive").json())
+        assert 5.0 in _markers(files, _published(client, "/api/data/archive").json())
 
     def test_the_filter_takes_the_callers_private_ref(self, client, files):
         r = client.get("/api/auth/me/archive", params={"node_ref": files.refs[MINE]})
@@ -722,8 +728,7 @@ class TestArchiveListing:
     def test_an_owned_public_node_lists_as_the_public_archive_lists_it(self, client, files, query):
         params = {"node_ref": files.refs[ALSO_MINE], **query}
         mine = client.get("/api/auth/me/archive", params=params)
-        as_user(client, None)
-        theirs = client.get("/api/data/archive", params=params)
+        theirs = _published(client, "/api/data/archive", params=params)
         assert mine.status_code == theirs.status_code == 200
         assert mine.content == theirs.content
 
@@ -736,8 +741,7 @@ class TestArchiveListing:
     @pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 501}, {"offset": -1}, {"limit": "all"}])
     def test_the_public_archives_bounds_hold(self, client, files, params):
         assert client.get("/api/auth/me/archive", params=params).status_code == 422
-        as_user(client, None)
-        assert client.get("/api/data/archive", params=params).status_code == 422
+        assert _published(client, "/api/data/archive", params=params).status_code == 422
 
     def test_500_files_may_be_asked_for(self, client, files):
         assert client.get("/api/auth/me/archive", params={"limit": 500}).status_code == 200
@@ -756,8 +760,7 @@ class TestArchiveDownload:
 
     def test_an_owned_public_file_is_the_public_archives_body(self, client, files):
         mine = client.get(f"/api/auth/me/archive/{files.published[3.0]}")
-        as_user(client, None)
-        theirs = client.get(f"/api/data/archive/{files.published[3.0]}")
+        theirs = _published(client, f"/api/data/archive/{files.published[3.0]}")
         assert mine.status_code == theirs.status_code == 200
         assert mine.content == theirs.content
 
@@ -786,8 +789,7 @@ class TestArchiveDownload:
 
         _same_404(*answers.values(), body=NO_FILE)
         # The control: the public archive serves the public node's file.
-        as_user(client, None)
-        assert client.get(f"/api/data/archive/{files.published[5.0]}").status_code == 200
+        assert _published(client, f"/api/data/archive/{files.published[5.0]}").status_code == 200
 
     def test_a_literal_climb_under_an_owned_ref_is_the_same_404(self, client, files, archive_dir, ada):
         name = files.stored[2.0].rsplit("/", 1)[-1]

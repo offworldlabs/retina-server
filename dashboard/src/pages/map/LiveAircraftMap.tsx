@@ -1361,7 +1361,14 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
     rev: archiveHash.rev,
     bbox: feedBox,
   });
-  const availability = useTrackAvailability({ active: archive, clockMs: replay.clockMs });
+  // The archive answers only an account with API access. Once one of its
+  // reads has refused this visitor the replay is closed (replay.refusal) and
+  // the strip stops with it: every read would get the same answer.
+  const availability = useTrackAvailability({
+    active: archive && replay.refusal === null,
+    clockMs: replay.clockMs,
+    onRefused: replay.refuse,
+  });
   // The map's clock. Null live, where everything reads the wall clock exactly
   // as it always has. In archive mode, the instant of the frame the stores
   // hold: every store is stamped with it, so everything that ages an entry
@@ -2922,6 +2929,7 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
               windowRange={replay.windowRange}
               status={replay.status}
               error={replay.error}
+              refusal={replay.refusal}
               truncated={replay.truncated}
               count={replay.count}
               trackCount={replay.trackCount}

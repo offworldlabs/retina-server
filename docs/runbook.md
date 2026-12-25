@@ -2101,7 +2101,11 @@ recorded without it.
 
 ## API access
 
-Who may use the keyed data API, and what each caller is allowed.
+Who may use the keyed data API, and what each caller is allowed. The same gate
+stands in front of the archive reads under `/api/data/`, so the console's Data
+Explorer and the map's archive mode answer the callers below and show a notice
+to an account without access. An anonymous read of any of them is a 401; read
+them from the droplet with the radar key, as `tst` does.
 
 **Who is entitled.**
 - A contributor: an account that owns a node which delivered accepted

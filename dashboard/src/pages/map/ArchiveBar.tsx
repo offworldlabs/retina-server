@@ -1,7 +1,10 @@
 /**
  * The archive replay controls: the instant in UTC (with the visitor's local
  * time beside it), play / pause / step and rates, the availability strip,
- * a scrubber across the loaded window, and what the load is doing.
+ * a scrubber across the loaded window, and what the load is doing. For a
+ * visitor the archive refuses (no session, or an account without API access)
+ * the bar is the reason and the ways on instead: none of its controls could
+ * be answered.
  *
  * Presentational. The replay hook owns the clock, the window and the fetch;
  * this bar only reports gestures, and keeps nothing of its own beyond the
@@ -10,6 +13,7 @@
  */
 
 import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { Link, useLocation } from "react-router-dom";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { PHONE } from "../../styles/breakpoints";
@@ -22,12 +26,14 @@ import {
   formatUtcInput,
   parseUtcInput,
 } from "./archiveTimeline";
+import { refusalMessage } from "./replay/archiveAccess";
 import { ARCHIVE_LAG_MS, AT_LIVE_EDGE_TITLE, UNREADABLE_MESSAGE, WINDOW_LEAD_IN_MS } from "./replay/useArchiveReplay";
 import type {
   ArchiveAdsbState,
   ArchiveArcsState,
   ArchiveClamp,
   ArchiveError,
+  ArchiveRefusal,
   LoadStatus,
   ReplayRate,
 } from "./replay/useArchiveReplay";
@@ -46,6 +52,8 @@ export interface ArchiveBarProps {
   windowRange: { from: number; to: number } | null;
   status: LoadStatus;
   error: ArchiveError | null;
+  /** The archive refused this visitor: the bar says why, and how to get access, in place of its controls. */
+  refusal?: ArchiveRefusal | null;
   truncated: boolean;
   count: number;
   trackCount: number;
@@ -227,6 +235,39 @@ function availabilityNoticeFor(
   return { text: AVAILABILITY_WAITING, tone: "is-pending" };
 }
 
+/**
+ * What the bar is for a visitor the archive refuses: the reason, the way to
+ * get access (signing in, or the API access page for an account without it),
+ * and the way back to the live map. No Retry: the answer would be the same.
+ * A component of its own because its links need the router, which the bar's
+ * controls do not.
+ */
+function AccessNotice({ refusal, onLeave }: { refusal: ArchiveRefusal; onLeave(): void }) {
+  // Router space, as the header's Sign in link reads it, so signing in ends on the map.
+  const { pathname } = useLocation();
+  return (
+    <div role="status" className="archive-notice is-warning" data-testid="archive-access">
+      <span className="archive-notice-text">{refusalMessage(refusal)}</span>
+      {refusal.kind === "signed-out" ? (
+        <Link
+          className="btn btn-primary btn-sm archive-retry"
+          to="/login"
+          state={{ fromOpenPage: true, next: pathname }}
+        >
+          Sign in
+        </Link>
+      ) : (
+        <Link className="btn btn-primary btn-sm archive-retry" to="/api-access">
+          API access
+        </Link>
+      )}
+      <button type="button" className="btn btn-secondary btn-sm archive-retry" onClick={onLeave}>
+        Back to live
+      </button>
+    </div>
+  );
+}
+
 export default function ArchiveBar(props: ArchiveBarProps) {
   const {
     clockMs,
@@ -235,6 +276,7 @@ export default function ArchiveBar(props: ArchiveBarProps) {
     rate,
     windowRange,
     availability,
+    refusal = null,
     onTogglePlay,
     onStep,
     onRate,
@@ -338,6 +380,15 @@ export default function ArchiveBar(props: ArchiveBarProps) {
   const keepSpaceOnButtons = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === " " && (e.target as HTMLElement).tagName === "BUTTON") e.stopPropagation();
   };
+
+  // The same section either way, so the height published above follows it.
+  if (refusal) {
+    return (
+      <section ref={rootRef} className="archive-bar" aria-label="Archive replay" onKeyDown={keepSpaceOnButtons}>
+        <AccessNotice refusal={refusal} onLeave={onJumpToNow} />
+      </section>
+    );
+  }
 
   return (
     <section ref={rootRef} className="archive-bar" aria-label="Archive replay" onKeyDown={keepSpaceOnButtons}>

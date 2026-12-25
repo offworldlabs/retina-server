@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DownloadBasket } from "../../pages/user/dataExplorer/DownloadBasket";
-import { curlLine, downloadUrl, SESSION_READ, SESSION_UNSET } from "../../pages/user/dataExplorer/download";
+import { curlLine, curlScript, downloadUrl, keyCheck, SESSION_READ, SESSION_UNSET } from "../../pages/user/dataExplorer/download";
 import type { ArchiveFile } from "../../pages/user/dataExplorer/keys";
 import { COPY_FEEDBACK_MS } from "../../pages/user/dataExplorer/useCopy";
 import { stubViewport } from "../matchMedia";
@@ -23,13 +24,16 @@ const TWO = [file("ret-a", "a.parquet"), file("ret-b", "b.parquet")];
 function setup(over: Partial<Parameters<typeof DownloadBasket>[0]> = {}) {
   const onToggleManifest = vi.fn();
   const onClear = vi.fn();
+  // In a router, as the page is: the manifest links to the API access page.
   const view = render(
-    <DownloadBasket
-      files={over.files ?? TWO}
-      manifestOpen={over.manifestOpen ?? false}
-      onToggleManifest={onToggleManifest}
-      onClear={onClear}
-    />,
+    <MemoryRouter>
+      <DownloadBasket
+        files={over.files ?? TWO}
+        manifestOpen={over.manifestOpen ?? false}
+        onToggleManifest={onToggleManifest}
+        onClear={onClear}
+      />
+    </MemoryRouter>,
   );
   return { onToggleManifest, onClear, view };
 }
@@ -90,7 +94,7 @@ describe("DownloadBasket", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Copy curl" }));
     });
-    expect(writeText).toHaveBeenCalledWith(`${curlLine(TWO[0])}\n${curlLine(TWO[1])}`);
+    expect(writeText).toHaveBeenCalledWith(curlScript(TWO));
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(COPY_FEEDBACK_MS);
@@ -139,14 +143,45 @@ describe("DownloadBasket, with files from the owner's own archive", () => {
       fireEvent.click(screen.getByRole("button", { name: "Copy curl" }));
     });
     expect(writeText).toHaveBeenCalledWith(
-      ["{", SESSION_READ, curlLine(own), curlLine(pub), SESSION_UNSET, "}"].join("\n"),
+      ["{", keyCheck(), SESSION_READ, curlLine(own), curlLine(pub), SESSION_UNSET, "}"].join("\n"),
     );
   });
 
-  it("says nothing of a session for public links alone", () => {
+  it("says nothing of a session for the network's links alone", () => {
     setup({ files: [pub], manifestOpen: true });
     expect(screen.queryByTestId("de-basket-session")).not.toBeInTheDocument();
     expect(screen.queryByTestId("de-session-hint")).not.toBeInTheDocument();
+  });
+
+  it("says nothing of a key for the owner's own links alone", () => {
+    setup({ files: [own], manifestOpen: true });
+    expect(screen.queryByTestId("de-key-hint")).not.toBeInTheDocument();
+    expect(screen.getByTestId("de-curl-excerpt").textContent).not.toContain("x-apikey");
+  });
+});
+
+describe("DownloadBasket, with files from the network's archive", () => {
+  // The route answers only an account with API access. The browser's session
+  // says who asks; a script has to send a key.
+  it("copies a script that sends an API key with every download, and stops without one", async () => {
+    setup();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy curl" }));
+    });
+    const lines = (writeText.mock.calls[0][0] as string).split("\n");
+    expect(lines.slice(0, 2)).toEqual(["{", keyCheck()]);
+    const curls = lines.filter((line) => line.startsWith("curl "));
+    expect(curls).toHaveLength(2);
+    for (const line of curls) expect(line).toContain('-H "x-apikey: $RETINA_API_KEY"');
+  });
+
+  it("shows the key header in the excerpt, and says where a key comes from", () => {
+    setup({ manifestOpen: true });
+    expect(screen.getByTestId("de-curl-excerpt").textContent).toContain('-H "x-apikey: $RETINA_API_KEY"');
+    const hint = screen.getByTestId("de-key-hint");
+    expect(hint).toHaveTextContent("answer only an account with API access");
+    expect(hint).toHaveTextContent("x-apikey header from $RETINA_API_KEY");
+    expect(within(hint).getByRole("link", { name: "API access" })).toHaveAttribute("href", "/api-access");
   });
 });
 
@@ -188,7 +223,7 @@ describe("DownloadBasket on a phone", () => {
     await act(async () => {
       fireEvent.click(within(sheet).getByRole("button", { name: "Copy curl" }));
     });
-    expect(writeText).toHaveBeenCalledWith(`${curlLine(TWO[0])}\n${curlLine(TWO[1])}`);
+    expect(writeText).toHaveBeenCalledWith(curlScript(TWO));
     expect(within(sheet).getByRole("button", { name: "Copied" })).toBeInTheDocument();
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Clear" }));
@@ -201,7 +236,9 @@ describe("DownloadBasket on a phone", () => {
     openSheet();
     const rerender = (files: ArchiveFile[]) =>
       view.rerender(
-        <DownloadBasket files={files} manifestOpen={false} onToggleManifest={() => {}} onClear={() => {}} />,
+        <MemoryRouter>
+          <DownloadBasket files={files} manifestOpen={false} onToggleManifest={() => {}} onClear={() => {}} />
+        </MemoryRouter>,
       );
 
     rerender([]);

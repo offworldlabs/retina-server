@@ -12,7 +12,7 @@ administrator assigned (services/reregistration.py). Anyone else is answered
 as `Owned` answers them.
 
 Two answers name nodes by node_ref instead: the analytics map, keyed as the
-public one is, and the archive, whose keys are the public archive's
+public one is, and the archive, whose keys are the network archive's
 (services/archive_access.py).
 
 The claims addressed to the caller are about nodes that are not theirs yet, so
@@ -385,7 +385,7 @@ async def my_archive(
     limit: int = Query(50, ge=1, le=500, description="Page size"),
     offset: int = Query(0, ge=0, description="Pagination offset"),
 ):
-    """The public archive's listing over the caller's own nodes, private ones
+    """The network archive's listing over the caller's own nodes, private ones
     included, each from when it became theirs. A node_ref that is not theirs
     lists nothing, as an unknown one does."""
     scope = owner_scope(await get_user_tenures(user["id"]))
@@ -394,10 +394,10 @@ async def my_archive(
 
 @router.get("/archive/{key:path}")
 async def my_archive_file(user: SignedIn, key: str):
-    """One of the caller's archive files, as the public archive serves a file.
+    """One of the caller's archive files, as the network archive serves a file.
 
     A key that is not theirs, or was written before the node became theirs,
-    is the public archive's 404 for a key it does not have. The read is
+    is the network archive's 404 for a key it does not have. The read is
     blocking file I/O, so it runs on a worker thread.
     """
     scope = owner_scope(await get_user_tenures(user["id"]))

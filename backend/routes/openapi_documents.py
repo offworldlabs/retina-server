@@ -130,6 +130,17 @@ administrators and internal services, which have no tier, that is 604,800
 seconds. A longer span is a `422` naming the cap. A `503` means an archived day
 could not be loaded from cold storage; retry it.
 
+## Archive
+
+The `/api/data` reads are the archive the console's map replay and Data
+Explorer are built on, behind the same key: detection files by day and node
+(`/api/data/archive`), and published solves, detections and ADS-B traffic by
+time window and box (`/api/data/tracks`, `/api/data/detections`,
+`/api/data/adsb`). They are not versioned and move with those surfaces. The
+windowed reads take `fleet=real` from a key or an account, and also spend a
+budget per client address, whose `429` carries a `detail` string and
+`Retry-After`.
+
 ## Websocket
 
 `wss://api.retina.fm/ws/v1/aircraft?apikey=<key>`, with the live filters in the
@@ -183,14 +194,14 @@ The RETINA server's public HTTP API, in three parts:
 
 - **Node ingest** (`/v1/nodes`): the contract RETINA nodes are built against,
   versioned as a unit and committed as `contracts/nodes-v1.openapi.yaml`.
-- **Public reads**: the endpoints the live map, the dashboard and the data
-  archive are built on. They are not versioned and move with those surfaces.
+- **Public reads**: the endpoints the live map and the dashboard are built
+  on. They are not versioned and move with those surfaces.
 - **Keyed data** (`/api/v1/aircraft`, `/api/v1/lookup`, `/api/v1/history`,
   `/api/v1/stream`): live aircraft, lookup and track history for outside
   clients. These need an API key, and their contract is committed as
   `contracts/data-v1.openapi.yaml`. The network-wide reads (`/api/radar/status`,
-  `/api/radar/stream`, `/api/stats/summary` and the like) take a key too, and are
-  in that contract.
+  `/api/radar/stream`, `/api/stats/summary` and the like) and the archive reads
+  (`/api/data/*`) take a key too, and are in that contract.
 
 Account, administration and test routes are not listed.
 """
@@ -202,7 +213,8 @@ READ_TAGS = [
     {"name": "analytics", "description": "Per-node analytics, association between nodes, accuracy and anomalies."},
     {
         "name": "archive",
-        "description": "Archived detection files, by day and node, and published solves, by time window.",
+        "description": "Archived detection files, by day and node, and published solves, detections and ADS-B "
+        "traffic, by time window. Every one needs an API key or an entitled account's session.",
     },
     {"name": "custody", "description": "Each node's custody hash chain, and its verification."},
     {"name": "stats", "description": "Which illuminator towers nodes have selected."},
@@ -361,10 +373,13 @@ def keyed_operations(routes: Iterable[Any]) -> set[tuple[str, str]]:
     Found from the dependency, router-level ones included, so a route gated
     later joins the data contract when it is regenerated rather than needing a
     path added to a list. `routes` is the application's, whose included routers
-    are walked by FastAPI for their full paths and dependencies.
+    are walked by FastAPI for their full paths and dependencies. The path is
+    the one the schema lists the operation under, `path_format`: a route
+    declared with a converter, `/api/data/archive/{key:path}`, is
+    `/api/data/archive/{key}` there.
     """
     return {
-        (route.path, method.lower())
+        (route.path_format, method.lower())
         for route in iter_route_contexts(list(routes))
         if isinstance(route.original_route, APIRoute) and _gated(route.dependant.dependencies)
         for method in route.methods

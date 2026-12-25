@@ -1,7 +1,8 @@
-"""Public tracks archive: the solves the network published in a past window.
+"""Tracks archive: the solves the network published in a past window.
 
-Unauthenticated, like the detection archive in routes/archive.py, and read
-from the store services/track_writer.py fills. The file work is
+Behind the data-access gate (core/data_access.py), like the detection archive
+in routes/archive.py, and read from the store services/track_writer.py fills.
+The file work is
 services/tracks_store.py's and runs off the event loop, on the pool of 4
 threads in routes/archive_common.py that /api/data/adsb shares and that is kept
 apart from the server's shared pool. A cold day of either archive holds one of
@@ -19,14 +20,16 @@ from datetime import date
 from typing import Literal
 
 import orjson
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from config.constants import TRACKS_AVAILABILITY_MAX_DAYS, TRACKS_ROW_CAP, TRACKS_WINDOW_MAX_MS
+from core.data_access import require_data_access
 from routes.archive_common import (
     ArchiveViewport,
     Fleet,
+    fleet_filter,
     in_store_pool,
     invalid_parameter,
     parse_instant_ms,
@@ -36,11 +39,14 @@ from routes.archive_common import (
 from services import cold_store, tracks_store
 from services.publication import private_node_ids
 
-router = APIRouter(tags=["archive"])
+router = APIRouter(tags=["archive"], dependencies=[Depends(require_data_access)])
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
-_FLEET_HELP = "real (the default), synthetic, or all, which adds solves with both kinds of node or none."
+_FLEET_HELP = (
+    "real (the default), synthetic, or all, which adds solves with both kinds of node or none."
+    " synthetic and all are for internal access; a key or a session asking for either is refused 403."
+)
 
 
 # ── The 200 bodies, for the API reference (the routes encode them with orjson) ──
@@ -139,7 +145,7 @@ async def archived_tracks(
         description="south,west,north,east; west > east crosses the antimeridian."
         " Required. A box longer than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.",
     ),
-    fleet: Fleet = Query("real", description=_FLEET_HELP),
+    fleet: Fleet = Depends(fleet_filter(_FLEET_HELP)),
 ) -> Response:
     """The solves the network published with from <= solve time < to.
 
@@ -180,7 +186,7 @@ async def archived_tracks_availability(
         ...,
         description=f"Last UTC day, YYYY-MM-DD, inclusive; from..to spans at most {TRACKS_AVAILABILITY_MAX_DAYS} days.",
     ),
-    fleet: Fleet = Query("real", description=_FLEET_HELP),
+    fleet: Fleet = Depends(fleet_filter(_FLEET_HELP)),
 ) -> Response:
     """How many solves the archive holds per hour, for a timeline.
 

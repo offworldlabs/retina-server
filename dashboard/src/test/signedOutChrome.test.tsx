@@ -69,7 +69,7 @@ describe("the sidebar shown to a caller with no session", () => {
   });
 
   // To the sign-in card rather than the page, which would only bounce there.
-  it.each(["My Nodes", "Detections"])("greys out %s, which needs a session, and leads to sign-in", (label) => {
+  it.each(["My Nodes", "Detections", "Data Explorer"])("greys out %s, which needs a session, and leads to sign-in", (label) => {
     renderSidebar();
     const entry = screen.getByRole("link", { name: label });
     expect(entry).toHaveClass("locked");
@@ -83,7 +83,7 @@ describe("the sidebar shown to a caller with no session", () => {
     renderSidebar();
     const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
     for (const path of PUBLIC_PATHS) expect(hrefs).toContain(path);
-    for (const label of ["Map", "Data Explorer", "Leaderboard", "Knowledge Base"]) {
+    for (const label of ["Map", "Leaderboard", "Knowledge Base"]) {
       expect(screen.getByRole("link", { name: label })).not.toHaveClass("locked");
     }
   });

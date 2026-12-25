@@ -18,7 +18,7 @@ from tests.nginx_helpers import VALUES, block, locations, render
 #: routes/auth.py does not rely on nginx alone to bound the sign-in endpoints.
 _CREDENTIAL_PREFIX = "/api/auth/"
 
-#: The owner's archive: under /api/auth/me, but on the public archive's limits.
+#: The owner's archive: under /api/auth/me, but on /api/data/archive's limits.
 _OWNER_ARCHIVE = "/api/auth/me/archive"
 
 
@@ -76,7 +76,7 @@ def test_the_magic_link_endpoints_inherit_the_credential_prefix():
 def test_the_session_endpoints_are_still_the_only_ones_excused():
     """/api/auth/me and /logout are hit twice by a single page load and use the
     looser `session` zone deliberately; the owner's archive under the first
-    uses the general `api` zone, as the public archive does. Anything else
+    uses the general `api` zone, as /api/data/archive does. Anything else
     appearing here is a credential endpoint that has quietly escaped the tight
     limit."""
     rendered = render()
@@ -103,10 +103,10 @@ def test_the_session_reads_use_the_session_zone():
             assert "zone=session" in body, body
 
 
-def test_the_owners_archive_gets_what_the_public_archive_gets():
+def test_the_owners_archive_gets_what_the_network_archive_gets():
     """A Data Explorer scan pages through it and a download can be large, so the
     session zone's 5r/s and 30 s would refuse what /api/data/archive serves.
-    The body is the rendered `location /api/` one, the public archive's."""
+    The body is the rendered `location /api/` one, /api/data/archive's."""
     rendered = render()
     public = set(_bodies(rendered, "/api/"))
     assert public

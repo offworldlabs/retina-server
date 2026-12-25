@@ -28,6 +28,7 @@ import {
   writeArchiveHash,
 } from "../useUrlHashState";
 import { ADSB_OFF, AdsbLoader, type ArchiveAdsbState } from "./adsbLoader";
+import { archiveRefusalOf, refusalMessage, type ArchiveRefusal } from "./archiveAccess";
 import type { AdsbWindow } from "./adsbTraffic";
 import type { DetectionWindow } from "./detectionArcs";
 import { ARCS_OFF, DetectionsLoader, SEEK_SETTLE_MS, type ArchiveArcsState } from "./detectionsLoader";
@@ -36,6 +37,7 @@ import type { TracksResponse } from "./types";
 import { useStoreSession } from "./useStoreSession";
 
 export type { ArchiveAdsbState } from "./adsbLoader";
+export type { ArchiveRefusal } from "./archiveAccess";
 export type { ArchiveArcsState } from "./detectionsLoader";
 
 /** The map's node registry by node_ref, read only when a frame is built. */
@@ -103,6 +105,13 @@ export interface ArchiveReplay {
   windowRange: { from: number; to: number } | null;
   status: LoadStatus;
   error: ArchiveError | null;
+  /**
+   * Set once the archive has refused this visitor: no session, or an account
+   * without API access. Every read would be refused alike, so from then on
+   * nothing is asked for, whatever the controls say, until archive mode is
+   * left; the bar says why in place of its controls.
+   */
+  refusal: ArchiveRefusal | null;
   truncated: boolean;
   count: number;
   trackCount: number;
@@ -117,6 +126,11 @@ export interface ArchiveReplay {
   step(deltaS: number): void;
   seek(ms: number): void;
   retry(): void;
+  /**
+   * Another archive read of this stay in archive mode (the availability
+   * strip's) was refused: closes the replay as its own refusal would.
+   */
+  refuse(refusal: ArchiveRefusal): void;
   /**
    * Shows the archived detection arcs, or stops: while on, frames carry the
    * detections published around the clock, drawn with the beam and range
@@ -242,7 +256,7 @@ interface InFlight {
 
 type Snapshot = Omit<
   ArchiveReplay,
-  "source" | "togglePlay" | "play" | "pause" | "setRate" | "step" | "seek" | "retry" | "setArcs" | "setAdsb"
+  "source" | "togglePlay" | "play" | "pause" | "setRate" | "step" | "seek" | "retry" | "refuse" | "setArcs" | "setAdsb"
 >;
 
 /** The latest instant the archive holds in full, and the latest the clock goes to. */
@@ -385,6 +399,8 @@ class ReplaySession {
   private range: Range | null = null;
   private status: LoadStatus = "idle";
   private error: ArchiveError | null = null;
+  /** Why the archive is closed to this visitor, once a read has said so (see refuse). Kept for the session's life. */
+  private refusal: ArchiveRefusal | null = null;
   private count = 0;
   private truncated = false;
   private trackCount = 0;
@@ -439,6 +455,7 @@ class ReplaySession {
     rate: () => this.rate,
     bbox: () => this.box,
     changed: (landed) => this.arcsChanged(landed),
+    refused: (err) => this.refusedBy(err),
   });
   private nodesRef: NodesByRefRef | null = null;
   /** The ADS-B traffic around the clock, while the ground-truth layer is on. */
@@ -448,6 +465,7 @@ class ReplaySession {
     bbox: () => this.box,
     edge: liveEdge,
     changed: (landed) => this.adsbChanged(landed),
+    refused: (err) => this.refusedBy(err),
   });
 
   constructor(t: number | null, spanMin: number, box: Box | null) {
@@ -476,6 +494,7 @@ class ReplaySession {
    * radius given is the one loads use, until a dense stretch narrows it again.
    */
   sync = (rev: number, t: number | null, spanMin: number): void => {
+    if (this.refusal) return;
     const spanMs = spanMsOf(spanMin);
     if (rev !== this.rev) {
       this.rev = rev;
@@ -501,7 +520,7 @@ class ReplaySession {
    * moved off it.
    */
   setBox = (box: Box | null): void => {
-    if (box === null) return;
+    if (box === null || this.refusal) return;
     if (this.box === null) {
       this.box = box;
       this.reframe();
@@ -556,7 +575,7 @@ class ReplaySession {
   /* ---------------- controls ---------------- */
 
   play = (): void => {
-    if (this.playing || this.atEdge()) return;
+    if (this.playing || this.atEdge() || this.refusal) return;
     this.playing = true;
     this.firstTick = true;
     this.clamp = null;
@@ -583,7 +602,7 @@ class ReplaySession {
   };
 
   seek = (ms: number): void => {
-    if (!Number.isFinite(ms)) return;
+    if (!Number.isFinite(ms) || this.refusal) return;
     this.clock = clampInstant(ms);
     this.clamp = clampOf("seek", ms, this.clock);
     this.queueLand();
@@ -597,6 +616,7 @@ class ReplaySession {
   };
 
   retry = (): void => {
+    if (this.refusal) return;
     this.opened = true;
     this.load(this.target ?? this.windowAround(this.clock));
     this.arcs.retry(this.clock, this.rate);
@@ -604,13 +624,48 @@ class ReplaySession {
     this.publish();
   };
 
+  /**
+   * The archive refused this visitor: no session, or an account without API
+   * access. Every read would get the same answer, so the session lets go of
+   * all it has out or scheduled, as leaving archive mode does, and asks for
+   * nothing more: no retry, no window for a seek, a link or another box, no
+   * arcs or ADS-B traffic. It stays so until archive mode is left, which ends
+   * the session; a later stay starts a new one and asks afresh.
+   */
+  refuse = (refusal: ArchiveRefusal): void => {
+    if (this.refusal) return;
+    this.refusal = refusal;
+    this.cancelLand();
+    this.cancelSettle();
+    this.cancelBox();
+    this.stop(false);
+    this.abortInflight();
+    this.arcs.dispose();
+    this.adsb.dispose();
+    this.status = "error";
+    this.error = {
+      kind: refusal.kind === "signed-out" ? "unauthorized" : "refused",
+      status: refusal.kind === "signed-out" ? 401 : 403,
+      message: refusalMessage(refusal),
+      retryable: false,
+    };
+    this.publish();
+  };
+
+  /** Closes the session when `err` is the archive's refusal of this visitor, and says whether it was. */
+  private refusedBy(err: unknown): boolean {
+    const refusal = archiveRefusalOf(err);
+    if (refusal) this.refuse(refusal);
+    return refusal !== null;
+  }
+
   setArcs = (enabled: boolean, nodesByRefRef: NodesByRefRef): void => {
     this.nodesRef = nodesByRefRef;
     if (enabled === this.arcs.enabled) return;
     if (enabled) {
       this.arcs.enable();
       // Before a clock has been asked for there is nothing to load around; the first jump asks.
-      if (this.opened) this.arcs.place(this.clock, this.rate, true);
+      if (this.opened && !this.refusal) this.arcs.place(this.clock, this.rate, true);
     } else {
       this.arcs.disable();
     }
@@ -622,7 +677,7 @@ class ReplaySession {
     if (enabled) {
       this.adsb.enable();
       // Before a clock has been asked for there is nothing to load around; the first jump asks.
-      if (this.opened) this.adsb.place(this.clock, this.rate, true);
+      if (this.opened && !this.refusal) this.adsb.place(this.clock, this.rate, true);
     } else {
       this.adsb.disable();
     }
@@ -1252,6 +1307,7 @@ class ReplaySession {
       return;
     }
     this.inflight = null;
+    if (this.refusedBy(err)) return;
     const error = archiveErrorOf(err);
     if (!error) {
       this.settle();
@@ -1345,6 +1401,7 @@ class ReplaySession {
       windowRange: aside ? aside.range : this.range,
       status: aside && this.status === "loading" ? "ready" : this.status,
       error: this.error,
+      refusal: this.refusal,
       truncated: this.truncated,
       count: this.count,
       trackCount: this.trackCount,
@@ -1372,6 +1429,7 @@ const IDLE_ACTIONS = {
   step: NOOP,
   seek: NOOP,
   retry: NOOP,
+  refuse: NOOP,
   setArcs: NOOP,
   setAdsb: NOOP,
 };
@@ -1427,6 +1485,7 @@ export function useArchiveReplay({
       step: session.step,
       seek: session.seek,
       retry: session.retry,
+      refuse: session.refuse,
       setArcs: session.setArcs,
       setAdsb: session.setAdsb,
     };
@@ -1443,6 +1502,7 @@ const IDLE_SNAPSHOT: Snapshot = {
   windowRange: null,
   status: "idle",
   error: null,
+  refusal: null,
   truncated: false,
   count: 0,
   trackCount: 0,

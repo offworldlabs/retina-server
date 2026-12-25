@@ -258,8 +258,8 @@ export const api = {
   // Five-minute buckets over the last `hours`, which the server takes as 1 to 72.
   myNodeSnr: (nodeId: string, hours = 24): Promise<SnrSeries> =>
     request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/snr?hours=${hours}`),
-  // The public archive's listing, over the caller's nodes only and private
-  // ones included. A node_ref that is not theirs lists nothing. Params left
+  // The network archive's listing, over the caller's nodes only and private
+  // ones included. Any signed-in owner reads it, with API access or without. A node_ref that is not theirs lists nothing. Params left
   // out are not sent.
   myArchive: (
     params: { date?: string; nodeRef?: string | null; limit?: number; offset?: number },
@@ -357,7 +357,10 @@ export const api = {
   overlaps: () => request("/api/radar/association/overlaps"),
   anomalies: () => request("/api/radar/anomalies"),
 
-  // Archive
+  // Archive. Behind the data-access gate, like the radar reads above: it
+  // answers an account with API access (a contributor whose node reports, or
+  // one an administrator granted it) and an administrator, and refuses any
+  // other with a 403 that names why (accessRefusal).
   archive: (limit = 50, offset = 0, nodeRef = null) => {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (nodeRef) params.set("node_ref", nodeRef);
@@ -365,10 +368,14 @@ export const api = {
   },
 
   // The archive explorer's published solves, and how many there are per hour.
-  // Both routes are public, so they go straight to the shared client: a 401
-  // from one says nothing about a session, and must not send a visitor on the
-  // map to the login page. Each sends the origin alone as its Referer, as
-  // every public archive request does. A tracks window is epoch ms, sent as
+  // Both routes are behind the data-access gate: they answer a session whose
+  // account has API access, a 401 to a visitor with none and a 403 that names
+  // why to an account without it. The map they are asked from is open to
+  // anyone, so they go straight to the shared client: a 401 must not send a
+  // visitor on the map to the login page. The replay says who the archive is
+  // for instead, and asks for nothing more (replay/archiveAccess.ts). Each
+  // sends the origin alone as its Referer, as every archive request made
+  // from the map does. A tracks window is epoch ms, sent as
   // integers, and spans at most 60 minutes; availability takes UTC days,
   // inclusive, at most 92 of them. `bbox` is the box the map shows,
   // [south, west, north, east] with west > east across the antimeridian: the
@@ -402,7 +409,7 @@ export const api = {
     });
   },
   // The detections the nodes published in a window of at most 10 minutes,
-  // which archive replay draws as arcs. Public like the tracks, and sent the
+  // which archive replay draws as arcs. Gated like the tracks, and sent the
   // same way: epoch ms as integers, the origin alone as the Referer, and the
   // box the map shows as `bbox`.
   archiveDetections: (
@@ -423,7 +430,7 @@ export const api = {
   },
   // The ADS-B traffic the server knew of in a window of at most 60 minutes,
   // one fix per aircraft per 10 s snapshot, which archive replay shows as the
-  // ground-truth layer. Public, and sent as the tracks are, in the box the
+  // ground-truth layer. Gated, and sent as the tracks are, in the box the
   // map shows.
   archiveAdsb: (
     params: { from: number; to: number; fleet?: "real"; bbox: readonly [number, number, number, number] },

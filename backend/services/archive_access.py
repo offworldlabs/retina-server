@@ -287,7 +287,7 @@ async def list_files(
         return empty
     # The tenure goes into the scan as the set does, so an owner's pages fill
     # from files that are theirs to see.  Asked for only where there is one,
-    # which leaves the public archive's call to the store as it was.
+    # which leaves the network archive's call to the store as it was.
     bounded = {"admit": scope.admits_key} if scope.since else {}
     loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(
