@@ -14,7 +14,6 @@ from collections import defaultdict, deque
 from retina_analytics.association import InterNodeAssociator
 from retina_analytics.manager import NodeAnalyticsManager
 from retina_analytics.reputation import set_penalty_scale
-from retina_custody.crypto_backend import SignatureVerifier
 from retina_custody.models import NodeIdentity
 
 from config.constants import (
@@ -485,6 +484,17 @@ adsb_aircraft: dict[str, dict] = {}
 # extended by adsb_derived_fields; see services/feed_helpers.adsb_store for the
 # staleness rule that orders writes. last_seen_ms is the node's clock and
 # recv_ms is ours, so the two are not interchangeable.
+adsb_fixes_by_reporter: dict[str, dict[str | None, dict]] = {}
+# hex → {reporter: record}: each reporter's latest fix of that hex, the same
+# record objects adsb_store publishes to adsb_aircraft, kept even when another
+# reporter's newer fix took the shared record.  reporter is the reporting
+# node's id, or None for the simulator's own fleet (sim ingest, world "sim"
+# only; its relay of real traffic never lands here).  Written only while
+# ADSB_SNAPSHOT_ENABLED, by services/feed_helpers.note_adsb_reporter; read and
+# pruned only by services/tasks/adsb_snapshot.py; never published, because a
+# reporter's fixes trace that node's coverage.  Unlocked like adsb_aircraft:
+# the event loop and the frame workers write it, so a reader copies a dict
+# (list(d.items())) before iterating it.
 
 # ── ADS-B claim candidates polled from adsb-service (ADSB_FALLBACK_ENABLED) ───
 # Lattice cell -> hex -> record, one entry per query region (see
@@ -501,6 +511,10 @@ adsb_fallback: dict[tuple[int, int], dict[str, dict]] = {}
 # region fetches that failed.
 adsb_fallback_truncated_cycles: int = 0
 adsb_fallback_region_errors: int = 0
+# ADS-B snapshots discarded because the write buffer was full, and snapshot
+# cycles that found the privacy policy unreadable.
+adsb_snapshot_dropped: int = 0
+adsb_snapshot_publication_unavailable: int = 0
 
 # ── Known-target claims registry (KNOWN_LANE_MODE) ────────────────────────────
 # Written by services/known_claiming.py once per frame; the interface between
@@ -627,7 +641,6 @@ ground_truth_trails: dict[str, deque] = {}
 ground_truth_meta: dict[str, dict] = {}  # hex → {object_type, is_anomalous}
 
 # ── Chain of Custody ──────────────────────────────────────────────────────────
-sig_verifier = SignatureVerifier()
 node_identities: dict[str, NodeIdentity] = {}
 chain_entries: dict[str, list[dict]] = {}  # node_id → append-only list
 iq_commitments: dict[str, list[dict]] = {}
@@ -1003,6 +1016,13 @@ solver_adopt_widened: int = 0
 solver_adopt_nodes_added: int = 0
 solver_adopt_rejected: int = 0
 
+# Solver inputs and known-lane claim sets that mixed real and synthetic nodes
+# and were narrowed to one kind (services/solver_input_purity.py).  Always 0
+# in production, which registers no synthetic nodes; on the test droplet the
+# rate at which the Greenville fleet and the real nodes were being co-solved.
+solver_input_kind_split: int = 0
+known_claims_kind_split: int = 0
+
 # The last few hundred resolve-slot skips, with the claims that blocked them.
 # Deliberately NOT the solve-history deque: a skip is not a solve outcome, and
 # writing one record per skip into mlat_solve_history would evict the real
@@ -1368,6 +1388,7 @@ def _reset_for_tests() -> None:
         active_geo_aircraft,
         multinode_tracks,
         adsb_aircraft,
+        adsb_fixes_by_reporter,
         adsb_fallback,
         known_claims,
         known_track_holds,

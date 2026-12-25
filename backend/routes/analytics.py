@@ -1,110 +1,57 @@
-"""Node analytics and inter-node association endpoints."""
+"""Node analytics and inter-node association endpoints.
+
+The reads take an API key or an entitled session (core/data_access.py). Only
+internal access, an administrator or the radar key, is shown the synthetic
+fleet; every other caller gets the real nodes alone, by the one test of a real
+node (routes/output.real_node_ids), with a ref resolved to its node first.
+"""
 
 import os
 import time
 from collections import Counter
 
 import orjson
-from fastapi import APIRouter, Body, Header, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from fastapi.responses import Response
 from retina_analytics.trust import AdsReportEntry
 
 from core import state
-from core.auth import get_user_nodes
-from core.users import ANONYMOUS_USER, AUTH_BYPASS, read_user_from_token
-from services import node_bias
-from services.node_refs import id_for_identity, owner_identity, public_analytics, public_identity
+from core.data_access import Principal, require_data_access
+from core.radar_key import radar_key_admits
+from routes.output import once_per_source, real_node_ids
+from services import node_bias, performance_views
+from services.node_refs import id_for_identity, public_analytics, public_identity, published_identity
 from services.public_location import public_node_summary
 from services.publication import is_private, private_node_ids
+from services.tasks.analytics_refresh import _percentile, without_synthetic_nodes
 
 _RADAR_API_KEY = os.getenv("RADAR_API_KEY", "")
 
 router = APIRouter(tags=["analytics"])
 
 
-async def _optional_owned_nodes(request: Request) -> set[str]:
-    """Node ids the caller owns, or the empty set — never a 401.
-
-    Both analytics routes are public surfaces that happen to be able to say more
-    to a logged-in owner.  A helper that raised on a missing or expired cookie
-    would turn the map into an authenticated surface for everyone whose session
-    lapsed, so every failure to identify a caller is the empty set here and the
-    route serves exactly what it serves an anonymous client.
-
-    Reads the cookie directly through ``read_user_from_token`` and honours
-    AUTH_BYPASS the same way the owner websocket in routes/streaming.py does:
-    the opted-in anonymous admin owns whatever rows are assigned to the all-zero
-    uuid, which on a real deployment is nothing.
-    """
-    if AUTH_BYPASS:
-        return set(await get_user_nodes(ANONYMOUS_USER["id"]))
-    user = await read_user_from_token(request.cookies.get("auth_token"))
-    if user is None or not user.is_active:
-        return set()
-    return set(await get_user_nodes(str(user.id)))
-
-
 @router.get("/api/radar/analytics")
-async def radar_analytics(request: Request, real_only: bool = False):
-    """The public per-node analytics map, plus the caller's own private nodes.
+async def radar_analytics(real_only: bool = False, principal: Principal = Depends(require_data_access)):
+    """The published per-node analytics map: the cached bytes as they are.
 
-    An owner who sets a node private loses it from this payload along with
-    everyone else, and this payload is where the map gets its node markers,
-    uncertainty discs and coverage polygons — so without this the switch also
-    hides the node from the one person entitled to see it, on their own
-    dashboard, with no way to get it back.
-
-    Their node comes back through ``public_node_summary``, the same fuzzed frame
-    an anonymous client would have received.  An owner is not an admin: they
-    already know where their own receiver is, so serving the truth here would
-    buy them nothing and would make this route a second, quieter place the
-    unfuzzed geometry is published from.
-
-    Everyone else gets the cached bytes as they are — the same object, not a
-    re-serialisation — so the unauthenticated path costs one identity check and
-    not a parse per request.  The check itself is skipped entirely when nothing
-    is private, which is the fleet most of the time.
+    The real-only variant for a key or a session, whatever `real_only` says;
+    internal access chooses. A node registered private is in neither for
+    anybody, its owner included: the owner reads it, unfuzzed, from GET
+    /api/auth/me/analytics (routes/owner.py). Either way the route is one
+    cached-bytes write, the same object rather than a re-serialisation, so
+    there is nothing here for a cache to file under the wrong caller.
     """
+    # Read for its failure alone: until a policy has been read this answers the
+    # retryable 503 the other policy-dependent reads do (main.py), and once one
+    # has, the cached bytes were built under it.
+    private_node_ids()
+    real_only = real_only or not principal.internal
     cached = state.latest_analytics_real_bytes if real_only else state.latest_analytics_bytes
-    private = private_node_ids()
-    # By size, not truth: probation keeps the set truthy while holding nothing
-    # an owner could have registered (services/publication.PrivateNodeIds).
-    if not len(private):
-        return Response(content=cached, media_type="application/json")
-
-    owned_private = private & await _optional_owned_nodes(request)
-    if not owned_private:
-        return Response(content=cached, media_type="application/json")
-
-    payload = orjson.loads(cached)
-    nodes = payload.setdefault("nodes", {})
-    for nid in owned_private:
-        summary = state.node_analytics.get_node_summary(nid)
-        # A node the analytics manager has never seen answers with its own id
-        # and nothing else; adding that would put an empty marker on the map
-        # rather than tell the owner anything.
-        if summary.keys() == {"node_id"}:
-            continue
-        # Built fresh like the per-node route below, so it carries the same
-        # public handle the cached listing does — or the owner's own node is
-        # the one node on their map without a name.  Keyed on that handle too,
-        # because the cached bytes it is being merged into are: an id-keyed
-        # entry beside ref-keyed ones is the mapping this boundary withholds.
-        # owner_identity, not public_identity — a node this caller owns and that
-        # has no handle is a node left out of their own map, not a contribution
-        # dropped from a public feed, so it is not logged as one.
-        ref = owner_identity(nid)
-        if ref is None:
-            continue
-        nodes[ref] = {**public_node_summary(nid, summary), "node_ref": ref}
-    return Response(
-        content=orjson.dumps(payload, option=orjson.OPT_SERIALIZE_NUMPY),
-        media_type="application/json",
-    )
+    return Response(content=cached, media_type="application/json")
 
 
 @router.get("/api/radar/analytics/{node_ref}")
-async def radar_node_analytics(node_ref: str, request: Request):
+async def radar_node_analytics(node_ref: str, principal: Principal = Depends(require_data_access)):
     # Addressed in published identities: the path parameter is the handle the
     # listing publishes, never the private id behind it.
     #
@@ -114,14 +61,13 @@ async def radar_node_analytics(node_ref: str, request: Request):
     # answer confirms the existence this route is meant not to.  Same status
     # the cached listing produces by omission, so the two surfaces agree.
     #
-    # The node's owner is the exception, and gets the same fuzzed summary as
-    # the listing above rather than the truth, for the same reason.  The
-    # ownership lookup is behind the is_private check so a public node still
-    # costs no authentication work.
+    # The node's owner gets that 404 too, as the listing above leaves the node
+    # out for them: GET /api/auth/me/nodes/{node_id}/analytics is theirs.
+    #
+    # A synthetic node is the same 404 for anyone but internal access, as the
+    # real-only listing leaves it out.
     node_id = id_for_identity(node_ref)
-    if node_id is None:
-        raise HTTPException(status_code=404, detail="Node not found")
-    if is_private(node_id) and node_id not in await _optional_owned_nodes(request):
+    if node_id is None or is_private(node_id) or (not principal.internal and node_id not in real_node_ids()):
         raise HTTPException(status_code=404, detail="Node not found")
     summary = state.node_analytics.get_node_summary(node_id)
     if summary.keys() == {"node_id"}:
@@ -143,10 +89,20 @@ async def radar_node_analytics(node_ref: str, request: Request):
     # mapping between the two.  The fleet is the vocabulary, because a summary
     # can name other nodes (a reputation penalty quotes the neighbour it
     # disagreed with); it is the same 60 s-cached map the refresh task reads.
-    published = public_analytics({node_id: summary}, {}, state.node_analytics.get_all_summaries())["nodes"]
+    # A real node's summary can quote a synthetic neighbour, which nobody but
+    # internal access is shown, as the real-only listing does not show it.
+    fleet = state.node_analytics.get_all_summaries()
+    published = public_analytics({node_id: summary}, {}, fleet)
+    if not principal.internal:
+        with state.connected_nodes_lock:
+            connected = dict(state.connected_nodes)
+        published = without_synthetic_nodes(published, fleet, connected)
+    published = published["nodes"]
     if node_ref not in published:
         raise HTTPException(status_code=404, detail="Node not found")
-    return {**published[node_ref], "node_ref": node_ref}
+    # After the scrub, which never sees it: the block is an allow-list of the node's
+    # file, with no id or bearing to take out.
+    return {**published[node_ref], "node_ref": node_ref, "performance": performance_views.keyed(node_id)}
 
 
 @router.post("/api/radar/analytics/adsb-report")
@@ -154,7 +110,7 @@ async def submit_adsb_report(
     body: dict = Body(...),
     x_api_key: str = Header(default="", alias="X-API-Key"),
 ):
-    if _RADAR_API_KEY and x_api_key != _RADAR_API_KEY:
+    if not radar_key_admits(_RADAR_API_KEY, x_api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
     required = ["node_id", "predicted_delay", "measured_delay"]
     missing = [k for k in required if k not in body]
@@ -185,7 +141,7 @@ async def submit_adsb_report(
 
 
 @router.get("/api/radar/association/overlaps")
-async def association_overlaps():
+async def association_overlaps(principal: Principal = Depends(require_data_access)):
     """Which node pairs have an overlapping detection zone, and how big it is.
 
     Serves no geometry, so nothing here is fuzzed and it stays public.  The
@@ -195,24 +151,87 @@ async def association_overlaps():
     coordinates, no grid, no extent.  Both ids are published as node_refs, as
     is every entry of ``registered_nodes``; the same is true of the copy
     ``/api/radar/association/status`` serves, which must stay in ref space or
-    the two payloads join on a shared pair to give the mapping away.
+    the two payloads join on a shared pair to give the mapping away.  A node
+    registered private is in neither: no zone that names it, no entry in
+    ``registered_nodes`` (services/tasks/analytics_refresh.py).
     A pair count and a gate width constrain the inter-node distance far too
     loosely to locate either node, so admin-gating this would cost the map its
     coverage layer and buy nothing.  If this payload ever grows a lat/lon (a
     zone centroid, a bounding box, the grid itself), it has to be rebuilt from
     published positions or moved behind require_admin before it ships.
+
+    A key or a session is shown the real nodes alone: no zone naming another
+    node, and no other node among ``registered_nodes``.
     """
-    return Response(content=state.latest_overlaps_bytes, media_type="application/json")
+    cached = state.latest_overlaps_bytes
+    return Response(content=cached if principal.internal else _real_overlaps(cached), media_type="application/json")
+
+
+@once_per_source
+def _real_overlaps(source: bytes) -> bytes:
+    # The payload names nodes by ref, and only the node behind a ref says
+    # whether it is real; a synthetic node publishes under its own id.
+    real = real_node_ids()
+
+    def is_real(ref: str) -> bool:
+        return id_for_identity(ref) in real
+
+    overlaps = orjson.loads(source)
+    return orjson.dumps(
+        {
+            "overlaps": [z for z in overlaps.get("overlaps", []) if is_real(z["node_a"]) and is_real(z["node_b"])],
+            "registered_nodes": [ref for ref in overlaps.get("registered_nodes", []) if is_real(ref)],
+        }
+    )
 
 
 @router.get("/api/radar/accuracy")
-async def radar_accuracy():
+async def radar_accuracy(principal: Principal = Depends(require_data_access)):
     """Solver-vs-ADS-B accuracy stats (mean, median, P95, per-source breakdown)."""
-    return Response(content=state.latest_accuracy_bytes, media_type="application/json")
+    if principal.internal:
+        return Response(content=state.latest_accuracy_bytes, media_type="application/json")
+    return Response(content=orjson.dumps(_real_accuracy()), media_type="application/json")
+
+
+def _real_accuracy() -> dict:
+    """The accuracy stats over the samples of real traffic alone.
+
+    The shape and rounding of the cached stats (services/tasks/analytics_refresh
+    _refresh_accuracy_stats), built at the call, since the samples carry no
+    node. A sample is the simulation's when its aircraft is one the simulation
+    drives, or when it is a dark solve, whose error is measured against
+    simulation truth (services/tasks/solve_history.py). Velocity is measured
+    against simulation truth alone, so it is left empty.
+    """
+    simulated = set(state.ground_truth_trails) | set(state.ground_truth_meta)
+    samples = [s for s in list(state.accuracy_samples) if s.get("hex") not in simulated and s.get("lane") != "dark"]
+    if not samples:
+        return {"n_samples": 0}
+
+    by_source: dict[str, list[float]] = {}
+    for sample in samples:
+        by_source.setdefault(sample["position_source"], []).append(sample["error_km"])
+    return {
+        **_error_stats(sorted(s["error_km"] for s in samples)),
+        "by_source": {source: _error_stats(sorted(errors)) for source, errors in by_source.items()},
+        "velocity": {},
+    }
+
+
+def _error_stats(errors: list[float]) -> dict:
+    """n, mean, median, P95 and max of sorted errors, rounded as the cached stats round them."""
+    n = len(errors)
+    return {
+        "n_samples": n,
+        "mean_km": round(sum(errors) / n, 4),
+        "median_km": round(_percentile(errors, 50), 4),
+        "p95_km": round(_percentile(errors, 95), 4),
+        "max_km": round(errors[-1], 4),
+    }
 
 
 @router.get("/api/radar/association/status")
-async def association_status():
+async def association_status(principal: Principal = Depends(require_data_access)):
     """What association is currently doing.
 
     This used to report ``pending_frames``, ``pending_frame_age_ms`` and a
@@ -226,24 +245,36 @@ async def association_status():
     publishes the same pair list under refs, so every identifier here is a ref
     too: one payload naming a pair by id beside another naming it by ref is a
     join on a shared key, and the mapping comes out of it.
+
+    A node registered private is left out as it is from the overlaps payload:
+    no pending_tracks entry, no zone naming it, and not in the two counts,
+    which would otherwise say how many there are. For a key or a session so
+    is every node that is not real; the counters are process-wide and stay.
     """
     _a = state.node_associator
+    _private = private_node_ids()
+    _real = None if principal.internal else real_node_ids()
+
+    def _shown(nid: str) -> bool:
+        return nid not in _private and (_real is None or nid in _real)
+
     _pending = {
         ref: len(tracks)
         for nid, tracks in list(_a._pending_tracks.items())
-        if (ref := public_identity(nid)) is not None
+        if _shown(nid) and (ref := published_identity(nid, _private)) is not None
     }
+    _zones = [z for z in _a.get_overlap_summary() if _shown(z["node_a"]) and _shown(z["node_b"])]
     # A zone names both of its nodes, so it survives only if both resolve, the
     # same rule the overlaps payload applies.
     _overlaps = []
-    for _z in _a.get_overlap_summary():
+    for _z in _zones:
         _ra, _rb = public_identity(_z["node_a"]), public_identity(_z["node_b"])
         if _ra is None or _rb is None:
             continue
         _overlaps.append({**_z, "node_a": _ra, "node_b": _rb})
     return {
-        "registered_nodes": len(_a.node_geometries),
-        "overlap_zones": len(_a.overlap_zones),
+        "registered_nodes": sum(1 for nid in list(_a.node_geometries) if _shown(nid)),
+        "overlap_zones": len(_zones),
         # Node pairs that got no grid because the two nodes are in different
         # worlds (node_world above).  Read next to overlap_zones: on a fleet
         # of 50 synthetic nodes over the same city as 8 receivers it is the
@@ -320,18 +351,25 @@ async def association_status():
 
 
 @router.get("/api/radar/anomalies")
-async def radar_anomalies():
+async def radar_anomalies(principal: Principal = Depends(require_data_access)):
     """Anomaly metrics: summary, breakdown by type, timeline, geographic clusters, recent events."""
     now = time.time()
 
-    with state.anomaly_lock:
-        log_snapshot = list(state.anomaly_log)
-        active_hexes = set(state.anomaly_hexes)
-
-    # --- Live anomaly types from aircraft.json ---
-    # The redacted feed: this route is unauthenticated, and an anomaly count is
-    # still a statement about a private node's detections.
-    live_aircraft = state.latest_aircraft_json_public.get("aircraft", [])
+    if principal.internal:
+        with state.anomaly_lock:
+            log_snapshot = list(state.anomaly_log)
+            active_hexes = set(state.anomaly_hexes)
+        # --- Live anomaly types from aircraft.json ---
+        # The redacted feed: this route is served beyond the owners, and an
+        # anomaly count is still a statement about a private node's detections.
+        live_aircraft = state.latest_aircraft_json_public.get("aircraft", [])
+    else:
+        # The log is fed by the simulation alone (routes/sim_ingest.py), and
+        # the flagged hexes and the full feed mix both fleets, so a key or a
+        # session is answered from the real-only feed's flagged aircraft.
+        log_snapshot = []
+        live_aircraft = _real_anomalous(state.latest_real_aircraft_json_bytes)
+        active_hexes = {ac["hex"] for ac in live_aircraft if ac.get("hex")}
     live_type_counts: Counter = Counter()
     for ac in live_aircraft:
         if ac.get("is_anomalous"):
@@ -414,3 +452,9 @@ async def radar_anomalies():
         content=orjson.dumps(payload, option=orjson.OPT_SERIALIZE_NUMPY),
         media_type="application/json",
     )
+
+
+@once_per_source
+def _real_anomalous(source: bytes) -> list[dict]:
+    """The real-only feed's aircraft flagged anomalous."""
+    return [ac for ac in orjson.loads(source).get("aircraft", []) if ac.get("is_anomalous")]

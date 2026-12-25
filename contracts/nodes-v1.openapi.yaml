@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RETINA node ingest
-  version: 1.6.1
+  version: 1.7.0
   description: |
     The RETINA server's HTTP API. The paths under `/v1/nodes` are the RETINA node
     ingest contract, generated from the server and versioned as a unit; everything
@@ -23,6 +23,7 @@ info:
     | `409` | The frame names a `config_version` this server never issued, or the node already has an owner |
     | `413` | The body exceeded the cap for its path |
     | `429` | Rate limited |
+    | `503` | `mail_unavailable`: this server cannot send mail, so nothing was sent and nothing was recorded |
 
     One refusal does not carry `Error`, and it is the only one: the `409` on
     `PUT /v1/nodes/claim` answers with `ClaimResponse` instead. Nothing the node can
@@ -405,6 +406,16 @@ paths:
         grants nothing, and a node with no address at all runs unowned indefinitely and can be
         claimed whenever its owner gets round to it.
 
+        `pending` means the mail is on its way: it leaves just after the answer rather than
+        before it. If it cannot be delivered after all, the claim goes back to `unclaimed` with
+        the address still on file, and `undeliverable` set when the address itself is what the
+        mail could not reach. Either way the `GET` and the heartbeat say so.
+
+        A server that cannot send mail at all answers `503` with `mail_unavailable` instead of
+        `pending`, and records nothing: the claim stands as it did before the call. Say on the
+        setup page that the server cannot send mail, rather than asking anyone to watch an inbox,
+        and offer the address again after `Retry-After` or at the next configuration sync.
+
         Poll the `GET` every few seconds while a setup page is open and somebody is waiting.
         Afterwards stop: `HeartbeatResponse` carries the same three fields once a minute, which
         is how a release performed months later reaches a node that stopped polling long ago.
@@ -487,6 +498,27 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
           x-retry: retry-after
           x-terminal: false
+        '503':
+          description: '`mail_unavailable`: this server cannot send mail, so it did not start the claim,
+            and recorded nothing, neither an address nor a link. The claim stands as it did before the
+            call. `pending` would have somebody watch an inbox nothing is coming to, so say instead that
+            the server cannot send mail right now, and send the request again after `Retry-After`. Not
+            terminal: it clears once mail is configured on the server, and asking again costs nothing
+            in the meantime.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
@@ -518,6 +550,10 @@ paths:
         Refused on a node that already has an owner, and answered without sending on an address
         that bounced hard: a second copy to an address that does not exist earns nothing but a
         second bounce, and bounces are how a sending domain loses its reputation.
+
+        A server that cannot send mail at all answers `503` with `mail_unavailable`, and changes
+        nothing: a link already sent, if one is still live, keeps working. Ask again after
+        `Retry-After`.
       operationId: resendClaim
       responses:
         '200':
@@ -565,6 +601,25 @@ paths:
           description: 'Rate limited, per token and per endpoint. The skipped frames are best dropped
             rather than accumulated: a frame delivered late carries an old timestamp and is rejected by
             the association gate rather than paired against whatever is current.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        '503':
+          description: '`mail_unavailable`: this server cannot send mail, so nothing was sent and nothing
+            changed. A link already sent, if one is still live, keeps working. Say that the server cannot
+            send mail right now, and ask again after `Retry-After`. Not terminal: it clears once mail
+            is configured on the server, and asking again costs nothing in the meantime.'
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
@@ -1266,8 +1321,14 @@ components:
       type: object
       title: NodeConfig
       description: |-
-        The receiver and illuminator geometry, the radio parameters and the association
-        tolerances. Every field is required.
+        The receiver and illuminator geometry, the radio parameters, the association
+        tolerances and the node's hardware. The fifteen fields under `required` must be
+        sent.
+
+        The nine hardware descriptors, from `sdr_model` to `notch_filters`, are optional
+        and each is nullable: absent and null both mean unknown. A descriptor that is
+        sent is checked like any other field, and one out of bounds refuses the whole
+        configuration.
 
         The six coordinate fields are nullable, for a node whose owner cannot supply the
         geometry. Such a node registers and streams, and its detections are counted, but
@@ -1276,7 +1337,7 @@ components:
 
         `tx_callsign` is nullable for the same reason, and the empty string is not: a
         node that cannot name its illuminator sends null, which is the only way to say
-        so.
+        so. `sdr_model` and `antenna_model` refuse the empty string on the same terms.
 
         Necessary but not sufficient. A receiver and illuminator at the same point are
         refused, as is a value that is not a finite number, and neither is expressible
@@ -1357,6 +1418,69 @@ components:
           - type: number
             minimum: 0.0
             exclusiveMaximum: 360.0
+          - type: 'null'
+        sdr_model:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+          - type: 'null'
+        gain_reduction_db:
+          description: The SDR's gain reduction in dB, as `[reference, surveillance]`.
+          anyOf:
+          - type: array
+            items:
+              type: number
+              minimum: 0.0
+              maximum: 100.0
+            minItems: 2
+            maxItems: 2
+          - type: 'null'
+        lna_state:
+          description: The SDR's LNA state register, whose meaning depends on `sdr_model`.
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 255
+          - type: 'null'
+        antenna_model:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+          - type: 'null'
+        antenna_gain_dbi:
+          anyOf:
+          - type: number
+            minimum: -20.0
+            maximum: 40.0
+          - type: 'null'
+        antenna_polarisation:
+          anyOf:
+          - type: string
+            enum:
+            - horizontal
+            - vertical
+            - circular
+          - type: 'null'
+        feedline_loss_db:
+          anyOf:
+          - type: number
+            minimum: 0.0
+            maximum: 30.0
+          - type: 'null'
+        local_adsb_receiver:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+        notch_filters:
+          description: Whether each notch filter is on, as `[dab, rf]`.
+          anyOf:
+          - type: array
+            items:
+              type: boolean
+            minItems: 2
+            maxItems: 2
           - type: 'null'
       required:
       - beam_azimuth_deg

@@ -23,12 +23,12 @@ from config.constants import (
 )
 from core import state
 from pipeline.passive_radar import PassiveRadarPipeline
-from services import node_tracks, probation
+from services import node_tracks, probation, solver_input_purity
 from services.geo import (
     valid_latlon,
 )
 from services.id_utils import normalize_hex_key as _normalize_hex_key
-from services.known_claiming import claim_known_targets, strip_claimed_detections
+from services.known_claiming import FollowedClaims, claim_known_targets, strip_claimed_detections
 from services.node_config import position_status, resolve_altitudes
 from services.storage import archive_detections
 
@@ -449,21 +449,6 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
     _t0_wall = time.monotonic()
     _t0_cpu = time.thread_time()
 
-    # Deferred signature verification (moved off the event loop)
-    if frame.pop("_needs_sig_verify", False):
-        det_node_id = frame.get("node_id") or frame.get("_node_id") or node_id
-        sig_valid = False
-        if det_node_id in state.node_identities:
-            sig_valid = state.sig_verifier.verify_packet(
-                det_node_id,
-                frame.get("payload_hash", ""),
-                frame.get("signature", ""),
-            )
-        frame["_signing_mode"] = frame.get("signing_mode", "unknown")
-        frame["_signature_valid"] = sig_valid
-        if not sig_valid and det_node_id in state.node_identities:
-            logging.warning("Invalid signature on detection from %s", det_node_id)
-
     state.record_node_frame(node_id, time.time())
     _t1 = time.thread_time()
     state.node_analytics.record_detection_frame(node_id, frame)
@@ -495,6 +480,9 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
     # them, which is why it is gated on KNOWN_LANE_MODE too.
     _pframe = frame
     _strip: set[int] = set()
+    # Out here for the archive stamp below: its outcomes stand whether claiming
+    # ran, was skipped, or raised partway.
+    _followed = FollowedClaims()
     if not _probation and state.KNOWN_LANE_MODE != "off" and frame.get("delay"):
         # Fail open: the known lane is an overlay on the dark lane, and in
         # shadow mode especially it must be unable to cost a frame.  Before
@@ -505,7 +493,6 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
             # strip is computed as one union and applied once: strip_claimed_
             # detections re-bases the indices it keeps, and a second strip
             # against the first's output would delete the wrong detections.
-            _followed: set[int] = set()
             _claimed = claim_known_targets(node_id, frame, follow_claimed=_followed)
             _bound: set[int] = set()
             if _claimed and state.KNOWN_LANE_MODE == "binding":
@@ -626,6 +613,12 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
             + round_.anchored_inputs
             + round_.adsb_inputs
         )
+        # One node kind per solve: a candidate that pairs real hardware with
+        # the synthetic fleet is cut to one kind here, before anything is
+        # queued (services/solver_input_purity.py has the why).
+        solver_inputs = [
+            s_one for s_one in (solver_input_purity.restrict_solver_input(s) for s in solver_inputs) if s_one
+        ]
         if solver_inputs:
             # Only what these inputs name: the snapshot copies a config per
             # node, and the fleet is far larger than any one candidate.
@@ -697,7 +690,7 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
             # Derived once here, not per read — see state.adsb_derived_fields.
             # Published only after it is complete: readers snapshot unlocked.
             _rec.update(state.adsb_derived_fields(_rec))
-            adsb_store(_hex, _rec)
+            adsb_store(_hex, _rec, node_id)
         state.aircraft_dirty = True
 
     # Time the archive append + conditional flush — the phase that actually
@@ -705,6 +698,10 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
     # to analytics_refresh_task) and printed save=0.0 forever.
     _t4 = time.thread_time()
     if not _probation:
+        # This late so nothing above ever reads it, and even when empty: a raw
+        # frame is a node's own dict, and only the server's outcomes may be
+        # archived.  Keyed by int, so it must never reach orjson as it stands.
+        frame["_claims"] = _followed.outcomes
         with _archive_buffer_lock:
             _archive_buffer[node_id].append(frame)
             _should_flush = len(_archive_buffer[node_id]) >= _ARCHIVE_BATCH_MAX

@@ -22,19 +22,19 @@ services:
     hostname: retina-prod
     environment:
       # This box ran `RETINA_ENV=test` for one reason, keeping the anonymous
-      # admin bypass open, and paid for it with four unrelated guards: the
-      # JWT_SECRET boot check, the RADAR_API_KEY fail-fast, and the missing-key
-      # warnings in radar.py and tcp_handler.py. ClickUp 86cb49d29 split the
-      # bypass onto its own flag, so production can name itself honestly and
-      # keep all four.
+      # admin bypass open, and paid for it with unrelated guards: the
+      # JWT_SECRET boot check, the missing-RADAR_NODE_TOKEN warning in
+      # tcp_handler.py and, until `test` stopped relaxing it, the RADAR_API_KEY
+      # fail-fast. ClickUp 86cb49d29 split the bypass onto its own flag, so
+      # production can name itself honestly and keep all of them.
       - RETINA_ENV=production
       # This environment's Access application, on admin.retina.fm.
       - CF_ACCESS_AUD=44f723ed886782d1e85a5a2cd39a4bd96fded1791b2c2fbfebbced5e217aa5f0
       # Labels alerts, and deliberately not RETINA_ENV even though the two read
-      # the same here. Staging and test both still run `test` while the build-out
-      # lasts, so RETINA_ENV cannot say which box an alert came from, and a label
-      # sourced from it would change meaning the day a guard decision does. See
-      # services/alerting.py.
+      # the same here. RETINA_ENV picks which backend guards apply, and it has
+      # moved for that reason (staging ran `test` through the build-out; the
+      # test droplet still does), so a label sourced from it would change
+      # meaning the day a guard decision does. See services/alerting.py.
       - ALERT_ENVIRONMENT=production
       # Body shape for the sink, and how often a given alert type may repeat.
       # Held here rather than as hand edits in the droplet's backend/.env, which
@@ -59,6 +59,10 @@ services:
       # its root and its /data, and reach no origin.
       - HOST_APP=app.retina.fm
       - HOST_ADMIN=admin.retina.fm
+      # A sign-in here is presented to every *.retina.fm host, and the test
+      # and staging receivers of the registry mirror hold its session, so one
+      # sign-in covers the three consoles. Production only: see .env.example.
+      - SESSION_COOKIE_DOMAIN=retina.fm
       # The only host-naming part of the CSP. wss://*.retina.fm already covers
       # both environments, so only the two explicit origins vary.
       - CSP_CONNECT_SRC=https://api.retina.fm https://admin.retina.fm wss://*.retina.fm
@@ -68,14 +72,26 @@ services:
       # Owners add their own stock-blah2 radars here, where they will be polled.
       - POLLED_RADAR_REGISTRATION_ENABLED=1
       # Claim candidates from adsb-service for real nodes that send no ADS-B of
-      # their own (services/tasks/adsb_fallback.py), in shadow: the known lane
-      # claims, calibrates and solves, but strips nothing from the dark lane and
-      # publishes nothing, so coverage learns while the map is unchanged. The
-      # mode is lane-wide, so a node's own ADS-B tags are shadowed too until
-      # binding returns. Staging runs the same; the test droplet does not, since
-      # its fleet already relays that traffic (ClickUp 123zgec4kbh).
+      # their own (services/tasks/adsb_fallback.py). The known lane binds, as
+      # staging rehearsed: its claims leave the dark lane and its solves
+      # publish, so claimed ADS-B aircraft are drawn. Staging runs the same; the
+      # test droplet leaves the fallback off and the lane at its binding
+      # default, since its fleet already relays that traffic (ClickUp
+      # 123zgec4kbh).
       - ADSB_FALLBACK_ENABLED=1
-      - KNOWN_LANE_MODE=shadow
+      - KNOWN_LANE_MODE=binding
+      # Same as docker-compose.test.yml
+      - SOLVER_ALT_MODE=free
+      # Same as docker-compose.test.yml
+      - NODE_FRAME_MIN_INTERVAL_S=0.5
+      # Same as docker-compose.test.yml
+      - TRACK_MAX_STALE_S=8
+      # Same as docker-compose.test.yml
+      - DARK_FOLLOW_MODE=binding
+      # Same as docker-compose.test.yml
+      - DARK_FOLLOW_MIN_SOLVES=2
+      # Same as docker-compose.test.yml
+      - TRACKER_PROCESS_NOISE_DOPPLER=20
     deploy:
       resources:
         limits:

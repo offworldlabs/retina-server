@@ -1,0 +1,553 @@
+/* Archive replay bar (ArchiveBar.tsx, AvailabilityStrip.tsx): the UTC time
+   field, playback controls, availability strip, scrubber and notices shown
+   while the map replays the archive. Every selector here but :root uses the
+   archive- prefix, as does every custom property declared on :root. */
+
+/* The bar's vertical measures, each declared once and drawn by the rule its
+   comment names. They sit on :root because the map's legend, the bar's
+   sibling, reads them as well. */
+:root {
+  /* .archive-bar: its padding above and below, its top border and the gap
+     between its rows. */
+  --archive-bar-pad-y: 6px;
+  --archive-bar-border-w: 1px;
+  --archive-bar-gap: 6px;
+  /* .archive-row-main: the time field and the playback controls. */
+  --archive-row-h: 28px;
+  /* One row of the strip's timeline, which @edsc/timeline draws 1.5rem tall.
+     Each row past the first makes the strip and the bar this much taller. */
+  --archive-strip-row-h: 1.5rem;
+  /* .archive-strip-host holding one row: the timeline's margins of 0.925rem
+     above the rows and 1.575rem below them, and 1px borders on either side of
+     both the timeline and the host. */
+  --archive-strip-min-h: calc(0.925rem + var(--archive-strip-row-h) + 1.575rem + 4px);
+  /* .archive-strip: between the timeline and the legend line under it. */
+  --archive-strip-gap: 4px;
+  /* .archive-strip-meta, .archive-scrubber-row and .archive-notice. */
+  --archive-strip-meta-h: 18px;
+  --archive-scrubber-h: 18px;
+  --archive-notice-h: 24px;
+  /* The bar's desktop height with a notice showing and one row on the strip:
+     its four rows, the three gaps between them, its padding and its border.
+     LiveAircraftMap.css lifts the legend by the height the bar publishes
+     (--archive-bar-h, ArchiveBar.tsx), and by this one until it has. */
+  --archive-bar-one-row-h: calc(
+    2 * var(--archive-bar-pad-y) + var(--archive-bar-border-w) + var(--archive-row-h) + var(--archive-strip-min-h) +
+      var(--archive-strip-gap) + var(--archive-strip-meta-h) + var(--archive-scrubber-h) + var(--archive-notice-h) +
+      3 * var(--archive-bar-gap)
+  );
+  /* What LiveAircraftMap.css leaves between the legend and the top of the bar. */
+  --archive-legend-gap: 9px;
+}
+
+/* Sits where .playback-bar sits. */
+.archive-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: var(--archive-bar-gap);
+  background: var(--bg-secondary);
+  border-top: var(--archive-bar-border-w) solid var(--border);
+  padding: var(--archive-bar-pad-y) 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.archive-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.archive-row-main {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: var(--archive-row-h);
+}
+
+/* ── Time field ── */
+
+.archive-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.archive-time-zone {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.archive-time-input {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-time-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.archive-time-input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.archive-local {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* ── Controls ── */
+
+.archive-controls,
+.archive-rate {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.archive-controls {
+  gap: 4px;
+}
+
+.archive-bar .btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  min-height: 28px;
+  justify-content: center;
+}
+
+.archive-bar .archive-step {
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-bar .archive-play {
+  min-width: 36px;
+}
+
+/* One segmented group: the buttons share their borders, and the pressed one
+   is raised so its accent edge is not drawn over by its neighbour. */
+.archive-bar .archive-rate-btn {
+  position: relative;
+  min-width: 36px;
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-bar .archive-rate-btn + .archive-rate-btn {
+  margin-left: -1px;
+}
+
+.archive-bar .archive-rate-btn:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.archive-bar .archive-rate-btn:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.archive-bar .archive-rate-btn[aria-pressed="true"],
+.archive-bar .archive-rate-btn:hover {
+  z-index: 1;
+}
+
+.archive-bar .archive-jump {
+  margin-left: auto;
+}
+
+/* ── Availability strip ── */
+
+.archive-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--archive-strip-gap);
+  min-width: 0;
+}
+
+/* No fixed height: the timeline is as tall as the rows it draws
+   (--archive-strip-row-h each) and centres its zoom control in that height,
+   so the host grows with it rather than clipping either. The minimum is the
+   one-row strip (--archive-strip-min-h), kept while the timeline loads or
+   after it fails, when the state shown is placed over the host and gives it
+   no height. */
+.archive-strip-host {
+  position: relative;
+  min-height: var(--archive-strip-min-h);
+  min-width: 0;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.archive-strip-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.archive-strip-host > .archive-strip-state {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-input);
+}
+
+.archive-strip-state.is-error {
+  color: var(--error-ink);
+  text-align: center;
+}
+
+.archive-strip-host > .archive-strip-state.is-error {
+  padding: 0 12px;
+}
+
+/* @edsc/timeline ships a fixed dark palette; this re-skins it onto the tokens,
+   as the Data Explorer does under .de-tl-host. Never give
+   .edsc-timeline-primary-section an opaque background: it spans the row list
+   and would hide every interval bar. */
+.archive-strip-host .edsc-timeline{border-color:var(--border);font-family:inherit}
+.archive-strip-host .edsc-timeline-list,.archive-strip-host .edsc-timeline-tools{background-color:var(--bg-input);color:var(--text-primary)}
+.archive-strip-host .edsc-timeline-primary-section{color:var(--text-primary)}
+.archive-strip-host .edsc-timeline-list{box-shadow:none}
+.archive-strip-host .edsc-timeline-primary-section__title{font-size:11px;color:var(--text-secondary)}
+.archive-strip-host .edsc-timeline-interval__interval-label{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.archive-strip-host .edsc-timeline-interval__interval-section-label{color:var(--text-secondary)}
+.archive-strip-host .edsc-timeline-interval__interval-top,.archive-strip-host .edsc-timeline-interval__interval-bottom{border-left-color:var(--border-light)}
+.archive-strip-host .edsc-timeline-interval--is-focused{background:var(--accent-light)}
+.archive-strip-host .edsc-timeline-interval--is-focused .edsc-timeline-interval__interval-bottom,
+.archive-strip-host .edsc-timeline-list__focused-range{border-color:var(--accent)}
+.archive-strip-host .edsc-timeline-list__line{border-bottom-color:var(--border-light)}
+.archive-strip-host .edsc-timeline-list__temporal-marker{background-color:var(--warning)}
+.archive-strip-host .edsc-timeline-list__temporal-range{background-color:var(--warning-light)}
+.archive-strip-host .edsc-timeline-list__temporal-mouseover-marker{background-color:var(--warning)}
+.archive-strip-host .edsc-timeline-list__focused-range-mask{background:var(--map-scrim)}
+.archive-strip-host .edsc-timeline-tools__action{color:var(--text-secondary)}
+.archive-strip-host .edsc-timeline-tools__action:hover{color:var(--text-primary)}
+.archive-strip-host .edsc-timeline-tools__label{color:var(--text-muted);font-size:11px}
+.archive-strip-host .edsc-timeline__center{background-color:var(--error)}
+
+.archive-strip-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 14px;
+  min-height: var(--archive-strip-meta-h);
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.archive-strip-meta .archive-strip-state {
+  justify-content: flex-start;
+}
+
+.archive-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.archive-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.archive-swatch {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.archive-swatch.is-solves {
+  background: var(--accent);
+}
+
+.archive-swatch.is-cold {
+  background: var(--text-secondary);
+}
+
+.archive-swatch.is-unclassified {
+  background: var(--warning);
+}
+
+.archive-swatch.is-gap {
+  background: transparent;
+  outline: 1px dashed var(--border);
+  outline-offset: -1px;
+}
+
+/* ── Scrubber ── */
+
+.archive-scrubber-row {
+  min-height: var(--archive-scrubber-h);
+}
+
+.archive-window-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.archive-window-label.is-start {
+  text-align: left;
+}
+
+.archive-window-label.is-end {
+  text-align: right;
+}
+
+.archive-scrubber {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 4px;
+}
+
+/* ── Notice ── */
+
+.archive-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--archive-notice-h);
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.archive-notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.archive-notice.is-error {
+  background: var(--error-light);
+  color: var(--error-ink);
+}
+
+.archive-notice.is-warning {
+  background: var(--warning-light);
+  color: var(--warning-ink);
+}
+
+.archive-notice.is-summary {
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-bar .archive-retry {
+  flex-shrink: 0;
+  min-height: 0;
+  padding: 1px 10px;
+}
+
+/* ── Tablets and phones ──
+   Below desktop width the map is drawn to the screen's edges, so the bar's
+   foot is the screen's: it keeps its controls clear of the home indicator by
+   the inset there. Where there is no inset, nothing moves. A phone turned on
+   its side is a tablet's width but not its height, so the cap holds across
+   this whole band; on a tablet held upright the bar never reaches it. The cap
+   at half the screen leaves the rest to the map and the sheets over it, and
+   past it the bar scrolls instead of growing: half of what the browser's
+   toolbars leave (dvh) where it knows that, and of the viewport (vh) where it
+   does not. Turned on its side a phone puts its notch at one end of the bar.
+   The right end meets the screen's edge at every width below desktop, so it
+   keeps clear of the right inset; the left end does only on a phone (below),
+   since wider the aircraft list stands between it and the edge. */
+@media (max-width: 1023.98px) {
+  .archive-bar {
+    max-height: 50vh;
+    max-height: 50dvh;
+    overflow-y: auto;
+    padding-bottom: calc(var(--archive-bar-pad-y) + env(safe-area-inset-bottom, 0px));
+    padding-right: max(14px, env(safe-area-inset-right, 0px));
+  }
+}
+
+/* ── Touch ──
+   A phone, and a tablet driven by touch: where styles/phone.css raises every
+   button and the time field to a 44px target, the unit the bar's rows are
+   measured in below. The play and rate buttons hold a target's width as well,
+   which their own 36px minimum above would otherwise outrank. The scrubber,
+   which that floor leaves as drawn, becomes a target as tall, its track drawn
+   in the middle of it. */
+@media (max-width: 640px), (max-width: 1023.98px) and (pointer: coarse) {
+  .archive-bar .archive-play,
+  .archive-bar .archive-rate-btn {
+    min-width: 44px;
+  }
+
+  .archive-scrubber {
+    height: 44px;
+  }
+
+  /* The rates stand side by side rather than overlapping by their shared
+     border, where the button drawn on top took the edge of the one beneath:
+     each keeps its whole 44px. One line still divides them, the right border
+     of the rate before, and a pressed or hovered rate draws its accent edge
+     over that line with a shadow, which takes no taps. */
+  .archive-bar .archive-rate-btn + .archive-rate-btn {
+    margin-left: 0;
+    border-left-width: 0;
+  }
+
+  .archive-bar .archive-rate-btn + .archive-rate-btn[aria-pressed="true"],
+  .archive-bar .archive-rate-btn + .archive-rate-btn:hover {
+    box-shadow: -1px 0 0 var(--accent);
+  }
+
+  /* A field under 16px makes iOS Safari zoom the page when it takes focus.
+     styles/phone.css sets 16px on these same screens; the field says so here
+     as well. */
+  .archive-time-input {
+    font-size: 16px;
+  }
+}
+
+/* ── Phone ──
+   The bar takes the width, in the bottom row of the map's phone grid
+   (LiveAircraftMap.css), and keeps to what a replay needs: the time field
+   over its local reading, one row of playback, the scrubber with the strip's
+   toggle beside it, and the notice. The strip starts folded away
+   (ArchiveBar.tsx). Rows of 44px targets 4px apart come to 199px above the
+   home indicator's inset on a 360-390px phone: 6 + 1 above, 44 + 4 + 14 + 4
+   + 44 for the field, its reading and playback, 4 + 44 for the scrubber,
+   4 + 24 for the notice and 6 below. Opened, the strip adds 4 + 92 + 4 + 18,
+   a timeline of two rows and its legend: 317px in all. */
+@media (max-width: 640px) {
+  .archive-bar {
+    gap: 4px;
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .archive-row-main {
+    gap: 4px 6px;
+  }
+
+  .archive-time {
+    flex: 1 1 100%;
+  }
+
+  .archive-time-input {
+    flex: 1;
+  }
+
+  /* A caption to the field above it, as close to it as the rows allow. */
+  .archive-local {
+    flex: 1 1 100%;
+    white-space: normal;
+    font-size: 11px;
+    line-height: 14px;
+  }
+
+  /* Playback in one row at 360px: the three steps 4px apart (140px), the
+     rates side by side (132px) and Now, 6px between them, take 331 of the
+     340px inside the padding. "Jump to now" would wrap the row, so a
+     phone shows "Now" under the same name (ArchiveBar.tsx), and the button
+     takes what the row leaves, a wider target than its word. */
+  .archive-bar .archive-jump {
+    margin-left: 0;
+    flex: 1 1 auto;
+  }
+
+  /* Folded away, the strip is an empty element the bar's gap would still
+     count: it leaves the flow. */
+  .archive-strip[hidden] {
+    display: none;
+  }
+
+  /* The strip's toggle leads the scrubber row, under where the strip opens,
+     so it stays under the finger while the bar grows or shrinks above it. Its
+     chevron points the way the strip goes: up to open, down to fold. */
+  .archive-bar .archive-hours-toggle {
+    flex-shrink: 0;
+  }
+
+  .archive-hours-toggle::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-top: 1.5px solid currentColor;
+    border-left: 1.5px solid currentColor;
+    transform: translateY(2px) rotate(45deg);
+  }
+
+  .archive-hours-toggle[aria-expanded="true"]::after {
+    transform: translateY(-2px) rotate(225deg);
+  }
+
+  .archive-scrubber-row {
+    gap: 8px;
+  }
+
+  /* The timeline's unit band. On a 320-390px phone a unit is 12-15px wide
+     for an hour, 5-6px for a minute and 10-12px for a day, under a 42px
+     "HH:MM" or 23px day label, so only some units keep theirs. Tapping a
+     unit focuses it, and each unit is stacked over the next, so a label
+     would take the taps of the units it overhangs: labels pass taps to the
+     unit under them. */
+  .archive-strip-host .edsc-timeline-interval__interval-label {
+    display: none;
+    pointer-events: none;
+  }
+
+  /* Zoom as AvailabilityStrip bounds it: minute (zoom down disabled), hour,
+     day (zoom up disabled). Hours show 00, 06, 12 and 18 UTC, the units in
+     step with a midnight, which carries the date. Minutes and days count
+     from the unit the view opened on, every 15th and every 5th; the timeline
+     adds and drops units 30 at a time, so the count holds while panning. */
+  .archive-strip-host .edsc-timeline:has([data-testid="zoomUp"]:enabled):has([data-testid="zoomDown"]:enabled) :is(
+      .edsc-timeline-list__intervals:has(> :nth-child(6n+1) .edsc-timeline-interval__interval-section-label:not(:empty)) > :nth-child(6n+1),
+      .edsc-timeline-list__intervals:has(> :nth-child(6n+2) .edsc-timeline-interval__interval-section-label:not(:empty)) > :nth-child(6n+2),
+      .edsc-timeline-list__intervals:has(> :nth-child(6n+3) .edsc-timeline-interval__interval-section-label:not(:empty)) > :nth-child(6n+3),
+      .edsc-timeline-list__intervals:has(> :nth-child(6n+4) .edsc-timeline-interval__interval-section-label:not(:empty)) > :nth-child(6n+4),
+      .edsc-timeline-list__intervals:has(> :nth-child(6n+5) .edsc-timeline-interval__interval-section-label:not(:empty)) > :nth-child(6n+5),
+      .edsc-timeline-list__intervals:has(> :nth-child(6n+6) .edsc-timeline-interval__interval-section-label:not(:empty)) > :nth-child(6n+6)
+    ) .edsc-timeline-interval__interval-label,
+  .archive-strip-host .edsc-timeline:has([data-testid="zoomDown"]:disabled) .edsc-timeline-interval:nth-child(15n+1) .edsc-timeline-interval__interval-label,
+  .archive-strip-host .edsc-timeline:has([data-testid="zoomUp"]:disabled) .edsc-timeline-interval:nth-child(5n+1) .edsc-timeline-interval__interval-label {
+    display: inline;
+  }
+
+  /* A minute's 7px dot is wider than the minute: one every 5 minutes. */
+  .archive-strip-host .edsc-timeline:has([data-testid="zoomDown"]:disabled) .edsc-timeline-interval:not(:nth-child(5n+1))::after {
+    display: none;
+  }
+
+  .archive-notice {
+    flex-wrap: wrap;
+  }
+}

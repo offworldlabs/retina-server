@@ -9,7 +9,7 @@ import orjson
 
 from config.constants import AIRCRAFT_FLUSH_INTERVAL_S
 from core import state
-from services import node_refs
+from services import node_refs, owner_feed, viewport
 from services.frame_processor import build_combined_aircraft_json
 from services.publication import public_aircraft_payload, without_others_private_nodes
 from services.tasks.executor import task_executor
@@ -32,7 +32,7 @@ def published_bytes(payload: dict) -> bytes:
     return orjson.dumps(node_refs.substitute_identities(payload), option=orjson.OPT_SERIALIZE_NUMPY)
 
 
-def filter_payload_to_nodes(aircraft_data: dict, node_ids: set[str]) -> dict:
+def filter_payload_to_nodes(aircraft_data: dict, node_ids: set[str], *, require_all: bool = False) -> dict:
     """Build a slim WS payload containing only aircraft/arcs for `node_ids`.
 
     An aircraft is included if it was detected by one of these nodes directly,
@@ -40,15 +40,25 @@ def filter_payload_to_nodes(aircraft_data: dict, node_ids: set[str]) -> dict:
     are detecting (``adsb_multi_node``, which carries no single node_id) — any
     of whose contributing nodes is ours.
 
+    ``require_all`` asks for EVERY contributing node to be ours instead.  The
+    owner feed wants "any": a solve the caller's node joined is theirs to see.
+    The real-only feed wants "all": a solve is real-node evidence only when
+    no synthetic node is in it (the solver no longer mixes the two kinds —
+    services/solver_input_purity.py — and this keeps the feed honest about
+    anything that still reaches it mixed, such as an entry minted before a
+    deploy).
+
     Still keyed by `node_id`; callers publish it through `published_bytes`.
     """
+    joined = all if require_all else any
     matched_aircraft = [
         ac
         for ac in aircraft_data.get("aircraft", [])
         if ac.get("node_id") in node_ids
         or (
             (ac.get("multinode") or ac.get("position_source") == "adsb_multi_node")
-            and any(nid in node_ids for nid in ac.get("contributing_node_ids", []))
+            and bool(ac.get("contributing_node_ids"))
+            and joined(nid in node_ids for nid in ac.get("contributing_node_ids", []))
         )
     ]
     matched_arcs = [arc for arc in aircraft_data.get("detection_arcs", []) if arc.get("node_id") in node_ids]
@@ -79,7 +89,7 @@ def _real_only_dict(aircraft_data: dict) -> dict:
     """Build a slim WS payload filtered to non-synthetic nodes only."""
     with state.connected_nodes_lock:
         real_node_ids = {nid for nid, info in state.connected_nodes.items() if not info.get("is_synthetic", True)}
-    return filter_payload_to_nodes(aircraft_data, real_node_ids)
+    return filter_payload_to_nodes(aircraft_data, real_node_ids, require_all=True)
 
 
 # Per-client send budget for one broadcast.  The sends are fanned out with
@@ -105,8 +115,29 @@ async def _fan_out_sends(pairs: list) -> set:
         *(asyncio.wait_for(ws.send_text(payload), timeout=WS_SEND_TIMEOUT_S) for ws, payload in pairs),
         return_exceptions=True,
     )
+    return _failed([ws for ws, _payload in pairs], results)
+
+
+async def _fan_out_frames(clients: list) -> set:
+    """_fan_out_sends for the live map's sockets, each sent its viewport's frame.
+
+    The frame is picked inside each send (services/viewport.send_frame), not
+    before the gather, so a viewport the client changes while the broadcast is
+    under way is the one its frame is cut to.
+    """
+    if not clients:
+        return set()
+    results = await asyncio.gather(
+        *(asyncio.wait_for(viewport.send_frame(ws), timeout=WS_SEND_TIMEOUT_S) for ws in clients),
+        return_exceptions=True,
+    )
+    return _failed(clients, results)
+
+
+def _failed(clients: list, results: list) -> set:
+    """The clients whose send raised or timed out, counting the timeouts."""
     stale = set()
-    for (ws, _payload), result in zip(pairs, results):
+    for ws, result in zip(clients, results):
         if isinstance(result, BaseException):
             if isinstance(result, (asyncio.TimeoutError, TimeoutError)):
                 state.bump_counter("ws_send_timeouts")
@@ -147,18 +178,24 @@ def _flush_once(aircraft_data: dict) -> tuple[dict, bytes]:
 
     All of them are stored on state, because a websocket that connects between
     flushes is served its opening snapshot from there (routes/streaming.py) and
-    must get the same payload the broadcast would have given it.
+    must get the same payload the broadcast would have given it. The live map's
+    frames are cut, per viewport, from the real-only payload indexed here
+    (services/viewport.py).
     """
     public_data = public_aircraft_payload(aircraft_data)
     # Built from the redacted dict while it still carries node_id: the
-    # real-only filter matches ids against state.connected_nodes.
-    real_bytes = published_bytes(_real_only_dict(public_data))
+    # real-only filter matches ids against state.connected_nodes.  Serialised
+    # here rather than by published_bytes, because the viewport index wants
+    # the same published dict.
+    real_out = node_refs.substitute_identities(_real_only_dict(public_data))
+    real_bytes = orjson.dumps(real_out, option=orjson.OPT_SERIALIZE_NUMPY)
     public_out = node_refs.substitute_identities(public_data)
 
     state.latest_aircraft_json = aircraft_data
     state.latest_aircraft_json_public = public_out
     state.latest_aircraft_json_bytes = orjson.dumps(public_out, option=orjson.OPT_SERIALIZE_NUMPY)
     state.latest_real_aircraft_json_bytes = real_bytes
+    viewport.publish(real_out, real_bytes)
     return public_out, real_bytes
 
 
@@ -166,17 +203,26 @@ async def broadcast_aircraft(aircraft_data: dict):
     """Push updated aircraft data to all connected WebSocket clients.
 
     All three client sets are sent to with _fan_out_sends, so the broadcast
-    costs one WS_SEND_TIMEOUT_S at worst no matter how many clients are wedged.
+    costs one WS_SEND_TIMEOUT_S at worst no matter how many clients are wedged,
+    plus owner_feed.OWNERSHIP_WAIT_S at worst for the owners' ownership read.
     """
     public_out, real_bytes = _flush_once(aircraft_data)
 
     if state.ws_live_clients:
-        real_payload = real_bytes.decode()
-        stale_live = await _fan_out_sends([(ws, real_payload) for ws in list(state.ws_live_clients)])
+        # Each live socket is sent the frame for the viewport it named, every
+        # flush, so an aircraft that left it is gone; one that has named none
+        # yet is sent nothing (services/viewport.py).
+        stale_live = await _fan_out_frames([ws for ws in list(state.ws_live_clients) if viewport.is_watching(ws)])
         state.ws_live_clients.difference_update(stale_live)
+        for ws in stale_live:
+            viewport.forget(ws)
         await _close_all(stale_live)
 
     if state.ws_owner_clients:
+        # Ownership is read again first, for every owner connection in one
+        # query, so a node released or handed on since the last frame is
+        # already out of this one (services/owner_feed.py).
+        await owner_feed.refresh_ownership()
         # The per-owner payload is built BEFORE the gather, not inside it: the
         # filtering is per-client CPU on the event loop either way, but doing
         # it here keeps the sends themselves concurrent.  A client whose filter

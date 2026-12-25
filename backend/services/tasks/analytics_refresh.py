@@ -1,18 +1,20 @@
 """Analytics, nodes, overlaps pre-computation — runs every 30 s."""
 
 import asyncio
-import hashlib
 import logging
 import math
 import time
+from collections.abc import Iterable
 
 import numpy as np
 import orjson
 
+from config import constants
 from config.constants import (
     ANALYTICS_REFRESH_INTERVAL_S,
     CLAIMED_DISPLAY_FRESH_S,
     EXTERNAL_TRUTH_MAX_AGE_S,
+    NODE_HEARTBEAT_INTERVAL_S,
     as_num,
     is_num,
 )
@@ -20,11 +22,20 @@ from config.constants import (
     DELAY_MATCH_THRESHOLD_US as _DELAY_MATCH_THRESHOLD_US,
 )
 from core import state
+from services import fov_detectability, performance_store
 from services.geo import bearing_deg, bistatic_delay_us, haversine_km, node_beam_params, point_in_beam
 from services.geo import valid_latlon as _valid_latlon
 from services.id_utils import multinode_hex_from_key
 from services.node_config import carrier_hz, position_status
-from services.node_refs import public_analytics, public_identity, public_name
+from services.node_kind import is_synthetic_node
+from services.node_refs import (
+    owner_identity,
+    public_analytics,
+    public_identity,
+    public_name,
+    public_records,
+    published_identity,
+)
 from services.node_sites import log_colocation_audit
 from services.public_geometry import without_receiver_geometry
 from services.public_location import (
@@ -120,7 +131,20 @@ _FOV_MAX_EVENTS_PER_NODE_CYCLE = 5
 # already the codebase's own gate for this exact question (see
 # NodeReputation.evaluate_heartbeat) — so this reuses it rather than adding a
 # new per-frame timestamp to NodeMetrics for one caller.
-_FOV_NODE_LIVENESS_MAX_AGE_S = 60.0
+#
+# Two beat intervals.  A node beats every NODE_HEARTBEAT_INTERVAL_S and a
+# failed beat is not resent (the retry is the next beat), so a beat up to one
+# interval late, or one beat lost outright, leaves a gap of up to two
+# intervals; the window allows that and no more.  It is also the offline
+# sweep's NODE_OFFLINE_THRESHOLD_S, so a node is never dark here while the
+# sweep still counts it online.  The TCP client beats on the same interval,
+# and a polled radar answers every blah2_poller.POLL_INTERVAL_S while
+# streaming and once a blah2_poller.SESSION_S while held, so no beat source is
+# slower than NODE_HEARTBEAT_INTERVAL_S.  A node that dies just after
+# a beat stays live here for up to the window, and what it can mint meanwhile
+# is bounded: only hexes seen within _FOV_DISAPPEAR_MEMORY_S, at most
+# _FOV_MAX_EVENTS_PER_NODE_CYCLE a cycle.
+_FOV_NODE_LIVENESS_MAX_AGE_S = 2 * NODE_HEARTBEAT_INTERVAL_S
 
 
 def _reset_for_tests() -> None:
@@ -169,7 +193,10 @@ def _refresh_disappearance_detector(
 
     Refreshes _DETECTED_RECENTLY[node_id] from detected_hexes, applies the
     liveness guard, then for every remembered hex now absent looks for a
-    fresh ADS-B fix inside the node's CURRENT learned FOV and records one
+    fresh ADS-B fix where the node should still detect it
+    (fov_detectability.still_detectable: inside its CURRENT learned FOV,
+    where the class Pd in the node's performance file decides when it can
+    be read, and never beyond that FOV) and records one
     event for it — capped at _FOV_MAX_EVENTS_PER_NODE_CYCLE, one event per
     disappearance (the hex is dropped from memory once scored either way:
     emitted, or aged out past _FOV_DISAPPEAR_MEMORY_S with nothing to score
@@ -193,6 +220,7 @@ def _refresh_disappearance_detector(
     fov = state.node_analytics.learned_fov_for(node_id)
     if fov is None:
         return
+    performance = performance_store.get(node_id)
 
     emitted = 0
     for hex_code, last_seen in list(memory.items()):
@@ -214,7 +242,16 @@ def _refresh_disappearance_detector(
             continue
         brg = bearing_deg(rx_lat, rx_lon, lat, lon)
         dist_km = haversine_km(rx_lat, rx_lon, lat, lon)
-        if not fov.contains(brg, dist_km):
+        detectable, _reason = fov_detectability.still_detectable(
+            fov,
+            performance,
+            fov_detectability.aircraft_class_for(hex_code),
+            brg,
+            dist_km,
+            entry.get("alt_baro"),
+            use_pd=constants.FOV_DISAPPEARANCE_PD,
+        )
+        if not detectable:
             continue  # not predicted detectable here right now
         if state.node_analytics.record_negative_event(node_id, lat, lon):
             state.bump_counter("fov_neg_events")
@@ -307,6 +344,45 @@ def _handles_published(published: dict) -> dict:
     return {**published, "nodes": {ref: {**entry, "node_ref": ref} for ref, entry in nodes.items()}}
 
 
+def _synthetic_verdict(node_id: str, connected: dict):
+    """Whether a node is synthetic, by core.state.node_world's rule, on a snapshot of connected_nodes.
+
+    The handshake's verdict while the node is connected, else its id's prefix.
+    Over the connected nodes that carry a verdict it is the real-only
+    membership test turned round. They part where that test has nothing to go
+    on and leaves the node out: one not connected, which is judged here by its
+    prefix rather than treated as simulated.
+    """
+    return connected.get(node_id, {}).get("is_synthetic", is_synthetic_node(node_id))
+
+
+def without_synthetic_nodes(published: dict, known_ids: Iterable[str], connected: dict) -> dict:
+    """A public_analytics payload that names no synthetic node, as it names no private one.
+
+    `known_ids` and `connected` are where the synthetic nodes are looked for:
+    the fleet the payload was built from and a snapshot of connected_nodes.
+
+    The same walk and rules (services/node_refs.py): a pair overlap naming one
+    goes, it leaves the blocked list, and a penalty quoting it reads
+    "[unpublished node]". Entry by entry, as public_analytics walks them, so
+    that whatever names one as a whole value takes only its own entry with it.
+
+    Matched on the names the payload already uses: a synthetic node publishes
+    as its own id, and one only its handshake calls synthetic as its ref. With
+    no synthetic node the payload is handed back as it was.
+    """
+    synthetic = (nid for nid in {*known_ids, *connected} if _synthetic_verdict(nid, connected))
+    names = {name for nid in synthetic for name in (nid, owner_identity(nid)) if name}
+    if not names:
+        return published
+    nodes = public_records(({ref: entry} for ref, entry in published["nodes"].items()), names, names)
+    cross = public_records([published["cross_node"]], names, names)
+    return {
+        "nodes": {ref: entry for kept in nodes for ref, entry in kept.items()},
+        "cross_node": cross[0] if cross else {},
+    }
+
+
 def _public_location_block(node_id: str, cfg: dict) -> dict:
     """The ``location`` block of /api/radar/nodes, safe for a public client.
 
@@ -333,8 +409,6 @@ def _public_location_block(node_id: str, cfg: dict) -> dict:
 
 def _refresh_analytics_and_nodes():
     """Heavy work: recompute analytics, nodes, and overlaps → store as bytes."""
-    from services.tcp_handler import is_synthetic_node
-
     # Co-located receivers share one fuzz offset, and the pairs that ALMOST
     # qualify — one site whose two configurations disagree by a few metres — are
     # published as two independent samples of that site.  Nothing else would
@@ -378,10 +452,7 @@ def _refresh_analytics_and_nodes():
         _connected_snapshot = dict(state.connected_nodes)
     real_node_ids = {nid for nid, info in _connected_snapshot.items() if not info.get("is_synthetic", True)}
     _summaries = {
-        nid: {
-            **summary,
-            "is_synthetic": _connected_snapshot.get(nid, {}).get("is_synthetic", is_synthetic_node(nid)),
-        }
+        nid: {**summary, "is_synthetic": _synthetic_verdict(nid, _connected_snapshot)}
         for nid, summary in _summaries.items()
     }
 
@@ -393,11 +464,14 @@ def _refresh_analytics_and_nodes():
     # Intersect first, publish second.  real_node_ids comes from
     # state.connected_nodes, which is keyed on node_id, so an intersection
     # against the ref-keyed map would match nothing and empty the variant.
+    # Nor does it name one: cross_node is the whole fleet's, so its pairs, its
+    # blocked list and a real node's penalty would still quote the simulated
+    # neighbours the listing leaves out.
     analytics_real_data = _handles_published(
-        public_analytics(
-            {k: v for k, v in _summaries.items() if k in real_node_ids},
-            _cross_node,
+        without_synthetic_nodes(
+            public_analytics({k: v for k, v in _summaries.items() if k in real_node_ids}, _cross_node, _fleet),
             _fleet,
+            _connected_snapshot,
         )
     )
     state.latest_analytics_real_bytes = orjson.dumps(analytics_real_data, option=orjson.OPT_SERIALIZE_NUMPY)
@@ -406,7 +480,7 @@ def _refresh_analytics_and_nodes():
     with state.connected_nodes_lock:
         _nodes_snapshot = list(state.connected_nodes.items())
     # /api/radar/nodes is unauthenticated and this block is the whole of it:
-    # name, peer, RF config and a location.  A private node is omitted from the
+    # name, RF config and a location.  A private node is omitted from the
     # map entirely rather than listed with its location blanked — an entry that
     # says "a node exists here, details withheld" is still a disclosure, and the
     # counts below are taken from the same filtered snapshot so the totals do
@@ -425,7 +499,7 @@ def _refresh_analytics_and_nodes():
     # from this same list, stay consistent with what is listed.
     _private = private_node_ids()
     _published_nodes = [
-        (ref, nid, info) for nid, info in _nodes_snapshot if nid not in _private and (ref := public_identity(nid))
+        (ref, nid, info) for nid, info in _nodes_snapshot if (ref := published_identity(nid, _private)) is not None
     ]
     # The v1 config schema carries no `name` and forbids extra keys, but
     # canonical_config passes unknown keys through unvalidated, so a node
@@ -434,6 +508,9 @@ def _refresh_analytics_and_nodes():
     # public_analytics takes the unfiltered fleet: a connected node with no row
     # is still a node whose id must not appear in someone else's name.
     _fleet_ids = {nid for nid, _ in _nodes_snapshot}
+    # `peer` stays in connected_nodes, where the bulk route reads it to tell
+    # the nodes it created (routes/radar.py), and is not published: for a node
+    # on the TCP protocol it is the address the connection came from.
     nodes_data = {
         "nodes": {
             ref: {
@@ -442,7 +519,6 @@ def _refresh_analytics_and_nodes():
                 "name": public_name(info.get("config", {}).get("name"), ref, _fleet_ids),
                 "config_hash": info.get("config_hash"),
                 "last_heartbeat": info.get("last_heartbeat"),
-                "peer": info.get("peer"),
                 "is_synthetic": info.get("is_synthetic", is_synthetic_node(nid)),
                 "capabilities": info.get("capabilities", {}),
                 "frequency": carrier_hz(info.get("config", {})),
@@ -462,11 +538,13 @@ def _refresh_analytics_and_nodes():
     state.latest_nodes_bytes = orjson.dumps(nodes_data, option=orjson.OPT_SERIALIZE_NUMPY)
 
     # Overlaps: only include zones with actual overlap to keep payload small.
-    # A zone names both of its nodes, so it survives only if both resolve: half
-    # a pair describes a baseline between a known node and an unnamed one.
+    # A zone names both of its nodes, so it survives only if both resolve and
+    # neither is private: half a pair describes a baseline between a known node
+    # and an unnamed one.  Same _private as the node listing above, so the two
+    # payloads leave out the same nodes.
     _overlaps = []
     for _z in state.node_associator.get_overlap_summary():
-        if not _z["has_overlap"]:
+        if not _z["has_overlap"] or _z["node_a"] in _private or _z["node_b"] in _private:
             continue
         _a, _b = public_identity(_z["node_a"]), public_identity(_z["node_b"])
         if _a is None or _b is None:
@@ -477,7 +555,7 @@ def _refresh_analytics_and_nodes():
     _registered = list(state.node_associator.node_geometries.keys())
     overlaps_data = {
         "overlaps": _overlaps,
-        "registered_nodes": [r for r in (public_identity(n) for n in _registered) if r],
+        "registered_nodes": [r for n in _registered if (r := published_identity(n, _private)) is not None],
     }
     state.latest_overlaps_bytes = orjson.dumps(overlaps_data, option=orjson.OPT_SERIALIZE_NUMPY)
 
@@ -506,8 +584,6 @@ def _refresh_analytics_and_nodes():
     except Exception:
         logging.exception("_refresh_mlat_verification failed")
 
-    # Synthetic chain-of-custody entries for connected nodes that lack them
-    _ensure_custody_data()
     # Evict PassiveRadarPipeline instances for long-disconnected nodes to free RAM
     _evict_stale_pipelines(_nodes_snapshot)
 
@@ -1846,67 +1922,6 @@ def _refresh_mlat_verification():
         },
     }
     _publish_mlat_verification(result)
-
-
-def _ensure_custody_data():
-    """Auto-register connected nodes in chain-of-custody if they lack entries."""
-    from datetime import datetime, timezone
-
-    from retina_custody.models import NodeIdentity
-
-    now_iso = datetime.now(timezone.utc).isoformat()
-    hour_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:00:00Z")
-
-    with state.connected_nodes_lock:
-        _custody_snapshot = list(state.connected_nodes.items())
-    for nid, info in _custody_snapshot:
-        if info.get("status") == "disconnected":
-            continue
-        if nid not in state.node_identities:
-            fingerprint = hashlib.sha256(nid.encode()).hexdigest()[:16]
-            identity = NodeIdentity(
-                node_id=nid,
-                public_key_pem=f"-----SIM-KEY-{nid[-8:]}-----",
-                public_key_fingerprint=fingerprint,
-                serial_number=f"SIM-{nid[-6:]}",
-                signing_mode="software",
-                registered_at=now_iso,
-            )
-            state.node_identities[nid] = identity
-
-        if nid not in state.chain_entries:
-            state.chain_entries[nid] = []
-
-        entries = state.chain_entries[nid]
-        if len(entries) > 168:
-            state.chain_entries[nid] = entries = entries[-168:]
-        if not entries or entries[-1].get("hour_utc") != hour_utc:
-            prev_hash = entries[-1].get("entry_hash", "0" * 64) if entries else "0" * 64
-            content_hash = hashlib.sha256(f"{nid}:{hour_utc}".encode()).hexdigest()
-            entry_hash = hashlib.sha256(f"{prev_hash}:{content_hash}".encode()).hexdigest()
-            entries.append(
-                {
-                    "node_id": nid,
-                    "hour_utc": hour_utc,
-                    "prev_hash": prev_hash,
-                    "content_hash": content_hash,
-                    "entry_hash": entry_hash,
-                    "_verified": True,
-                    "_received_at": now_iso,
-                }
-            )
-
-        if nid not in state.iq_commitments:
-            state.iq_commitments[nid] = []
-        if not state.iq_commitments[nid]:
-            state.iq_commitments[nid].append(
-                {
-                    "node_id": nid,
-                    "capture_id": f"iq-{nid[-8:]}-001",
-                    "sha256": hashlib.sha256(f"iq:{nid}".encode()).hexdigest(),
-                    "_received_at": now_iso,
-                }
-            )
 
 
 def _evict_stale_pipelines(nodes_snapshot: list):

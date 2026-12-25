@@ -1,20 +1,29 @@
-"""Radar pipeline endpoints: receiver/aircraft JSON, detections, nodes, status."""
+"""Radar pipeline endpoints: receiver/aircraft JSON, detections, nodes, status, leaderboard."""
 
 import asyncio
+import concurrent.futures
 import logging
+import math
 import os
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Header, HTTPException, Request
+import orjson
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from config.constants import RATE_BUCKETS_MAX_IPS
 from core import state
+from core.data_access import Principal, require_data_access
+from core.radar_key import radar_key_admits
+from core.users import get_optional_user
 from pipeline.passive_radar import PassiveRadarPipeline
+from routes.archive_common import parse_bbox
 from routes.node_schemas import NodeRef
-from services import node_refs, node_registration
+from routes.output import once_per_source
+from services import node_refs, node_registration, performance_store, performance_views, publication, viewport
+from services.client_source import client_source
 from services.node_config import canonical_config
 from services.node_pipeline import config_hash
 from services.public_location import public_latlon
@@ -51,13 +60,6 @@ class BulkDetectionRequest(BaseModel):
 
 
 RADAR_API_KEY = os.getenv("RADAR_API_KEY", "")
-_RETINA_ENV = os.getenv("RETINA_ENV", "").lower()
-if not RADAR_API_KEY:
-    _msg = "RADAR_API_KEY is not set — detection/custody endpoints have no API key protection"
-    if _RETINA_ENV not in ("dev", "test"):
-        logging.error(_msg)  # loud in production/staging, doesn't crash the server
-    else:
-        logging.warning(_msg)
 _RATE_LIMIT = int(os.getenv("RADAR_RATE_LIMIT", "60"))
 _RATE_WINDOW = int(os.getenv("RADAR_RATE_WINDOW", "60"))
 
@@ -98,14 +100,26 @@ async def tar1090_receiver():
 
 
 @router.get("/api/radar/data/aircraft.json")
-async def tar1090_aircraft():
-    return Response(content=state.latest_aircraft_json_bytes, media_type="application/json")
+async def tar1090_aircraft(principal: Principal = Depends(require_data_access)):
+    # The whole network's feed: the synthetic fleet for internal access alone,
+    # and for anyone else the real-only frame of the same flush.
+    feed = state.latest_aircraft_json_bytes if principal.internal else state.latest_real_aircraft_json_bytes
+    return Response(content=feed, media_type="application/json")
 
 
 @router.get("/api/radar/data/aircraft-live.json")
-async def tar1090_aircraft_live():
-    """Real-node-only aircraft data for app.retina.fm HTTP polling fallback."""
-    return Response(content=state.latest_real_aircraft_json_bytes, media_type="application/json")
+async def tar1090_aircraft_live(
+    bbox: str = Query(
+        ...,
+        description="south,west,north,east; west > east crosses the antimeridian. A box longer than "
+        "MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.",
+    ),
+):
+    """Real-node-only aircraft data for app.retina.fm HTTP polling fallback.
+
+    The frame /ws/aircraft/live sends for the same box (services/viewport.py).
+    """
+    return Response(content=viewport.frame(parse_bbox(bbox)), media_type="application/json")
 
 
 @router.post("/api/radar/detections")
@@ -114,14 +128,10 @@ async def ingest_detections(
     body: DetectionRequest,
     x_api_key: str = Header(default="", alias="X-API-Key"),
 ):
-    if RADAR_API_KEY and x_api_key != RADAR_API_KEY:
+    if not radar_key_admits(RADAR_API_KEY, x_api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
     if not (RADAR_API_KEY and x_api_key == RADAR_API_KEY):
-        client_ip = (
-            request.headers.get("CF-Connecting-IP")
-            or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or (request.client.host if request.client else "unknown")
-        )
+        client_ip = client_source(request)
         _check_rate_limit(client_ip)
 
     node_id = body.node_id
@@ -190,7 +200,7 @@ async def ingest_detections_bulk(
     body: BulkDetectionRequest,
     x_api_key: str = Header(default="", alias="X-API-Key"),
 ):
-    if RADAR_API_KEY and x_api_key != RADAR_API_KEY:
+    if not radar_key_admits(RADAR_API_KEY, x_api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
 
     registered = 0
@@ -265,10 +275,10 @@ async def ingest_detections_bulk(
 
 
 @router.get("/api/radar/status")
-async def radar_status():
-    # Unauthenticated, and the config block quotes the default pipeline's
-    # receiver — so it quotes the published coordinate, like every other
-    # public surface.  Not in the original privacy sweep's list of sites; it
+async def radar_status(principal: Principal = Depends(require_data_access)):
+    # Served beyond the owners, and the config block quotes the default
+    # pipeline's receiver — so it quotes the published coordinate, like every
+    # other public surface.  Not in the original privacy sweep's list of sites; it
     # is the same disclosure by the same route class, and nothing reads it.
     #
     # This route names exactly one node — the process-wide default pipeline,
@@ -278,7 +288,12 @@ async def radar_status():
     # node that registered private must not have that node's coordinate quoted
     # here, published or otherwise; the block is served with nulls instead of
     # omitted, so a client parsing it still finds the keys it expects.
-    if is_private(_default_pipeline.config.get("node_id")):
+    #
+    # A synthetic node is withheld the same way from anyone but internal
+    # access. The default pipeline has no registry row, so its id is all
+    # there is to tell one by. The counts are process-wide and name no node.
+    _node_id = _default_pipeline.config.get("node_id")
+    if is_private(_node_id) or (not principal.internal and is_synthetic_node(_node_id or "")):
         _rx_lat, _rx_lon = None, None
     else:
         _rx_lat, _rx_lon = public_latlon(
@@ -309,5 +324,267 @@ async def radar_status():
 
 
 @router.get("/api/radar/nodes")
-async def radar_nodes():
-    return Response(content=state.latest_nodes_bytes, media_type="application/json")
+async def radar_nodes(principal: Principal = Depends(require_data_access)):
+    listing = state.latest_nodes_bytes if principal.internal else _real_nodes(state.latest_nodes_bytes)
+    return Response(content=listing, media_type="application/json")
+
+
+@once_per_source
+def _real_nodes(source: bytes) -> bytes:
+    """The node listing cut to its real entries, counted as the refresh counts.
+
+    Each entry says whether it is synthetic, from the connected fleet the
+    listing was built from (services/tasks/analytics_refresh.py), so the cut
+    and the listing agree. An entry that does not say is not kept.
+    """
+    nodes = {
+        ref: entry for ref, entry in orjson.loads(source).get("nodes", {}).items() if entry.get("is_synthetic") is False
+    }
+    return orjson.dumps(
+        {
+            "nodes": nodes,
+            "connected": sum(1 for entry in nodes.values() if entry.get("status") not in ("disconnected",)),
+            "total": len(nodes),
+            "synthetic": 0,
+        }
+    )
+
+
+# ── Leaderboard ───────────────────────────────────────────────────────────────
+
+
+class PublicLeaderboardRow(BaseModel):
+    """One leaderboard row as published to anyone, session or none.
+
+    Keyed on node_ref and carrying only the per-ref metrics
+    /api/radar/analytics already publishes and the headline figures of the
+    node's performance file, so it stands on the publication side of D16. A
+    field declared here is published by that act; node_id in particular would
+    let this feed and /api/radar/analytics be joined and recover the mapping
+    the boundary exists to withhold.
+
+    `extra="forbid"` makes a stray keyword at construction an error, which on
+    this route is a 500 that publishes nothing rather than a field that
+    quietly does or does not go out.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    node_ref: str
+    name: str
+    # Once the board ranks on system constants, None for a node it can't rank,
+    # and rank_status says why. A ranked row's rank_status is None, as every
+    # row's is until then.
+    rank: int | None
+    rank_status: str | None
+    system_constant_db: float | None
+    system_constant_sigma_db: float | None
+    system_constant_bound: str | None
+    # The narrowbody entries of the file's per-class maps.
+    range_50pct_km: float | None
+    range_50pct_bound: str | None
+    detections: int
+    frames: int
+    tracks: int
+    # Share of the last week's minutes the node delivered in; None until a
+    # whole minute has been measured.
+    availability_7d: float | None
+    avg_snr: float
+    trust_score: float
+    reputation: float
+    online: bool
+
+
+class SignedInLeaderboardRow(PublicLeaderboardRow):
+    """A row with the per-node miss counts, for a caller with a session.
+
+    These come from state.latest_missed_detections rather than from the
+    published analytics snapshot, and nothing else serves them per node
+    without one: /health reduces the same global to a fleet-wide average
+    precisely so the breakdown stays off an unauthenticated endpoint.
+    """
+
+    in_range: int
+    detected_in_range: int
+    missed: int
+    miss_rate: float
+
+
+class Leaderboard[LeaderboardRow: PublicLeaderboardRow](BaseModel):
+    """Parametrised by row class because pydantic serialises a field by its
+    declared type: `Leaderboard[PublicLeaderboardRow]` sends only the public
+    fields whatever rows it holds, and would strip a signed-in caller's miss
+    counts in the same way."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leaderboard: list[LeaderboardRow]
+    total: int
+
+
+# The cold-start recomputation below runs off the event loop on its own
+# executor, so it never competes with the default thread pool used by frame
+# processors. One worker is enough: the coalescing below never has more than
+# one call in flight.
+_leaderboard_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="leaderboard")
+
+# Shared by every leaderboard request during the cold-start gap (see
+# radar_leaderboard() below): a burst of concurrent anonymous callers submits
+# one work item to _leaderboard_executor rather than one each.
+# get_all_summaries() already caches its own result, so this needs no
+# freshness window of its own, unlike services.infrastructure.snapshot()'s
+# lock-plus-TTL-cache single-flight — only the one in-flight call to avoid
+# duplicating.
+_cold_start_summaries_task: asyncio.Future | None = None
+
+
+def _reset_for_tests() -> None:
+    """Drop the in-flight task reference.
+
+    The happy path is self-clearing (a completed future is always replaced),
+    but a test that fails mid-await can leave this pending across its closed
+    event loop; the next test to touch it would then hit a confusing "Future
+    attached to a different loop" error that masks the original failure.
+    """
+    global _cold_start_summaries_task
+    _cold_start_summaries_task = None
+
+
+def _consume_result(future: asyncio.Future) -> None:
+    """Mark an abandoned Future's exception as read, so asyncio does not log
+    it as never retrieved (services.tasks.executor guards the same way)."""
+    if not future.cancelled():
+        future.exception()
+
+
+async def _cold_start_summaries() -> dict:
+    """The raw {node_id: summary} map, coalesced across concurrent callers."""
+    global _cold_start_summaries_task
+    # No lock: nothing awaits between the check and the assignment, so the
+    # single-threaded event loop makes this atomic.
+    if _cold_start_summaries_task is None or _cold_start_summaries_task.done():
+        loop = asyncio.get_running_loop()
+        _cold_start_summaries_task = loop.run_in_executor(_leaderboard_executor, state.node_analytics.get_all_summaries)
+        _cold_start_summaries_task.add_done_callback(_consume_result)
+    # Shielded: an unshielded await lets one caller's cancellation (a client
+    # disconnect) cancel this shared Future, handing CancelledError to every
+    # other caller sharing it.
+    return await asyncio.shield(_cold_start_summaries_task)
+
+
+_NO_FIGURES = dict.fromkeys(
+    ("system_constant_db", "system_constant_sigma_db", "system_constant_bound", "range_50pct_km", "range_50pct_bound")
+)
+
+
+def _standing(node_id: str, place: int, ranks: dict[str, int]) -> dict:
+    """A row's rank, its reason and its figures, as PublicLeaderboardRow fields.
+
+    With `ranks` empty, as it is until a file that can take a place reads claims,
+    no node on the board has a place, and the row keeps its `place` among the
+    detections and shows nothing of any file it has, its reason included.
+    """
+    if not ranks:
+        return {"rank": place, "rank_status": None, **_NO_FIGURES}
+    doc = performance_store.get(node_id)
+    if doc is None:
+        # The job leaves out ids with a synthetic prefix, and the handshake
+        # alone marks a sim node with a plain id, so either one says it.
+        synthetic = is_synthetic_node(node_id) or state.node_world(node_id) == "sim"
+        return {"rank": None, "rank_status": "synthetic" if synthetic else "no_opportunities", **_NO_FIGURES}
+    range_km = (doc.get("range_50pct_km") or {}).get("narrowbody")
+    return {
+        "rank": ranks.get(node_id),
+        "rank_status": doc["rank_status"],
+        "system_constant_db": doc.get("system_constant_db"),
+        "system_constant_sigma_db": doc.get("system_constant_sigma_db"),
+        "system_constant_bound": doc.get("system_constant_bound"),
+        # Walked out over 5 km rings, so a tenth of a kilometre is as fine as the public figure goes.
+        "range_50pct_km": None if range_km is None else round(range_km, 1),
+        "range_50pct_bound": (doc.get("range_50pct_bound") or {}).get("narrowbody"),
+    }
+
+
+@router.get("/api/radar/leaderboard")
+async def radar_leaderboard(caller=Depends(get_optional_user)):
+    """Rankings by system constant once a file that can take a place reads claims, open to anyone.
+
+    Ranked rows come first, whichever numerator their files read, an "at least"
+    figure on its number. Then every other node by detections, with a null
+    `rank` and a `rank_status` saying why. Until that first file, every row
+    ranks by detections, with `rank_status` and the figures null.
+
+    A caller with no session gets PublicLeaderboardRow, which is what lets the
+    dashboard's /leaderboard render to a visitor; one with a session gets
+    SignedInLeaderboardRow. An owner's nodes are ranked, and withheld, exactly
+    as anyone else's. A node with no registry row here, as a mirrored one has,
+    reads its ref for a name to anyone but an administrator, unless its id
+    marks it synthetic.
+
+    No response_model: one would filter every caller's rows to the same
+    shape. The row class is chosen per caller below and every field is passed
+    by name, so what leaves is exactly what that class declares.
+    """
+    # Use the pre-computed analytics snapshot (refreshed every 30 s by the
+    # background task) to avoid holding the analytics lock in this handler.
+    rows = performance_views.snapshot_rows()
+    if not rows:
+        # Fall back to live computation only if the snapshot is empty, which is
+        # every process start until the first refresh.  Keyed on node_id, so it
+        # has to pass both halves of the boundary the snapshot has already been
+        # through: public_summaries drops a node that withheld its location,
+        # and public_identity leaves out one with no handle rather than naming
+        # it.  The second does not imply the first — it asks whether a node has
+        # a registry ref, not whether it consented to being published.
+        live = await _cold_start_summaries()
+        published = publication.public_summaries(live)
+        rows = [(ref, nid, s) for nid, s in published.items() if (ref := node_refs.public_identity(nid))]
+
+    with state.connected_nodes_lock:
+        connected = dict(state.connected_nodes)
+    rows.sort(key=lambda row: row[2].get("metrics", {}).get("total_detections", 0), reverse=True)
+    ranks = performance_views.ranks({node_id for _, node_id, _ in rows})
+    # Stable, so rows without a rank keep their detection order, behind the
+    # ranked ones or, with no ranks at all, as the whole board.
+    rows.sort(key=lambda row: ranks.get(row[1], math.inf))
+    # The test require_admin applies: an Access identity, or the bypass's anonymous admin.
+    admin = caller is not None and caller.get("role") == "admin"
+    entries: list[PublicLeaderboardRow] = []
+    for place, (node_ref, node_id, s) in enumerate(rows, start=1):
+        m = s.get("metrics", {})
+        node = connected.get(node_id, {})
+        name = node.get("config", {}).get("name")
+        if not (admin or node_refs.ref_for(node_id) or is_synthetic_node(node_id)):
+            # No row here, so the node was mirrored to us and whether its owner
+            # publishes its name is decided where its registry lives. Anyone but
+            # an administrator reads its ref, signed in or not. A synthetic node
+            # never has a row and keeps its name.
+            name = None
+        row = PublicLeaderboardRow(
+            node_ref=node_ref,
+            # public_name hands back the ref itself in place of a name it will
+            # not publish, so the fallback here only narrows the type.
+            name=node_refs.public_name(name, node_ref, connected.keys()) or node_ref,
+            **_standing(node_id, place, ranks),
+            detections=m.get("total_detections", 0),
+            frames=m.get("total_frames", 0),
+            tracks=m.get("total_tracks", 0),
+            availability_7d=m.get("availability_7d"),
+            avg_snr=m.get("avg_snr", 0),
+            trust_score=s.get("trust", {}).get("trust_score", 0),
+            reputation=s.get("reputation", {}).get("reputation", 0),
+            online=node.get("status") not in ("disconnected", None),
+        )
+        if caller is not None:
+            miss = state.latest_missed_detections.get(node_id, {})
+            # The spread is bounded by PublicLeaderboardRow's declared fields.
+            row = SignedInLeaderboardRow(
+                **row.model_dump(),
+                in_range=miss.get("in_range", 0),
+                detected_in_range=miss.get("detected", 0),
+                missed=miss.get("missed", 0),
+                miss_rate=miss.get("miss_rate", 0.0),
+            )
+        entries.append(row)
+    row_class = PublicLeaderboardRow if caller is None else SignedInLeaderboardRow
+    return Leaderboard[row_class](leaderboard=entries, total=len(entries))

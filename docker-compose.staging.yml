@@ -28,19 +28,27 @@ services:
     # mirror) and runs no fleet that would reach it over the compose network
     # either. Verified with `ss`: zero established connections on it.
     # Publishing it was therefore pure exposure —
-    # and worse than it looks, because RETINA_ENV=test silences the missing
-    # RADAR_NODE_TOKEN warning, so anything on the internet could have registered
-    # itself as a node here. Production keeps 3012; that is where real nodes land.
+    # and worse than it looked while this box ran RETINA_ENV=test, which
+    # silenced the missing-RADAR_NODE_TOKEN warning, so anything on the internet
+    # could have registered itself as a node here. Production keeps 3012; that
+    # is where real nodes land.
     ports: !override
       - "80:80"
       - "443:443"
     environment:
-      # Still `test` rather than `staging` during the build-out, which relaxes
-      # three backend guards: JWT_SECRET stops being required, and the
-      # missing-key warnings in radar.py and tcp_handler.py downgrade. Tracked
-      # in ClickUp 86cb1emcx; revert to the real environment name there, not
-      # here.
-      - RETINA_ENV=test
+      # The real name. Through the build-out this box ran `test` (ClickUp
+      # 86cb1emcx), which relaxes two backend guards; naming it `staging`
+      # turns them back on: JWT_SECRET is required at boot (deploy/start.sh,
+      # core/users.py) and the host's backend/.env carries one; and
+      # tcp_handler.py warns once at boot that RADAR_NODE_TOKEN is unset, which
+      # is the one visible change and is moot while 3012 is not published here
+      # (ports above). RADAR_API_KEY is required under either name, and the key
+      # is set (production's detection and registry mirrors are keyed on it).
+      # The anonymous-admin bypass is its own flag and does not read this.
+      # Production's registry push (routes/registry_sync.py) lands on `test`,
+      # `staging` and `dev` alike. The test droplet still runs `test`
+      # (docker-compose.test.yml).
+      - RETINA_ENV=staging
       # This environment's Access application, on staging-admin.retina.fm.
       - CF_ACCESS_AUD=e81258e72360b51069e64c82ca9762b52556898d8096b20873833ff50f7eb66e
       # The E2E suite's node ids. The server retires them once quiet, and force
@@ -54,13 +62,25 @@ services:
       # console has no /sim page, exactly as on production. The test droplet is
       # the one environment that sets it (docker-compose.test.yml).
       #
-      # The adsb-service claim fallback, in shadow, exactly as production runs
-      # it; see docker-compose.prod.yml.
+      # The adsb-service claim fallback, exactly as production runs it; see
+      # docker-compose.prod.yml.
       - ADSB_FALLBACK_ENABLED=1
-      - KNOWN_LANE_MODE=shadow
+      # The known lane BINDS here, as on production. Shadow was the measuring
+      # stage: the lane claimed, calibrated and solved but published nothing.
+      # On production, 2026-10-01, the drawn single-node arcs sat a median
+      # 1.49 km (p95 31.5 km) from the aircraft while the lane's withheld
+      # truth_match solves measured 0.49 km (p95 1.72 km); since #671 a solve
+      # whose loci barely cross is withheld too. Staging rehearsed the switch
+      # on production's mirrored real nodes before docker-compose.prod.yml
+      # followed. Binding is lane-wide: it also draws claims the fallback made
+      # from adsb-service fixes (adsb_single_node / adsb_multi_node) for nodes
+      # that send no ADS-B of their own.
+      - KNOWN_LANE_MODE=binding
       # Labels alerts, and a variable of its own rather than a reading of
-      # RETINA_ENV above: this box names itself `staging` in an alert while still
-      # running the `test` guards. See services/alerting.py.
+      # RETINA_ENV above, even though the two now agree here: RETINA_ENV picks
+      # which guards apply and moves with a guard decision, as it did through
+      # the build-out, while this label must only ever say which box spoke.
+      # See services/alerting.py.
       - ALERT_ENVIRONMENT=staging
       # The same two settings at the same values as production; see
       # docker-compose.prod.yml for what they do and why the cooldown sits here.
@@ -84,6 +104,18 @@ services:
       # The only host-naming part of the CSP. wss://*.retina.fm already covers
       # both environments, so only the two explicit origins vary.
       - CSP_CONNECT_SRC=https://staging-api.retina.fm https://staging-admin.retina.fm wss://*.retina.fm
+      # Same as docker-compose.test.yml
+      - SOLVER_ALT_MODE=free
+      # Same as docker-compose.test.yml
+      - NODE_FRAME_MIN_INTERVAL_S=0.5
+      # Same as docker-compose.test.yml
+      - TRACK_MAX_STALE_S=8
+      # Same as docker-compose.test.yml
+      - DARK_FOLLOW_MODE=binding
+      # Same as docker-compose.test.yml
+      - DARK_FOLLOW_MIN_SOLVES=2
+      # Same as docker-compose.test.yml
+      - TRACKER_PROCESS_NOISE_DOPPLER=20
     # Sized to the droplet, which is the point of an overlay: 4 cores and 7941 MB
     # with NO swap, under 2 GB of it in use at rest, containers included. Limits are
     # ceilings rather than reservations so nothing fails at boot, which means the

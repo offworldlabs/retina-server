@@ -89,18 +89,18 @@ def save_snapshot() -> None:
     size = os.path.getsize(_SNAPSHOT_PATH)
     logging.info("State snapshot saved (%d bytes, sha256=%s)", size, checksum[:12])
 
-    # Replicate to R2 for durability across container recreates
-    from services.r2_client import is_enabled as r2_enabled
-    from services.r2_client import upload_file
+    # Replicate to the object store for durability across container recreates
+    from services.object_store import is_enabled as store_enabled
+    from services.object_store import upload_file
 
-    if r2_enabled():
+    if store_enabled():
         if upload_file("snapshots/state_snapshot.json", _SNAPSHOT_PATH):
-            logging.info("State snapshot replicated to R2")
+            logging.info("State snapshot replicated to the object store")
         else:
-            logging.warning("State snapshot R2 replication failed")
+            logging.warning("State snapshot replication to the object store failed")
             send_alert(
-                "r2_replication_failed",
-                "State snapshot R2 replication failed — backup is stale",
+                "object_store_replication_failed",
+                "State snapshot replication to the object store failed — backup is stale",
                 {},
             )
 
@@ -175,13 +175,85 @@ def _restore_simulation_config(snap: dict) -> None:
     logging.info("Simulation config restored from snapshot: %s", restored)
 
 
+# The analytics refresh used to fabricate custody data for every connected node
+# (`_ensure_custody_data`, removed with the move to windowed entries).  Snapshots
+# written before then still carry it, and nothing else would ever clear it.
+_SEEDED_KEY_PREFIX = "-----SIM-KEY-"
+
+
+def _is_seeded_identity(ident_data: dict) -> bool:
+    """A placeholder the seeder registered in place of a PEM key."""
+    pem = ident_data.get("public_key_pem")
+    return isinstance(pem, str) and pem.startswith(_SEEDED_KEY_PREFIX)
+
+
+def _is_hourly_row(node_id: str, row: object) -> bool:
+    """A row of the hourly chain, which nothing sends any more.
+
+    On a deployed server the seeder wrote them all, `_verified` stamp
+    included: neither field nodes nor the simulated fleet ever sent custody
+    entries, and a windowed chain cannot link to these rows.
+    """
+    return not isinstance(row, dict) or "window_end" not in row
+
+
+def _is_seeded_iq_commitment(node_id: str, row: object) -> bool:
+    """The one commitment the seeder stamped per node, over a hash of the node id."""
+    return (
+        isinstance(row, dict)
+        and row.get("capture_id") == f"iq-{node_id[-8:]}-001"
+        and row.get("sha256") == hashlib.sha256(f"iq:{node_id}".encode()).hexdigest()
+    )
+
+
+def _drop_rows(by_node: dict, is_seeded) -> tuple[dict, int]:
+    """`by_node` without the rows `is_seeded` picks, and how many were dropped.
+
+    A node left with no rows goes too, as the seeder created its list; a node
+    whose list was already empty is kept as it was.
+    """
+    kept: dict = {}
+    dropped = 0
+    for nid, rows in by_node.items():
+        real = [row for row in rows if not is_seeded(nid, row)]
+        dropped += len(rows) - len(real)
+        if real or not rows:
+            kept[nid] = real
+    return kept, dropped
+
+
+def _restore_custody(snap: dict) -> None:
+    """Restore chain entries, node identities and IQ commitments, minus seeded ones."""
+    from retina_custody.models import NodeIdentity
+
+    chains, rows_dropped = _drop_rows(snap.get("chain_entries", {}), _is_hourly_row)
+    state.chain_entries.update(chains)
+
+    identities_dropped = 0
+    for nid, ident_data in snap.get("node_identities", {}).items():
+        if _is_seeded_identity(ident_data):
+            identities_dropped += 1
+            continue
+        state.node_identities[nid] = NodeIdentity.from_dict(ident_data)
+
+    commitments, commitments_dropped = _drop_rows(snap.get("iq_commitments", {}), _is_seeded_iq_commitment)
+    state.iq_commitments.update(commitments)
+
+    if identities_dropped or rows_dropped or commitments_dropped:
+        logging.info(
+            "Dropped seeded custody data from the snapshot: %d identities, %d hourly chain rows, %d IQ commitments",
+            identities_dropped,
+            rows_dropped,
+            commitments_dropped,
+        )
+
+
 def restore_snapshot() -> bool:
     """Load state from disk snapshot. Returns True if restored, False if no snapshot found."""
     from retina_analytics.availability import MinuteRing
     from retina_analytics.metrics import NodeMetrics
     from retina_analytics.reputation import NodeReputation
     from retina_analytics.trust import AdsReportEntry, TrustScoreState
-    from retina_custody.models import NodeIdentity
 
     snap = None
 
@@ -208,7 +280,7 @@ def restore_snapshot() -> bool:
                 # Legacy schema 1: bare payload with a .sha256 side file that
                 # was written non-atomically — verify when present, but a
                 # mismatch here may be the old crash window rather than
-                # corruption, so log loudly and still refuse (the R2 fallback
+                # corruption, so log loudly and still refuse (the object store fallback
                 # below gets a chance).
                 sha_path = _SNAPSHOT_PATH + ".sha256"
                 if os.path.exists(sha_path):
@@ -227,33 +299,33 @@ def restore_snapshot() -> bool:
         except Exception:
             logging.exception("Failed to read local state snapshot")
 
-    # Fall back to R2 if local snapshot is missing or corrupt
+    # Fall back to the object store if local snapshot is missing or corrupt
     if snap is None:
-        from services.r2_client import download_bytes
-        from services.r2_client import is_enabled as r2_enabled
+        from services.object_store import download_bytes
+        from services.object_store import is_enabled as store_enabled
 
-        if r2_enabled():
-            logging.info("Trying R2 for state snapshot...")
+        if store_enabled():
+            logging.info("Trying the object store for state snapshot...")
             data = download_bytes("snapshots/state_snapshot.json")
             if data:
                 try:
                     snap = json.loads(data)
-                    # Schema-2 envelope replicated to R2: verify and unwrap.
+                    # Schema-2 envelope replicated to the object store: verify and unwrap.
                     if isinstance(snap, dict) and "payload" in snap and "sha256" in snap:
                         actual = hashlib.sha256(snap["payload"].encode()).hexdigest()
                         if actual != snap["sha256"]:
-                            logging.error("R2 state snapshot checksum mismatch — ignoring")
+                            logging.error("Object store state snapshot checksum mismatch — ignoring")
                             snap = None
                         else:
                             snap = json.loads(snap["payload"])
                     if snap is not None:
-                        logging.info("State snapshot loaded from R2")
+                        logging.info("State snapshot loaded from the object store")
                 except Exception:
-                    logging.exception("Failed to parse R2 state snapshot")
+                    logging.exception("Failed to parse object store state snapshot")
                     snap = None
 
     if snap is None:
-        logging.info("No state snapshot found (checked local + R2)")
+        logging.info("No state snapshot found (checked local + object store)")
         return False
 
     saved_at = snap.get("saved_at", 0)
@@ -286,15 +358,8 @@ def restore_snapshot() -> bool:
     samples_list = snap.get("accuracy_samples", [])
     state.accuracy_samples = deque(samples_list, maxlen=state.ACCURACY_MAX_SAMPLES)
 
-    # Chain entries
-    state.chain_entries.update(snap.get("chain_entries", {}))
-
-    # Node identities
-    for nid, ident_data in snap.get("node_identities", {}).items():
-        state.node_identities[nid] = NodeIdentity.from_dict(ident_data)
-
-    # IQ commitments
-    state.iq_commitments.update(snap.get("iq_commitments", {}))
+    # Chain entries, node identities and IQ commitments
+    _restore_custody(snap)
 
     # Anomaly log.  Drop retired untrusted_transponder flags: snapshots written
     # before hex demotion was removed persist them, and nothing clears that

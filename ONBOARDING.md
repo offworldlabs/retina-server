@@ -21,8 +21,8 @@ session cookie is host-only and a login has to cover all of them:
 | Surface | What it is |
 | --- | --- |
 | **map** (`/map`, where `/` opens) | Live aircraft map, the console's front page. Every deployed environment shows real radar nodes only here; the synthetic fleet, where one runs, is on the admin console at `/sim`. The `/map` default is chosen by hostname in `dashboard/src/utils/domains.ts`, and only the laptop keeps both fleets on it. |
-| **console** (the rest of `/`) | Node ownership, the node claim page, metrics. Auth required, bar the public pages such as the map and the detection archive browser at `/data`. |
-| **admin** (`admin.retina.fm`) | The same dashboard bundle with the admin route table, on a hostname of its own so a Cloudflare Access application can gate it. |
+| **console** (the rest of `/`) | Your nodes and their data, the node claim page with resend, the account page with name, sessions, address change and deletion, metrics. Auth required, bar the public pages such as the map and the detection archive browser at `/data`. |
+| **admin** (`admin.retina.fm`) | The same dashboard bundle with the admin route table, user management included, on a hostname of its own so a Cloudflare Access application can gate it. |
 
 Illuminator search is deliberately absent from that table: **tower-finder-service**
 (separate repo and container) owns the API and the UI both, and serves
@@ -54,7 +54,7 @@ the algorithms can be reused and versioned independently:
 | `retina-geolocator` | Bistatic delay/Doppler position solver (single- and multi-node, LM least-squares). |
 | `retina-tracker` | Multi-target Kalman tracker + anomaly detection. |
 | `retina-simulation` | Fleet simulator that generates synthetic radar frames for the admin console's `/sim` map and CI. |
-| `retina-custody` | Custody-protocol library. |
+| `retina-custody` | Builds a windowed hash chain on the node, one signed entry per window of detection frames. The server verifies each entry (and its frame batch when sent) on receipt and keeps the entry with its verdict. There are no per-frame signatures. |
 | `retina-analytics` | Node trust/reputation analysis. |
 
 `retina-analytics` is pinned to a commit on its `pin/tower-finder` branch rather

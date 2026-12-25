@@ -13,12 +13,18 @@ included route (a WebSocket route, a plain Starlette route, a mount) comes back
 with an empty path (fastapi#16244), so its path and methods are read from the
 `starlette_route` FastAPI serves it as. A route with no path to report fails
 loudly, so no check built on these helpers can pass over a route it never saw.
+
+`entitled_key_headers` is how a test reads a route behind the data-access gate
+(core/data_access.py) as a keyed caller rather than as internal access.
 """
 
 from typing import Any
 
 from fastapi import FastAPI
 from fastapi.routing import RouteContext, iter_route_contexts
+
+from core import users
+from services import api_keys, entitlements
 
 
 def served_routes(app: FastAPI) -> list[RouteContext]:
@@ -65,3 +71,39 @@ def _methods(route: RouteContext) -> set[str]:
     served_as = _served_as(route)
     methods = route.methods if served_as is None else getattr(served_as, "methods", None)
     return set(methods or ())
+
+
+def as_served(routes: list[Any]) -> list[Any]:
+    """`routes` as they are served, for a walk that needs more than path and methods.
+
+    A route the app holds itself comes back as it is, so a Mount can still be
+    walked into. An included route that is not an APIRoute comes back as the
+    `starlette_route` FastAPI serves it as, with the include's prefix and, for a
+    WebSocket route, its dependencies. An included APIRoute comes back as its
+    `RouteContext`, which reads the full path, methods, `dependant`, `endpoint`
+    and `tags`; `served_kind` tells it from the other kinds.
+    """
+    served = []
+    for route in routes:
+        contexts = list(iter_route_contexts([route]))
+        if len(contexts) == 1 and contexts[0].original_route is route:
+            served.append(route)
+            continue
+        served += [_served_as(context) or context for context in contexts]
+    return served
+
+
+def served_kind(route: Any) -> type:
+    """The class of the route as declared, whichever form `as_served` gave it in."""
+    return type(getattr(route, "original_route", route))
+
+
+async def entitled_key_headers(email: str) -> dict[str, str]:
+    """Headers sending a new key of `email`'s account, made if need be and granted customer access.
+
+    A key decides alone (core/data_access.py), whatever the anonymous-admin bypass says.
+    """
+    user = await users.get_or_create_magic_link_user(email)
+    await entitlements.grant_customer(str(user.id))
+    _, key = await api_keys.create_key(str(user.id), "tests")
+    return {"x-apikey": key}

@@ -1,10 +1,15 @@
 import { useState } from "react";
 import { api } from "../../api/client";
-import { DataTable } from "../../components/DataTable";
+import { DataTable, type ColumnHint } from "../../components/DataTable";
 import { FetchNotice, Notice, nothingLoaded } from "../../components/Notice";
 import { useFetch } from "../../hooks/usePolling";
 import type { PolledRadar, PolledRadarListing, PolledRadarTrust } from "../../types";
 import { ConnectRadar } from "./ConnectRadar";
+
+// The last column is the buttons, which the card gives a line of their own.
+const HINTS: (ColumnHint | undefined)[] = [
+  "title", "primary", "primary", "primary", "secondary", "primary", "secondary", undefined,
+];
 
 const TRUST_LABEL: Record<PolledRadarTrust, string> = {
   probation: "On probation",
@@ -16,13 +21,20 @@ const DECISION_LABEL: Record<string, string> = {
   graduated: "Graduated",
   returned_to_probation: "Returned to probation",
   removed: "Removed",
+  retuned: "Retuned",
 };
+
+function decidedBy(actor: string): string {
+  if (actor.startsWith("admin:")) return actor.slice("admin:".length);
+  if (actor === "poller") return "the radar";
+  // Any other actor is the owner's account id.
+  return "its owner";
+}
 
 function lastDecision(radar: PolledRadar): string {
   const event = radar.events[0];
   if (!event) return "—";
-  // Any other actor is the owner's account id.
-  const who = event.actor.startsWith("admin:") ? event.actor.slice("admin:".length) : "its owner";
+  const who = decidedBy(event.actor);
   const epoch = event.epoch === null ? "" : ` at epoch ${event.epoch}`;
   return `${DECISION_LABEL[event.kind] ?? event.kind} by ${who}${epoch}, ${new Date(event.at).toLocaleString()}`;
 }
@@ -95,6 +107,7 @@ export function PolledRadars() {
         {!nothingLoaded(polled) && (
           <DataTable
             headers={["Node ID", "Address", "Owner", "Liveness", "Epoch", "Trust", "Last decision", ""]}
+            hints={HINTS}
             count={radars.length}
             empty="No polled radars are registered"
             loading={polled.loading}
@@ -123,7 +136,7 @@ export function PolledRadars() {
                     </span>
                   </td>
                   <td>{lastDecision(radar)}</td>
-                  <td>
+                  <td data-label="">
                     <div className="btn-row">
                       <button
                         type="button"

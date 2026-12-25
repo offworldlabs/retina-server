@@ -5,11 +5,14 @@
 
 Green CI does not cover the compose, env and front-end seams, so this asks the
 environment itself. It reads only, and only through the public hostnames, which
-come from the environment's compose overlay. Its verdict rests on public reads;
-/api/test/dashboard answers only an administrator or the radar key, so the
-checks that need it (RETINA_ENV, task health) run only when the key is in
-VERIFY_DEPLOY_RADAR_KEY, and are reported as skipped otherwise. The key is sent
-in one header, to that one route, and never printed.
+come from the environment's compose overlay. Its verdict rests on public reads
+and, on the synthetic fleet's box, on the fleet. /api/test/dashboard answers
+only an administrator or the radar key, and only they see the synthetic fleet in
+the full /api/radar/nodes and the unfiltered aircraft.json, so the checks that
+need them (RETINA_ENV and task health; the fleet) run only when the key is in
+VERIFY_DEPLOY_RADAR_KEY: without it the first are reported as skipped and the
+fleet as a warning. The key is sent in one header, to those three routes alone,
+and never printed.
 
 * A request from a script needs a browser User-Agent, or Cloudflare answers
   403 with error 1010. A curl on the droplet answers 400, because nginx demands
@@ -23,22 +26,29 @@ in one header, to that one route, and never printed.
   fails; judge a suspected regression against the alert channel's history.
 * After a restart the server answers 5xx for a while, publishes an empty feed,
   and takes minutes to refill the map while nodes reconnect and tracks form. So
-  health, the public map's feed, the public node list and, on the fleet's box,
-  the unfiltered feed are polled together for up to --wait minutes, and only
-  what is still wrong at the end fails; a failed read on the last poll alone,
-  after a good one, is a blip. A 4xx other than a rate limit, or a certificate
-  the interpreter cannot check, will not clear with waiting and ends the wait.
+  health, the public map's feed and node list and, on the fleet's box with the
+  key, the full node list and the unfiltered feed are polled together for up to
+  --wait minutes, and only what is still wrong at the end fails; a failed read
+  on the last poll alone, after a good one, is a blip. A 4xx other than a rate
+  limit, or a certificate the interpreter cannot check, will not clear with
+  waiting and ends the wait.
 * The public map on every deployed app host draws aircraft-live.json, which
   carries real nodes only, so its aircraft are counted there rather than in the
   map's toolbar, which a scripted browser can leave at 0; nodes are counted in
   the public node list, which leaves out private nodes and polled radars in
-  probation. Real nodes can solve nothing for a while (quiet hours, or frames
-  that solve nothing), so an empty public map with real nodes connected warns,
-  at the cost of the whole --wait. No real node connected, or a feed that has
+  probation. The feed answers only for a bounding box, which the server clips
+  to MAP_VIEWPORT_MAX_KM (500 km by default) on its long side, so the count is
+  of the aircraft in the boxes around the real nodes: one box about 445 km a
+  side around each connected real node the list places, unless an earlier box
+  holds it, with an aircraft two boxes share counted once. With none placed,
+  one box around 0,0 is read, so the feed's freshness is still judged. Real
+  nodes can solve nothing for a while (quiet hours, or frames that solve
+  nothing), so an empty public map with real nodes connected warns, at the
+  cost of the whole --wait. No real node connected, or a feed that has
   stopped, fails: every frame a vetted node sends rewrites the feed, aircraft or
-  none. Only the synthetic fleet guarantees aircraft, so on its box the
-  unfiltered aircraft.json must carry aircraft a synthetic node saw, and a fleet
-  not connected fails.
+  none. Only the synthetic fleet guarantees aircraft, so on its box, with the
+  key, the unfiltered aircraft.json must carry aircraft a synthetic node saw,
+  and a fleet not connected fails.
 * A status code on the page proves nothing about the front end. Every script
   and stylesheet the page names from its own host, and every chunk and
   stylesheet those reach, has to come back as what it is; ones on other hosts
@@ -69,6 +79,7 @@ import email.utils
 import functools
 import http.client
 import json
+import math
 import os
 import re
 import secrets
@@ -80,7 +91,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -100,6 +111,18 @@ USER_AGENT = (
 # What the public map draws (dashboard/src/pages/map/hooks.ts), and the unfiltered feed.
 MAP_FEED = "/api/radar/data/aircraft-live.json"
 FLEET_FEED = "/api/radar/data/aircraft.json"
+# The real nodes the public map draws, and the full list. Only the radar key (or
+# an administrator) sees the synthetic fleet in the full list and FLEET_FEED.
+MAP_NODES = "/api/map/nodes"
+FLEET_NODES = "/api/radar/nodes"
+# MAP_FEED answers only for a bounding box (south, west, north, east), clipped to
+# MAP_VIEWPORT_MAX_KM (500 km by default) on its long side. Four degrees of
+# latitude, and as many kilometres across at the box's widest parallel, where the
+# server measures it, is about 445 km a side, so a box around a node is never clipped.
+BBox = tuple[float, float, float, float]
+BBOX_HALF_DEG = 2.0
+# Read when the node list places no real node, so the feed's freshness is still judged.
+NO_NODE_BBOX: BBox = (-1.0, -1.0, 1.0, 1.0)
 # /api/health's flags that say which box answered, and the overlay variable each
 # follows. Both are on at exactly "1" (routes/sim_ingest.py, services/blah2_poller.py).
 IDENTITY = (("synthetic_fleet", "SYNTHETIC_FLEET_ENABLED"), ("polled_radar_polling", "POLLED_RADAR_POLLING_ENABLED"))
@@ -253,28 +276,27 @@ class Reading:
     health: dict | str = ""  # the body, or why it could not be read
     feed: dict | str = ""  # MAP_FEED
     feed_age: float = 0.0
-    nodes: dict | str = ""  # /api/radar/nodes
-    fleet: dict | str | None = None  # FLEET_FEED, read on the fleet's box only
+    nodes: dict | str = ""  # MAP_NODES
+    fleet: dict | str | None = None  # FLEET_FEED, read on the fleet's box with the key only
+    fleet_nodes: dict | str | None = None  # FLEET_NODES, read with FLEET_FEED
     at: float = 0.0  # when the poll began
     feed_at: float = 0.0  # when its feed was read
 
     def over(self, earlier: Reading) -> Reading:
         """This reading, with an endpoint it could not read taken from `earlier` if that one could."""
-        merged = Reading(self.health, self.feed, self.feed_age, self.nodes, self.fleet, self.at, self.feed_at)
-        if isinstance(self.health, str) and not isinstance(self.health, Final) and isinstance(earlier.health, dict):
-            merged.health = earlier.health
+        merged = replace(self)
+        for name in ("health", "nodes", "fleet", "fleet_nodes"):
+            now, before = getattr(self, name), getattr(earlier, name)
+            if isinstance(now, str) and not isinstance(now, Final) and isinstance(before, dict):
+                setattr(merged, name, before)
         carry_feed = isinstance(earlier.feed, dict) and earlier.feed_age <= FEED_STALE_S
         if isinstance(self.feed, str) and not isinstance(self.feed, Final) and carry_feed:
             merged.feed, merged.feed_age = earlier.feed, earlier.feed_age + (self.at - earlier.feed_at)
-        if isinstance(self.nodes, str) and not isinstance(self.nodes, Final) and isinstance(earlier.nodes, dict):
-            merged.nodes = earlier.nodes
-        if isinstance(self.fleet, str) and not isinstance(self.fleet, Final) and isinstance(earlier.fleet, dict):
-            merged.fleet = earlier.fleet
         return merged
 
     @property
     def final(self) -> bool:
-        return any(isinstance(x, Final) for x in (self.health, self.feed, self.nodes, self.fleet))
+        return any(isinstance(x, Final) for x in (self.health, self.feed, self.nodes, self.fleet, self.fleet_nodes))
 
     @property
     def shown(self) -> int:
@@ -282,13 +304,26 @@ class Reading:
         return len(self.feed["aircraft"]) if isinstance(self.feed, dict) else 0
 
     def connected(self, synthetic: bool) -> list[str]:
-        """The refs of the connected nodes on the public list, synthetic or real."""
-        listed = self.nodes["nodes"] if isinstance(self.nodes, dict) else {}
+        """The refs of the connected nodes: real ones from the public map's list, synthetic ones from the full list."""
+        source = self.fleet_nodes if synthetic else self.nodes
+        listed = source["nodes"] if isinstance(source, dict) else {}
         return sorted(
             n.get("node_ref") or key
             for key, n in listed.items()
             if bool(n.get("is_synthetic")) == synthetic and n.get("status") != "disconnected"
         )
+
+    def bboxes(self) -> list[BBox]:
+        """MAP_FEED's boxes: one around each connected real node the list places, in ref order,
+        unless a box already chosen holds it; NO_NODE_BBOX when it places none."""
+        listed = self.nodes["nodes"] if isinstance(self.nodes, dict) else {}
+        where = {n.get("node_ref") or key: _position(n) for key, n in listed.items()}
+        chosen: list[BBox] = []
+        for ref in self.connected(synthetic=False):
+            spot = where[ref]
+            if spot and not any(_in_bbox(bbox, *spot) for bbox in chosen):
+                chosen.append(_bbox_around(*spot))
+        return chosen or [NO_NODE_BBOX]
 
     def seen_by(self, refs: list[str]) -> int:
         """How many aircraft in the unfiltered feed a node in `refs` saw."""
@@ -366,9 +401,9 @@ class Verifier:
             return f"{url} answered 200 with no JSON: {resp.text[:200]!r}"
         return (resp, body) if isinstance(body, dict) else f"{url} answered JSON that is not an object"
 
-    def _feed(self, url: str) -> tuple[Response, dict] | str:
+    def _feed(self, url: str, headers: dict[str, str] | None = None) -> tuple[Response, dict] | str:
         """An aircraft feed, or why it is not one."""
-        got = self._json(url)
+        got = self._json(url, headers)
         if isinstance(got, str):
             return got
         if not isinstance(got[1].get("aircraft"), list) or not isinstance(got[1].get("now", 0), (int, float)):
@@ -378,31 +413,45 @@ class Verifier:
     def _read(self) -> Reading:
         reading = Reading(at=self.clock())
 
-        def read_feed() -> tuple[tuple[Response, dict] | str, float]:
-            return self._feed(f"{self.app}{MAP_FEED}"), self.clock()
-
-        def read_nodes() -> tuple[Response, dict] | str:
-            got = self._json(f"{self.api}/api/radar/nodes")
+        def read_nodes(url: str, headers: dict[str, str] | None = None) -> tuple[Response, dict] | str:
+            got = self._json(url, headers)
             if isinstance(got, tuple) and not isinstance(got[1].get("nodes"), dict):
-                return f"{self.api}/api/radar/nodes carries no node list"
+                return f"{url} carries no node list"
             return got
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        # Only the radar key sees the fleet in these two reads, so without it neither is made.
+        radar_key = {"X-API-Key": self.key} if self.env.synthetic_fleet and self.key else None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             health = pool.submit(self._json, f"{self.api}/api/health")
-            feed = pool.submit(read_feed)
-            nodes = pool.submit(read_nodes)
-            fleet = pool.submit(self._feed, f"{self.app}{FLEET_FEED}") if self.env.synthetic_fleet else None
-            health, (got, reading.feed_at), nodes = health.result(), feed.result(), nodes.result()
-            if fleet is not None:
-                fleet = fleet.result()
+            nodes = pool.submit(read_nodes, f"{self.api}{MAP_NODES}")
+            fleet_nodes = pool.submit(read_nodes, f"{self.api}{FLEET_NODES}", radar_key) if radar_key else None
+            fleet = pool.submit(self._feed, f"{self.app}{FLEET_FEED}", radar_key) if radar_key else None
+            nodes = nodes.result()
+            reading.nodes = nodes[1] if isinstance(nodes, tuple) else nodes
+            # The map's feed answers only for a box, so it waits for the list that places the nodes.
+            urls = [f"{self.app}{MAP_FEED}?bbox={','.join(map(_degrees, bbox))}" for bbox in reading.bboxes()]
+            feeds = list(pool.map(self._feed, urls))
+            reading.feed_at = self.clock()
+            health = health.result()
+            if radar_key:
+                fleet_nodes, fleet = fleet_nodes.result(), fleet.result()
+                reading.fleet_nodes = fleet_nodes[1] if isinstance(fleet_nodes, tuple) else fleet_nodes
                 reading.fleet = fleet[1] if isinstance(fleet, tuple) else fleet
         reading.health = health[1] if isinstance(health, tuple) else health
-        reading.nodes = nodes[1] if isinstance(nodes, tuple) else nodes
-        if isinstance(got, str):
-            reading.feed = got
-        else:
-            reading.feed = got[1]
-            reading.feed_age = _served_at(got[0], self.clock) - float(got[1].get("now") or 0)
+        failed = [got for got in feeds if isinstance(got, str)]
+        if failed:
+            # A fault waiting cannot clear, in any box, ends the wait.
+            reading.feed = next((why for why in failed if isinstance(why, Final)), failed[0])
+            return reading
+        resp, newest = max(feeds, key=lambda got: float(got[1].get("now") or 0))
+        # An aircraft two boxes share is one aircraft; one without a hex is counted as it comes.
+        union = {
+            (aircraft.get("hex") if isinstance(aircraft, dict) else None) or (i, j): aircraft
+            for i, (_, body) in enumerate(feeds)
+            for j, aircraft in enumerate(body["aircraft"])
+        }
+        reading.feed = {**newest, "aircraft": list(union.values())}
+        reading.feed_age = _served_at(resp, self.clock) - float(newest.get("now") or 0)
         return reading
 
     def _settle(self) -> Reading:
@@ -430,7 +479,8 @@ class Verifier:
             return False
         if reading.feed_age > FEED_STALE_S:
             return False
-        if self.env.synthetic_fleet and not reading.seen_by(reading.connected(synthetic=True)):
+        # Without the key the fleet is not read, so there is nothing of it to wait for.
+        if self.env.synthetic_fleet and self.key and not reading.seen_by(reading.connected(synthetic=True)):
             return False
         if reading.connected(synthetic=False):
             return reading.shown > 0
@@ -468,7 +518,8 @@ class Verifier:
             self.report.add(
                 "PASS",
                 "aircraft feed",
-                f"the public map's feed carries {reading.shown} aircraft, written {max(reading.feed_age, 0):.0f}s ago",
+                f"the public map's feed carries {reading.shown} aircraft in the boxes around the real nodes, "
+                f"written {max(reading.feed_age, 0):.0f}s ago",
             )
 
         if isinstance(reading.nodes, str):
@@ -489,19 +540,33 @@ class Verifier:
             pass  # the aircraft feed row says why there is no count
         elif reading.shown:
             self.report.add(
-                "PASS", "map", f"{reading.shown} aircraft on the public map; {len(real)} real node(s) connected"
+                "PASS",
+                "map",
+                f"{reading.shown} aircraft on the public map in the boxes around the real nodes; "
+                f"{len(real)} real node(s) connected",
             )
         else:
             self.report.add(
                 "WARN",
                 "map",
-                f"no aircraft on the public map with {len(real)} real node(s) connected{after}: a quiet sky,\n"
-                "or frames that solve nothing. Compare with the alert channel.",
+                f"no aircraft on the public map in the boxes around the real nodes, with {len(real)} real node(s)\n"
+                f"connected{after}: a quiet sky, or frames that solve nothing. Compare with the alert channel.",
             )
         self.report.add("INFO", "real nodes", f"{len(real)} connected: {' '.join(real) or 'none'}")
 
     def _fleet(self, reading: Reading, after: str) -> None:
         if not self.env.synthetic_fleet:
+            return
+        if not self.key:
+            self.report.add(
+                "WARN",
+                "fleet",
+                f"the synthetic fleet was not read: set {KEY_VARIABLE} to check it.\n"
+                f"Only the radar key or an administrator sees it in {FLEET_NODES} and {FLEET_FEED}.",
+            )
+            return
+        if isinstance(reading.fleet_nodes, str):
+            self.report.add("FAIL", "fleet", reading.fleet_nodes)
             return
         real, synthetic = reading.connected(synthetic=False), reading.connected(synthetic=True)
         if not synthetic:
@@ -741,6 +806,43 @@ def _chunk_refs(text: str) -> list[str]:
     for ref in re.findall(r"""["'`]((?:\./|/?assets/)[\w.-]+\.(?:js|css))["'`]""", text):
         refs.append("/" + ref.lstrip("/") if ref.startswith(("assets/", "/assets/")) else ref)
     return list(dict.fromkeys(refs))
+
+
+def _position(node: dict) -> tuple[float, float] | None:
+    """Where the public node list places a node: its location's rx_lat and rx_lon, if both are on the globe."""
+    location = node.get("location")
+    if not isinstance(location, dict):
+        return None
+    lat, lon = location.get("rx_lat"), location.get("rx_lon")
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (lat, lon)):
+        return None
+    return (float(lat), float(lon)) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+
+def _bbox_around(lat: float, lon: float) -> BBox:
+    """MAP_FEED's box around a point: BBOX_HALF_DEG of latitude each way, and as far east
+    and west as that is at the box's widest parallel, the one nearest the equator."""
+    widest = math.radians(max(abs(lat) - BBOX_HALF_DEG, 0.0))
+    half = min(BBOX_HALF_DEG / math.cos(widest), 180.0)
+    south, north = max(lat - BBOX_HALF_DEG, -90.0), min(lat + BBOX_HALF_DEG, 90.0)
+    if half == 180.0:
+        west, east = -180.0, 180.0
+    else:
+        # West into [-180, 180) and east into (-180, 180]: west > east crosses the antimeridian.
+        west, east = (lon - half + 180.0) % 360.0 - 180.0, 180.0 - (180.0 - lon - half) % 360.0
+    return (round(south, 4), round(west, 4), round(north, 4), round(east, 4))
+
+
+def _in_bbox(bbox: BBox, lat: float, lon: float) -> bool:
+    south, west, north, east = bbox
+    across = west <= lon <= east if west <= east else lon >= west or lon <= east
+    return south <= lat <= north and across
+
+
+def _degrees(value: float) -> str:
+    """A coordinate in MAP_FEED's bbox: four decimals at most, trailing zeros dropped."""
+    text = f"{value:.4f}".rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
 
 
 def _served_at(resp: Response, clock: Callable[[], float]) -> float:

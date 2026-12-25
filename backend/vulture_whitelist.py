@@ -44,22 +44,6 @@ _.model_config
 # dispatch() is the required override entry-point for BaseHTTPMiddleware.
 _.dispatch
 
-# ── core/users.py ─────────────────────────────────────────────────────────────
-
-# fastapi-users schemas — UserRead/UserUpdate are the public API shapes
-# consumed by fastapi-users' router factory and the OpenAPI schema.
-UserRead
-UserUpdate
-# Class-level attributes on UserManager; fastapi-users reads them via
-# class introspection, not direct assignment.
-_.reset_password_token_secret
-_.verification_token_secret
-# fastapi_users is the top-level registry object; its sub-routers are
-# mounted in main.py via fastapi_users.get_*_router() calls.
-fastapi_users
-# SQLAlchemy model attributes — accessed via ORM column descriptors,
-# not direct attribute lookups that vulture can trace.
-
 # ── services/storage.py ───────────────────────────────────────────────────────
 
 # `tag` is a keyword-only parameter on archive_detections(); kept for
@@ -71,6 +55,19 @@ tag
 # Registered with SQLAlchemy via @event.listens_for(engine.sync_engine, "connect").
 # Vulture doesn't follow the decorator's dynamic dispatch.
 _set_sqlite_pragmas
+
+# Legacy columns, still mapped so the model matches the migrated schema and the
+# previous release's model keeps selecting them if a deploy rolls back without
+# a downgrade. Nothing reads them; the follow-up that drops the legacy cookie
+# path drops them too.
+_.hashed_password
+_.avatar
+_.provider
+
+# ── core/api_access.py ────────────────────────────────────────────────────────
+
+# Mapped so the model matches the migrated schema; the key service reads it.
+_.secret_hash
 
 # ── core/timestamps.py ────────────────────────────────────────────────────────
 
@@ -95,6 +92,12 @@ _set_busy_timeout
 # from the vulture scan) — the bench resolves chi2 through the worker's own
 # code path rather than a copy.
 resolve_n2_chi2
+
+# ── services/compaction.py ────────────────────────────────────────────────────
+
+# Called by scripts/compact_offloaded_days.py (scripts/ is excluded from the
+# vulture scan) to record an upload before it starts.
+write_pending
 
 # ── routes/node_schemas.py ──────────────────────────────────────────────────
 
@@ -135,6 +138,11 @@ _arrays_are_parallel
 _tracks_name_this_frames_detections
 _omit_absent_detail
 
+# ── routes/mender_sync.py ───────────────────────────────────────────────────
+
+# The snapshot body's validator, called by Pydantic through its decorator.
+_aware_and_not_ahead_of_the_server
+
 # ── routes/admin.py ─────────────────────────────────────────────────────────
 
 # Leaderboard response fields, set by keyword and read only by Pydantic's
@@ -144,6 +152,12 @@ avg_snr
 trust_score
 online
 miss_rate
+rank_status
+system_constant_db
+system_constant_sigma_db
+system_constant_bound
+range_50pct_km
+range_50pct_bound
 leaderboard
 
 # ── core/nodes.py ───────────────────────────────────────────────────────────
@@ -235,3 +249,63 @@ dark_follow_inelig_min_nodes
 # by the middleware stack. Neither has a call site in our code.
 model_config
 _.dispatch
+
+
+# ── services/registry_mirror.py ───────────────────────────────────────────────
+# The receiver engine's listeners. `_begin` is called by SQLAlchemy's "begin"
+# event, and `isolation_level` is read by the sqlite3 driver, which stops
+# emitting its own BEGIN so the listener's BEGIN IMMEDIATE is the one that runs.
+_begin
+_.isolation_level
+
+
+# ── core/data_access.py ───────────────────────────────────────────────────────
+# The data-access gate's name for how often an open stream re-checks its caller.
+RECHECK_INTERVAL_S
+
+
+# ── routes/data_v1.py ─────────────────────────────────────────────────────────
+# `multinode` is a field of the readsb row models that only the API reference
+# reads.
+multinode
+
+
+# ── routes/openapi_documents.py ───────────────────────────────────────────────
+# Called by scripts/generate_openapi.py (scripts/ is excluded from the vulture
+# scan) to build the keyed data API's contract.
+data_contract
+
+
+# ── config/aircraft_classes.py ────────────────────────────────────────────────
+# The class names; the per-class performance tables will read them.
+CLASSES
+
+
+# ── services/performance_job.py ───────────────────────────────────────────────
+# sqlite3's own attribute, so the registry's rows read by column name.
+_.row_factory
+
+
+# ── config/constants.py ───────────────────────────────────────────────────────
+# Read by scripts/node_performance.py (scripts/ is excluded from the vulture
+# scan), which hands the job its tower-finder address.
+_.tower_finder_url
+
+
+# ── services/performance_predict.py ───────────────────────────────────────────
+# Called by scripts/node_performance.py (scripts/ is excluded from the vulture
+# scan) to name the descriptors a prediction can't read as a known value.
+unused
+
+
+# ── routes/admin.py ───────────────────────────────────────────────────────────
+# FleetDataUpdate's fields: pydantic fills them from the request body, and the
+# route reads them all at once through model_dump.
+_.system_name
+_.note
+_.connection
+_.ram_gb
+_.est_power_w
+_.country
+_.city
+_.follow_up

@@ -48,6 +48,15 @@ class TestRadarDetectionsAuth:
         )
         assert r.status_code == 200
 
+    def test_server_without_a_key_off_a_laptop_refuses_a_keyless_detection(self, client, monkeypatch):
+        import core.users as users
+        import routes.radar as radar
+
+        monkeypatch.setattr(radar, "RADAR_API_KEY", "")
+        monkeypatch.setattr(users, "AUTH_BYPASS", False)
+        r = client.post("/api/radar/detections", json={"node_id": "test-node"})
+        assert r.status_code == 401
+
 
 # ── Ingestion tests ───────────────────────────────────────────────────────────
 
@@ -350,6 +359,27 @@ class TestCheckRateLimit:
         # Only the fresh timestamp added at the end of _check_rate_limit remains
         assert len(bucket) == 1
         assert bucket[0] > old_ts
+
+    def test_keyless_limit_ignores_forwarding_headers(self, client, monkeypatch):
+        """A keyless sender buys no fresh quota by naming another address in a
+        header: the limit keys on the peer the server itself established."""
+        import core.users as users
+        import routes.radar as radar_mod
+
+        monkeypatch.setattr(radar_mod, "RADAR_API_KEY", "")
+        monkeypatch.setattr(users, "AUTH_BYPASS", True)
+        monkeypatch.setattr(radar_mod, "_RATE_LIMIT", 1)
+        body = {"node_id": "test-keyless-sender"}
+
+        first = client.post("/api/radar/detections", json=body, headers={"CF-Connecting-IP": "198.51.100.1"})
+        second = client.post(
+            "/api/radar/detections",
+            json=body,
+            headers={"CF-Connecting-IP": "198.51.100.2", "X-Forwarded-For": "198.51.100.3"},
+        )
+
+        assert first.status_code == 200
+        assert second.status_code == 429
 
 
 class TestBulkRecordsTheMirroredRef:

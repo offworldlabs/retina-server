@@ -70,7 +70,7 @@ import time
 
 from config.constants import FT_TO_M
 from core import state
-from services import dark_follow, solve_geometry, track_filter
+from services import dark_follow, solve_geometry, solver_input_purity, track_filter
 from services.geo import haversine_km, offset_latlon_m
 from services.id_utils import normalize_hex_key
 from services.known_claiming import KNOWN_CLAIM_MAX_FIX_AGE_S
@@ -218,6 +218,16 @@ def _num(v, fallback=0.0) -> float:
         return float(fallback)
 
 
+def _snr_field(claim: dict) -> dict:
+    """A claim's SNR as a measurement field, or no field when it has none.
+
+    An absent key solves as 0, where a None would lose the solve, and the archive's
+    per_node column reads it as null, where a 0.0 would read as a measurement.
+    """
+    snr = claim.get("snr")
+    return {} if snr is None else {"snr": _num(snr)}
+
+
 def _select_claims(dq, now_ms: int, follow: bool = False) -> dict[str, dict]:
     """Newest usable claim per node from one hex's deque, or {} if fewer than
     two nodes survive.
@@ -354,7 +364,7 @@ def _build_solver_input(hexn: str, claims: dict[str, dict]) -> dict | None:
                 "node_id": nid,
                 "delay_us": float(c["delay_us"]),
                 "doppler_hz": float(c["doppler_hz"]),
-                "snr": _num(c.get("snr")),
+                **_snr_field(c),
                 # This lane does NOT have one epoch: _CLAIM_SPREAD_S admits
                 # claims up to 5 s apart, which at 300 m/s is ~1.5 km of target
                 # motion charged straight to the residual this lane exists to
@@ -554,6 +564,9 @@ def _publish(hexn: str, s_in: dict, result: dict) -> str:
         state.multinode_tracks[key] = smoothed
 
     archive_record = dict(smoothed)
+    archive_record["track_key"] = key
+    # As the regular path stamps them: the contributors' fleet and refs.
+    solver_mod.stamp_archive_contributors(archive_record, s_in.get("measurements"))
     archive_record["solve_ts_ms"] = int(time.time() * 1000)
     state.track_archive_buffer.append(archive_record)
     return key
@@ -735,6 +748,12 @@ def run_known_lane_pass(solve_fn, node_cfgs: dict | None = None, mode: str | Non
         claims = _select_claims(dq, now_ms)
         if not claims:
             continue
+        # One node kind per solve (services/solver_input_purity.py): a hex
+        # the synthetic fleet and real nodes both claim solves on the real
+        # ones alone when two of them have it, never on the union.
+        claims = solver_input_purity.restrict_claims(claims)
+        if len(claims) < 2:
+            continue
         newest_ts = max(int(c["ts_ms"]) for c in claims.values())
         if _last_attempt_ts_ms.get(hexn, -1) >= newest_ts:
             continue
@@ -835,7 +854,7 @@ def _build_follow_solver_input(key: str, claims: dict[str, dict]) -> dict | None
                 "node_id": nid,
                 "delay_us": float(c["delay_us"]),
                 "doppler_hz": float(c["doppler_hz"]),
-                "snr": _num(c.get("snr")),
+                **_snr_field(c),
                 "t_s": int(c["ts_ms"]) / 1000.0,
             }
             for nid, c in sorted(claims.items())
@@ -936,6 +955,8 @@ def run_dark_follow_pass(solve_fn, node_cfgs: dict | None = None, mode: str | No
         # Drop the node rather than the key: the remaining nodes are still a
         # solve if there are two of them.
         claims = {nid: c for nid, c in claims.items() if nid in node_cfgs}
+        # And to one node kind, as the ADS-B pass above.
+        claims = solver_input_purity.restrict_claims(claims)
         if len(claims) < 2:
             continue
         newest_ts = max(int(c["ts_ms"]) for c in claims.values())
