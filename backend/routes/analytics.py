@@ -19,7 +19,7 @@ from core import state
 from core.data_access import Principal, require_data_access
 from core.radar_key import radar_key_admits
 from routes.output import once_per_source, real_node_ids
-from services import node_bias, performance_views
+from services import anomaly_events, node_bias, performance_views
 from services.node_refs import id_for_identity, public_analytics, public_identity, published_identity
 from services.public_location import public_node_summary
 from services.publication import is_private, private_node_ids
@@ -364,10 +364,12 @@ async def radar_anomalies(principal: Principal = Depends(require_data_access)):
         # anomaly count is still a statement about a private node's detections.
         live_aircraft = state.latest_aircraft_json_public.get("aircraft", [])
     else:
-        # The log is fed by the simulation alone (routes/sim_ingest.py), and
-        # the flagged hexes and the full feed mix both fleets, so a key or a
-        # session is answered from the real-only feed's flagged aircraft.
-        log_snapshot = []
+        # The flagged hexes and the full feed mix both fleets, so a key or a
+        # session is answered from the real-only feed's flagged aircraft, and
+        # from the log's real events: those were logged from that same
+        # redacted feed (services/anomaly_events.py), the simulation's never.
+        with state.anomaly_lock:
+            log_snapshot = [ev for ev in state.anomaly_log if anomaly_events.fleet_of(ev) == "real"]
         live_aircraft = _real_anomalous(state.latest_real_aircraft_json_bytes)
         active_hexes = {ac["hex"] for ac in live_aircraft if ac.get("hex")}
     live_type_counts: Counter = Counter()

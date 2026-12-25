@@ -30,10 +30,13 @@ def _target_metadata():
     if not comparing:
         return None
     from core import (  # noqa: F401  registers their tables on Base.metadata
+        anomaly_alerts,
         api_access,
         mail_outbox,
         mender_mirror,
         nodes,
+        provider_snapshots,
+        push,
         rate_counters,
     )
     from core.users import Base

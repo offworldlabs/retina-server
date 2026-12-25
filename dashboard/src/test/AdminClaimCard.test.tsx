@@ -9,6 +9,9 @@ vi.mock("../api/client", () => ({
     adminNodeClaim: vi.fn(),
     adminSetNodeOwner: vi.fn(),
     adminUsers: vi.fn(),
+    adminNodeReregistration: vi.fn(),
+    allowAdminNodeReregistration: vi.fn(),
+    cancelAdminNodeReregistration: vi.fn(),
   },
 }));
 
@@ -116,6 +119,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW * 1000);
   onHost("admin.localhost");
   vi.mocked(api.adminNodeRefs).mockResolvedValue({ [REF]: ID, "other-ref": "ret00000000" });
+  vi.mocked(api.adminNodeReregistration).mockRejectedValue(new HttpError(404, "Not Found", { detail: "Node not found" }));
 });
 
 afterEach(() => {
@@ -488,5 +492,25 @@ describe("changing the owner from the card", () => {
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check again" })).toHaveFocus();
+  });
+});
+
+describe("registering again, from the admin console", () => {
+  it("lets an administrator allow the node to register again", async () => {
+    const status = { node_id: ID, held_at: null, held_proof: null, held_key: null, needs_proof: false, approval: null };
+    vi.mocked(api.adminNodeClaim).mockResolvedValue(OWNED_BY_ADA);
+    vi.mocked(api.adminNodeReregistration).mockResolvedValue(status);
+    vi.mocked(api.allowAdminNodeReregistration).mockResolvedValue({
+      ...status,
+      approval: { created_at: NOW, expires_at: NOW + DAY, granted_by: "admin", for_held: true },
+    });
+    renderCard();
+
+    expect(await screen.findByText(/A registered node registers again only once/)).toBeInTheDocument();
+    expect(api.adminNodeReregistration).toHaveBeenCalledWith(ID);
+    fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
+
+    expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
+    expect(api.allowAdminNodeReregistration).toHaveBeenCalledWith(ID, null);
   });
 });

@@ -187,6 +187,10 @@ issued_at
 revoked_at
 revoked_reason
 last_used_at
+# node_reregister_approvals' record of who allowed or cancelled: written, read
+# by nobody in code.
+_.granted_by
+_.cancelled_by
 
 # ── migrations/versions/*.py ──────────────────────────────────────────────
 
@@ -309,3 +313,70 @@ _.est_power_w
 _.country
 _.city
 _.follow_up
+
+
+# ── routes/auth.py ────────────────────────────────────────────────────────────
+# SignedIn documents the sign-in answer for generated client types; the route
+# returns its JSONResponse as built, so nothing reads the field by name.
+session_token
+
+
+# ── routes/owner.py ───────────────────────────────────────────────────────────
+# NotificationSettings.push_enabled is set by keyword in the notification
+# settings route and read only when the response model is serialised.
+push_enabled
+
+
+# ── core/anomaly_alerts.py ────────────────────────────────────────────────────
+# AnomalyAlert.first_range_m is written with the rest of the first sighting
+# (time, azimuth, elevation, range) when the alert row is claimed; only the
+# angles are read back, for the push text.
+_.first_range_m
+
+
+# ── routes/anomaly_alerts.py ──────────────────────────────────────────────────
+# AnomalyAlertSettings.available is set by keyword and read only when the
+# response is serialised.
+available
+
+
+# ── clients/celestrak.py ──────────────────────────────────────────────────────
+# SatelliteElements' fields: filled by validation from CelesTrak's CSV header and
+# written out by serialisation in GET /api/auth/me/sky/satellites, under the OMM
+# key names the app's satellite.js reads, so nothing names them in Python.
+OBJECT_NAME
+OBJECT_ID
+EPOCH
+MEAN_MOTION
+ECCENTRICITY
+INCLINATION
+RA_OF_ASC_NODE
+ARG_OF_PERICENTER
+MEAN_ANOMALY
+EPHEMERIS_TYPE
+CLASSIFICATION_TYPE
+NORAD_CAT_ID
+ELEMENT_SET_NO
+REV_AT_EPOCH
+BSTAR
+MEAN_MOTION_DOT
+MEAN_MOTION_DDOT
+
+
+# ── services/sky_balloons.py ──────────────────────────────────────────────────
+# Balloon and SkyBalloonsAnswer fields: filled from the feed's telemetry and
+# written out by serialisation in POST /api/auth/me/sky/balloons, under the key
+# names the app reads, so nothing names them in Python.
+vel_v_ms
+vel_h_ms
+attribution
+
+
+# ── clients/launch_library.py ─────────────────────────────────────────────────
+# Launch fields: filled from Launch Library 2's pad block and written out by
+# serialisation in GET /api/auth/me/sky/launches, under the key names the app
+# reads, so nothing names them in Python.
+pad_name
+pad_lat
+pad_lon
+location_name

@@ -60,7 +60,7 @@ def _log_level(*, warn: bool = False) -> int:
 # DEBUG is for the backend's own detail; a run that needs one of these libraries
 # can name it in a uvicorn --log-config, which this module leaves alone. A level
 # above WARNING applies to them too, so none is louder than the rest of the log.
-_QUIET_LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite")
+_QUIET_LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite", "websockets")
 
 
 def _apply_log_level(level: int) -> None:
@@ -96,6 +96,7 @@ from routes.admin_infrastructure import router as admin_infrastructure_router
 from routes.admin_polled_radars import router as admin_polled_radars_router
 from routes.adsb_archive import router as adsb_archive_router
 from routes.analytics import router as analytics_router
+from routes.anomaly_alerts import router as anomaly_alerts_router
 from routes.api_keys import router as api_keys_router
 from routes.archive import router as archive_router
 from routes.auth import router as auth_router
@@ -118,11 +119,16 @@ from routes.registry_sync import receiving_enabled as registry_receiving_enabled
 from routes.registry_sync import router as registry_sync_router
 from routes.sim_ingest import router as sim_ingest_router
 from routes.sim_ingest import synthetic_fleet_enabled
+from routes.sky_aircraft import router as sky_aircraft_router
+from routes.sky_objects import router as sky_objects_router
 from routes.stats import router as stats_router
 from routes.streaming import router as streaming_router
 from routes.test import router as test_router
 from routes.tracks_archive import router as tracks_archive_router
+from routes.well_known import router as well_known_router
 from services import (
+    anomaly_alert_config,
+    anomaly_alert_watcher,
     blah2_poller,
     detection_mirror,
     mail_events,
@@ -130,7 +136,11 @@ from services import (
     node_activity,
     performance_store,
     publication,
+    push_config,
+    push_watcher,
     registry_mirror,
+    sky_aircraft,
+    sky_satellites,
 )
 from services.alerting import log_destination
 from services.archive_rate_limit import RATE_LIMITED_RESPONSES, limit_archive_read
@@ -164,6 +174,7 @@ from services.tasks.aircraft_db_refresh import aircraft_db_refresh_task
 from services.tasks.entitlement_refresh import entitlement_refresh_task
 from services.tasks.executor import task_executor, unfinished_task_executors
 from services.tasks.fleet_history import fleet_history_task
+from services.tasks.mender_token_check import mender_token_check_task
 from services.tasks.performance_refresh import performance_refresh_task
 from services.tasks.solver import solver_workers_stopping
 from services.tasks.tower_match_refresh import tower_match_refresh_task
@@ -380,10 +391,20 @@ async def lifespan(app: FastAPI):
                 # Returns at once unless the Cloudflare mail events queue is configured.
                 mail_events.events_task,
                 health_monitor_task,
+                # Returns at once unless registration reads Mender's API with a MENDER_PAT.
+                mender_token_check_task,
                 heartbeat_task,
                 _snapshot_loop,
             ):
                 tasks.append(asyncio.create_task(task_fn()))
+            # Not started at all with PUSH_NOTIFICATIONS_ENABLED off, so nothing is read, written or sent.
+            if push_config.enabled():
+                tasks.append(asyncio.create_task(push_watcher.watch_task()))
+            # Not started unless alerts are active; otherwise no account's live location or alert is kept.
+            if anomaly_alert_config.active():
+                tasks.append(asyncio.create_task(anomaly_alert_watcher.watch_task()))
+            else:
+                await anomaly_alert_watcher.purge_inactive()
             tasks.append(asyncio.create_task(aircraft_flush_task(radar_pipeline)))
             # One owned executor per shard preserves each node's frame ordering
             # while letting different shards process concurrently.
@@ -462,6 +483,30 @@ async def lifespan(app: FastAPI):
                 await digitalocean.aclose()
             except Exception:
                 logging.exception("DigitalOcean client shutdown failed")
+            try:
+                await sky_aircraft.aclose()
+            except Exception as exc:
+                # The class alone: an engine error can carry a position it was asked about.
+                logging.error("Sky aircraft client shutdown failed: %s", type(exc).__name__)
+            try:
+                await sky_satellites.aclose()
+            except Exception as exc:
+                # The class alone: an httpx error's text carries the URL.
+                logging.error("Sky satellites client shutdown failed: %s", type(exc).__name__)
+            try:
+                from services import sky_balloons
+
+                await sky_balloons.aclose()
+            except Exception as exc:
+                # The class alone: an httpx or websockets error's text carries the URL.
+                logging.error("Sky balloons feed shutdown failed: %s", type(exc).__name__)
+            try:
+                from services import sky_launches
+
+                await sky_launches.aclose()
+            except Exception as exc:
+                # The class alone: an httpx error's text carries the URL.
+                logging.error("Sky launches client shutdown failed: %s", type(exc).__name__)
             try:
                 if quiescent:
                     state.node_analytics.save_coverage_maps()
@@ -599,6 +644,9 @@ for router in (
     api_keys_router,
     account_router,
     owner_router,
+    anomaly_alerts_router,
+    sky_aircraft_router,
+    sky_objects_router,
     admin_router,
     admin_access_router,
     admin_infrastructure_router,
@@ -610,6 +658,7 @@ for router in (
     nodes_router,
     mender_sync_router,
     reference_router,
+    well_known_router,
 ):
     app.include_router(router)
 
