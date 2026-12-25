@@ -65,6 +65,18 @@
   color: var(--text-primary);
 }
 
+.live-map-area .map-locate a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.live-map-area .map-locate svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
 .live-map-area .leaflet-control-attribution {
   background: var(--attribution-bg);
   color: var(--text-muted);
