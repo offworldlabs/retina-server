@@ -174,6 +174,7 @@ from services.tasks.aircraft_db_refresh import aircraft_db_refresh_task
 from services.tasks.entitlement_refresh import entitlement_refresh_task
 from services.tasks.executor import task_executor, unfinished_task_executors
 from services.tasks.fleet_history import fleet_history_task
+from services.tasks.link_sweep import link_sweep_task
 from services.tasks.mender_token_check import mender_token_check_task
 from services.tasks.performance_refresh import performance_refresh_task
 from services.tasks.solver import solver_workers_stopping
@@ -367,6 +368,7 @@ async def lifespan(app: FastAPI):
                 adsb_snapshot_task,
                 archive_lifecycle_task,
                 users_backup_task,
+                link_sweep_task,
                 node_activity.activity_flush_task,
                 entitlement_refresh_task,
                 # Returns at once when AIRCRAFT_DB_ENABLED=0.

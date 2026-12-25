@@ -28,7 +28,7 @@ from config.constants import EVENT_LOG_MAX
 from core import sessions, users
 from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
 from core.api_access import ApiKey, Entitlement
-from core.auth import create_magic_link, peek_magic_link
+from core.auth import MAGIC_LINK_EXPIRY_S, create_magic_link, peek_magic_link, sweep_expired_links
 from core.mail_outbox import MailOutbox
 from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
 from core.push import NodePushMute, NotificationPreference, PushToken
@@ -484,6 +484,19 @@ class TestWhatGoes:
         assert statuses == {NODES[0]: "cancelled", NODES[1]: "queued", NODES[2]: "queued"}
         assert await claim_links.peek(own) is not None
         assert await claim_links.peek(bobs) is not None
+
+    async def test_a_claim_whose_forwarded_link_has_expired_dies_with_the_account_too(self, client, claim_mail):
+        """The expired link's row is gone by then, and the challenge it leaves
+        could still renew it from the claim page."""
+        cookie, _ = await _moved(client)
+        await _mailed_claim_link(ADA, NODES[0])
+        await sweep_expired_links(time.time() + MAGIC_LINK_EXPIRY_S + 1)
+        assert await _rows(MagicLink) == []
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 0}
+
+        assert await _rows(NodeClaimChallenge, node_id=NODES[0]) == []
+        assert [row.status for row in await _rows(MailOutbox, node_id=NODES[0])] == ["cancelled"]
 
     async def test_the_used_links_of_every_address_it_had_go_with_it(self, client, claim_mail):
         claimed = await _claim_link(ADA, NODES[0])
