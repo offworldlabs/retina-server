@@ -132,6 +132,49 @@ _SOLVER_RMS_DOPPLER_MAX_HZ = 200.0
 _SOLVER_N3_RMS_DOPPLER_MAX_HZ = float(os.getenv("SOLVER_N3_RMS_DOPPLER_MAX_HZ", "60.0"))
 
 
+# A dark solve that uses a coarse-resolution node (sample rate below the 2 MHz
+# reference: an FM illuminator at 500 kHz has 4x wider range bins) is published
+# only when at least this many fine nodes carry it.  The solver already gives a
+# coarse node's delay proportionally less weight (retina-geolocator scales the
+# delay sigma by 2 MHz / fs), so two fine nodes plus one coarse node behave like
+# a two-node solve with a loose third constraint.  Blind replay of the
+# Greenville set (three VHF nodes at 2 MHz + one FM node at 500 kHz, one
+# receiver, 2026-12-04 14-16 UTC, scored against stripped ADS-B tags): FM
+# three-node solves were 49% ghosts (>2 km), while four-node solves were 16%;
+# withholding the first kept 69% of solves within 1 km at 18% ghosts against
+# 61% / 25% with them, and still produced 20% more aircraft fixes than the
+# three VHF nodes alone.  The known (ADS-B-bound) lane is not gated: its
+# association does not depend on the coarse delay.  0 disables the gate.
+COARSE_NODE_MIN_FINE_NODES = int(os.getenv("COARSE_NODE_MIN_FINE_NODES", "3"))
+_FINE_FS_HZ = 2_000_000.0
+
+
+def _node_fs_hz(cfg) -> float | None:
+    if not isinstance(cfg, dict):
+        return None
+    fs = cfg.get("fs_hz", cfg.get("Fs"))
+    try:
+        return float(fs) if fs else None
+    except (TypeError, ValueError):
+        return None
+
+
+def coarse_node_withheld(node_ids, node_cfgs, min_fine: int = COARSE_NODE_MIN_FINE_NODES) -> bool:
+    """True when a solve over these nodes includes a coarse-resolution node
+    but fewer than ``min_fine`` fine ones.  A node without a known sample rate
+    counts as fine, as the solver treats it."""
+    if min_fine <= 0 or not isinstance(node_cfgs, dict):
+        return False
+    coarse = fine = 0
+    for nid in node_ids:
+        fs = _node_fs_hz(node_cfgs.get(nid))
+        if fs is not None and fs < _FINE_FS_HZ:
+            coarse += 1
+        else:
+            fine += 1
+    return coarse > 0 and fine < min_fine
+
+
 def _rms_doppler_max_hz(n_nodes) -> float:
     """The rms_doppler ceiling a solve with this many nodes must pass."""
     return _SOLVER_N3_RMS_DOPPLER_MAX_HZ if n_nodes == 3 else _SOLVER_RMS_DOPPLER_MAX_HZ
@@ -1967,6 +2010,16 @@ def _process_solver_item(
                         extra=_extra,
                     )
                     return None
+        # Coarse-node gate (see COARSE_NODE_MIN_FINE_NODES): dark lane only.
+        if (
+            COARSE_NODE_MIN_FINE_NODES > 0
+            and displacement_caps._is_dark_solver_input(s_in)
+            and coarse_node_withheld(result.get("contributing_node_ids") or [], node_cfgs)
+        ):
+            state.bump_counter("solver_failures")
+            state.bump_counter("solver_fail_coarse_node")
+            solve_history._record_solve_history("rejected_coarse_node", s_in, result, extra=_extra)
+            return None
         # n=2 publication gate.  The pairing must have been fitted and passed;
         # an unfitted one (chi2_per_dof None — too short an observation span so
         # far) is not yet evidence of anything.  Association re-tests it every
