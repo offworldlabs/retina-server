@@ -2199,6 +2199,12 @@ Defaults: contributor 60 requests a minute, 2 streams, 86,400 s of history;
 customer 600, 10, 604,800. Read and change them on `/app/backend/data/users.db`.
 No restart is needed.
 
+A tier's requests and streams are counted per account, not per key: all of an
+account's keys spend one allowance between them, and its signed-in sessions
+(the dashboard) another of the same size. An account holds at most 20 keys
+that are not revoked (`MAX_LIVE_KEYS`, `backend/services/api_keys.py`); one
+more is refused with a 409 until one is revoked.
+
 ```bash
 cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'
 import sqlite3
