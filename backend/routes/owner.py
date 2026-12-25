@@ -34,7 +34,7 @@ from core import state
 from core.auth import get_user_nodes, get_user_tenures
 from core.nodes import Node
 from core.users import User, UserSession, get_async_session, get_current_user
-from routes.admin import log_reregistration
+from routes.admin import AllowReregistration, check_held_key, log_reregistration
 from routes.auth import _claim_mail_answer, _signed_in_session
 from services import accounts, claim_resend, owner_nodes, owner_views, performance_views, reregistration
 from services.archive_access import list_files, owner_scope, read_file
@@ -228,14 +228,21 @@ async def my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = De
 
 
 @router.post("/nodes/{node_id}/reregistration", status_code=201)
-async def allow_my_node_reregistration(mine: VerifiedOwned, session: AsyncSession = Depends(get_async_session)):
+async def allow_my_node_reregistration(
+    mine: VerifiedOwned,
+    body: AllowReregistration | None = None,
+    session: AsyncSession = Depends(get_async_session),
+):
     """Let the caller's node register again, once, until the approval expires,
     and answer with its status. An approval the node already has is replaced
-    by this one, and the node's registration attempts start over."""
+    by this one, and the node's registration attempts start over. 409, and
+    nothing changed, when the key of the held attempt is no longer the
+    `held_key` sent."""
     now = datetime.now(UTC)
     by = mine.user["email"]
     approval = await reregistration.allow(session, mine.node_id, role="owner", user_id=mine.user["id"], by=by, now=now)
     await _still_verified_owner(session, mine)
+    await check_held_key(session, approval, body)
     await session.commit()
     registration_limiter.refill(mine.node_id)
     log_reregistration(mine.node_id, role="owner", by=by, expires_at=approval.expires_at)

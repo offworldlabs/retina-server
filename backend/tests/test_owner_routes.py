@@ -17,7 +17,7 @@ import routes.admin as admin
 from core import state
 from core.nodes import Node, NodeConfig, NodeEvent, NodeLabel, NodeReregisterApproval
 from core.users import async_session_maker
-from services import node_auth, node_refs, owner_nodes, performance_store, public_location, publication
+from services import node_auth, node_refs, owner_nodes, performance_store, public_location, publication, reregistration
 from services.node_claim_store import mark_verified, set_claim_address
 from services.node_config import canonical_config
 from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
@@ -788,7 +788,8 @@ class TestAllowingRegistrationAgain:
 
         withdrawn = client.delete(AGAIN)
 
-        assert (withdrawn.status_code, withdrawn.json()) == (200, {"node_id": MINE, "held_at": None, "approval": None})
+        nothing = {"held_at": None, "held_proof": None, "held_key": None, "approval": None}
+        assert (withdrawn.status_code, withdrawn.json()) == (200, {"node_id": MINE, "needs_proof": False} | nothing)
         ada = user_id_of("ada@example.com")
         assert _approvals() == [(MINE, "owner", ada, "ada@example.com", "ada@example.com")]
         assert admin._events[0]["meta"] == by | {"expires_at": None}
@@ -803,6 +804,39 @@ class TestAllowingRegistrationAgain:
         client.post(AGAIN)
 
         assert _register(client).status_code == 200
+
+    def test_the_owner_sees_which_key_was_proved_and_allows_the_one_shown(self, client, confirmed):
+        registered, new = "a" * 64, "b" * 64
+
+        def _held(proved):
+            async def _go():
+                async with async_session_maker() as session:
+                    node = await session.get(Node, MINE)
+                    node.proved_key_fingerprint = registered
+                    await reregistration.hold(session, node, datetime.now(UTC), proved, proved)
+                    await session.commit()
+
+            asyncio.run(_go())
+            status = client.get(AGAIN).json()
+            assert status["held_at"] is not None
+            return status["held_proof"], status["held_key"]
+
+        assert _held(None) == ("none", None)
+        assert _held(registered) == ("same_key", registered)
+        assert _held(new) == ("new_key", new)
+
+        for shown in (None, registered):
+            r = client.post(AGAIN, json={"held_key": shown})
+            detail = "This node has tried to register again since the page was loaded."
+            assert (r.status_code, r.json()) == (409, {"detail": detail}), shown
+        assert _approvals() == []
+        assert client.post(AGAIN, json={"held_key": new}).status_code == 201
+
+        for later in (None, registered):
+            _held(later)
+            assert client.get(AGAIN).json()["approval"]["for_held"] is False, later
+        again = client.post(AGAIN, json={"held_key": registered}).json()
+        assert (again["approval"]["for_held"], again["needs_proof"]) == (True, True)
 
     def test_an_owner_an_administrator_assigned_is_answered_as_for_an_unknown_node(self, client, mine):
         """Ada owns MINE by assignment, so she is shown it, but nobody confirmed

@@ -602,6 +602,8 @@ export interface ReregistrationApproval {
   created_at: number;
   expires_at: number;
   granted_by: "owner" | "admin";
+  /** False when tied to another key than the held attempt proved, which it does not let in. */
+  for_held: boolean;
 }
 
 /** Whether a node may register again, as its owner and an administrator read
@@ -610,6 +612,13 @@ export interface ReregistrationStatus {
   node_id: string;
   /** The latest attempt held for want of an approval, if any. */
   held_at: number | null;
+  /** Whether that attempt proved the key the node registered with before, a new
+   *  key, or none; null when nothing is held. */
+  held_proof: "same_key" | "new_key" | "none" | null;
+  /** The key that attempt proved, if any, sent back when allowing it. */
+  held_key: string | null;
+  /** Whether the node registers only with a proof of its key. */
+  needs_proof: boolean;
   approval: ReregistrationApproval | null;
 }
 

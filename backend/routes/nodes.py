@@ -191,7 +191,15 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # allowed it, or once it has no verified owner and has been silent for a while,
 # and drops the `403` for a node holding a valid token. Prose only, a patch as
 # 1.6.1 was: nothing on the wire moves.
-NODE_API_VERSION = "1.7.1"
+#
+# 1.8.0 adds two optional request headers to registration,
+# `Retina-Node-Timestamp` and `Retina-Node-Signature`, with which a node signs
+# its registration with its device key, and adds a signature that does not
+# verify or is missing where one is needed to the reasons for the shared `403`.
+# A minor, as 1.7.0 was, because both headers are optional: a 1.7 node sends
+# neither and stays conformant. A server older than 1.8.0 ignores them, so a
+# node may send them before servers move.
+NODE_API_VERSION = "1.8.0"
 
 # No tag here: each sub-router carries the contract's own grouping, since those
 # are what a generated client is built around.

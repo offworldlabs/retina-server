@@ -492,10 +492,11 @@ def node_client(node_session):
 
 @pytest.fixture
 def accepted_in_mender(monkeypatch):
-    """accepted_in_mender(node_id): Mender knows the node and has accepted it."""
+    """accepted_in_mender(node_id): Mender knows the node and has accepted it,
+    with the public key given as a PEM where the test signs with its other half."""
 
-    def _accept(node_id: str) -> None:
-        auth_set = {"id": "as-1", "status": "accepted", "pubkey": _MENDER_PUBKEY}
+    def _accept(node_id: str, pubkey: str = _MENDER_PUBKEY) -> None:
+        auth_set = {"id": "as-1", "status": "accepted", "pubkey": pubkey}
         _serve_mender_devices(monkeypatch, [_mender_device(node_id, "accepted", [auth_set])])
 
     return _accept
