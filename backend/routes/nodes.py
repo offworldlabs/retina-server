@@ -185,7 +185,13 @@ NODE_PATH_PREFIX = "/v1/nodes"
 #
 # A node that sends any of the nine to a server older than 1.7.0 is refused 400
 # `unknown field`, so servers move to 1.7.0 before nodes send them.
-NODE_API_VERSION = "1.7.0"
+#
+# 1.7.1 says on registration's `403` and in its description that a node already
+# registered registers again only once its owner or an administrator has
+# allowed it, or once it has no verified owner and has been silent for a while,
+# and drops the `403` for a node holding a valid token. Prose only, a patch as
+# 1.6.1 was: nothing on the wire moves.
+NODE_API_VERSION = "1.7.1"
 
 # No tag here: each sub-router carries the contract's own grouping, since those
 # are what a generated client is built around.

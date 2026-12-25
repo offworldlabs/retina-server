@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RETINA node ingest
-  version: 1.7.0
+  version: 1.7.1
   description: |
     The RETINA server's HTTP API. The paths under `/v1/nodes` are the RETINA node
     ingest contract, generated from the server and versioned as a unit; everything
@@ -33,10 +33,11 @@ info:
     wears `Error`.
 
     `403` is deliberately opaque: unknown device, not yet accepted by Mender,
-    already holding a valid token and in cooldown are one response, at one latency,
-    with one `Retry-After`. Registration is limited per `node_id` and answers that
-    same `403` rather than a `429`, since a distinct status would confirm to an
-    unauthenticated caller that the identity it named is one the server tracks.
+    registered and not yet allowed to register again, and in cooldown are one
+    response, at one latency, with one `Retry-After`. Registration is limited per
+    `node_id` and answers that same `403` rather than a `429`, since a distinct
+    status would confirm to an unauthenticated caller that the identity it named is
+    one the server tracks.
 
     A path under the prefix this server does not route, or a routed one called with
     the wrong method, answers in this same taxonomy too, as `{"error": "not_found"}`
@@ -101,22 +102,26 @@ paths:
         ## Failure handling
 
         Registration failures are deliberately opaque: unknown device, device not yet accepted by
-        Mender, node already registered and holding a valid token, and an identity in cooldown all
+        Mender, a registered node not yet allowed to register again, and an identity in cooldown all
         answer the same `403`, at the same latency, with the same `Retry-After`. Rate limiting
         answers it too. Each response carries `x-retry`, which is the field to act on.
 
         Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
-        handful of attempts in its lifetime, so this only bites a retry loop with no backoff, and
-        the backoff is worth making real and jittered: a CGNAT pool rebooting together is a case
-        the server is sized for, but a hot loop is not.
+        handful of attempts in its lifetime. One waiting to be allowed to register again can use
+        them all, and gets them back when it is allowed. The backoff is worth making real and
+        jittered: a CGNAT pool rebooting together is a case the server is sized for, but a hot
+        loop is not.
 
         ## Recovering a node that has lost its token
 
-        A reflashed board comes back with the same `node_id`, a new Mender keypair and no token. On
-        the wire that is indistinguishable from somebody enrolling a keypair of their own under that
-        identity, so registering again revokes the previous token and is alerted on. There is
-        nothing to build for it, but it is worth knowing when a reflashed board sits in a retry loop
-        and the logs say nothing useful: the reason is on the server side.
+        A reflashed board comes back with the same `node_id`, a new Mender keypair and no token. A
+        `node_id` that is already registered registers again only once its owner has allowed it on
+        the node's page in the dashboard, or an administrator has, or, for a node with no verified
+        owner, once nothing has been heard from it for a while. Until then it gets the same `403`,
+        and its verified owner, if it has one, is told by mail that it tried, at most once every
+        6 hours. Registering again revokes the previous token.
+        There is nothing to build for it, but it is worth knowing when a reflashed board sits in a
+        retry loop and the logs say nothing useful: it is waiting for that approval.
       operationId: registerNode
       requestBody:
         content:
@@ -143,11 +148,13 @@ paths:
           x-retry: never
           x-terminal: false
         '403':
-          description: Refused, without saying why. Unknown device, not yet accepted by Mender, already
-            holding a valid token, and an identity in cooldown are one response, at one latency, with
-            one `Retry-After`. It is also the normal answer while Mender acceptance is pending, and the
-            answer to a node registering too often, so a node that has just been flashed should expect
-            it and keep retrying.
+          description: Refused, without saying why. Unknown device, not yet accepted by Mender, and an
+            identity in cooldown are one response, at one latency, with one `Retry-After`. A node that
+            is already registered gets it too until its owner allows it to register again on the node's
+            page in the dashboard, or an administrator does, or, for a node with no verified owner, until
+            it has been silent for a while. It is also the normal answer while Mender acceptance is pending,
+            and the answer to a node registering too often, so a node that has just been flashed should
+            expect it and keep retrying.
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.

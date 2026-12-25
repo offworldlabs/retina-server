@@ -523,7 +523,9 @@ Prod and staging, in order. Steps 1 to 6 are reversible.
    that exercises the comparison. A node that never re-registers proves nothing.
 5. Set `MENDER_SOURCE=mirror` on staging and `docker compose up -d server`.
    Register or reflash a staging node and confirm it is accepted, and
-   that no `mender_unreachable` arrives.
+   that no `mender_unreachable` arrives. A node that is already registered
+   needs an approval first, or must have no verified owner and have been quiet
+   (see "Registering a node again").
 6. Same on prod.
 7. Remove the Mender token from the servers. This needs the follow-up change
    that deletes the api and shadow code. After it ships, delete `MENDER_PAT`,
@@ -553,6 +555,50 @@ the way back is a redeploy of the release that still has the api code plus a new
 - A 403 with `error code: 1010` in the sender's log is Cloudflare's browser
   integrity check, not the server. See "Cloudflare" in
   [`mender-snapshot.md`](mender-snapshot.md).
+
+---
+
+## Registering a node again
+
+A new `node_id` registers as usual. One that is already registered, a reflashed
+board for example, registers again in two cases:
+
+- It was allowed from the node's page, by its verified owner in the dashboard or
+  by an administrator in the admin console. An owner an administrator assigned is
+  not a verified one.
+- It has no verified owner and nothing has been heard from it (heartbeat, frame
+  or registration) for `REREGISTER_QUIET_S` seconds.
+
+Until then the register call gets the same `403` and `Retry-After` as any other
+refusal. Nothing about the node changes and its current token keeps working.
+
+An approval works once: the next successful registration uses it up and revokes
+the previous token. It expires after `REREGISTER_APPROVAL_TTL_S` seconds.
+Allowing again replaces it with a fresh one, and it can be cancelled. An owner's
+approval stops counting if the node changes hands. Allow and cancel are logged as
+events in the admin console.
+
+Held attempts count against the registration limit of 5 an hour and 20 a day per
+`node_id`. Allowing a node gives it that allowance back, so a board that kept
+retrying gets in at its next attempt, within about 6 minutes. An owner who
+expects to reflash a node can also allow it beforehand.
+
+A held attempt on a node with a verified owner also mails the owner a link to the
+node's page, at most once per node every 6 hours.
+
+The `registration_held` alert fires on a held attempt, and again when the node
+does register, saying whether that was by owner approval, admin approval or
+quiet. The alert cooldown is per type, not per node, so not every attempt reaches
+the channel. The node's page shows the time of the latest held one.
+
+Both settings go in `backend/.env`:
+
+| Setting | Default | Allowed |
+|---|---|---|
+| `REREGISTER_QUIET_S` | 7200 (2 hours) | 0 to 8640000000 (100000 days) |
+| `REREGISTER_APPROVAL_TTL_S` | 86400 (24 hours) | 60 to 8640000000 (100000 days) |
+
+An invalid value logs a warning and the default is used.
 
 ---
 

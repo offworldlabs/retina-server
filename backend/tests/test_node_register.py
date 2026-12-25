@@ -28,10 +28,12 @@ from starlette.requests import Request
 
 from core import state
 from core.mender_mirror import SYNC_STATE_ID, MenderDevice, MenderSyncState
-from core.nodes import Node, NodeConfig, NodeToken
+from core.nodes import Node, NodeClaim, NodeConfig, NodeToken
+from core.users import User
 from routes import node_register
-from services import alerting, mender, node_auth, publication
+from services import alerting, mender, node_auth, publication, reregistration
 from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
+from tests.claim_mail_helpers import HOST_APP, Outbox, configure_mail
 
 NODE_ID = "ret1a2b3c4d"
 UNKNOWN_ID = "retdeadbeef"
@@ -136,6 +138,13 @@ def _no_ambient_mender_source(monkeypatch):
     reads MENDER_SOURCE per call, so an ambient value would switch the whole file."""
     monkeypatch.delenv("MENDER_SOURCE", raising=False)
     monkeypatch.delenv("MENDER_MIRROR_MAX_AGE_S", raising=False)
+
+
+@pytest.fixture
+def no_quiet_window(monkeypatch):
+    """REREGISTER_QUIET_S=0, so a node with no verified owner registers again at
+    once: for the tests of what registering again does rather than when it may."""
+    monkeypatch.setenv("REREGISTER_QUIET_S", "0")
 
 
 # ── The happy path ───────────────────────────────────────────────────────────
@@ -299,6 +308,7 @@ async def test_the_node_reaches_the_pipeline(node_client, accepted_in_mender, no
 # ── Refusals ─────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_every_refusal_class_shares_one_body(
     node_client, accepted_in_mender, unknown_in_mender, pending_in_mender, mender_down
 ):
@@ -428,6 +438,7 @@ def test_an_over_long_unknown_config_key_is_still_a_400(node_client, accepted_in
     assert body["detail"] == "x" * 512
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_the_rate_limiter_fires_before_the_mender_call(node_client, accepted_in_mender, mender_down, alerts):
     """D26. An unauthenticated caller must not be able to drive traffic at the
     Mender tenant by looping on registration.
@@ -448,6 +459,7 @@ def test_the_rate_limiter_fires_before_the_mender_call(node_client, accepted_in_
     assert "mender_unreachable" not in [a[0] for a in alerts]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_the_limiter_is_keyed_per_node_id(node_client, accepted_in_mender):
     """One board in a retry loop must not lock the rest of the fleet out."""
     accepted_in_mender(NODE_ID)
@@ -474,6 +486,7 @@ def test_a_malformed_node_id_never_reaches_mender(node_client, mender_down, aler
 # ── Re-registration, the reflash path ────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_revokes_the_previous_token(node_client, accepted_in_mender, node_session, alerts):
     accepted_in_mender(NODE_ID)
     first = _register(node_client).json()["token"]
@@ -489,12 +502,11 @@ async def test_re_registration_revokes_the_previous_token(node_client, accepted_
         .one()
     )
     assert revoked.revoked_reason == "reflash"
-    # The alert is the whole of what makes a takeover visible, since this build
-    # cannot gate re-registration on an operator reactivation it has no way to
-    # trigger.
+    # Registering again is on the record, however it was allowed.
     assert [a[0] for a in alerts] == ["registration_held"]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_clears_the_previous_owners_contact(
     node_client, accepted_in_mender, node_session, alerts
 ):
@@ -514,6 +526,7 @@ async def test_re_registration_clears_the_previous_owners_contact(
     assert _committed(node_session, "SELECT count(*) FROM node_contacts") == [(0,)]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_the_hold_alert_fires_after_the_commit(node_client, accepted_in_mender, node_session, monkeypatch):
     """A rolled back registration must not alert about a revocation that did not
     happen, so the alert is asserted on what was committed when it fired rather
@@ -545,6 +558,7 @@ def test_a_first_registration_raises_no_hold(node_client, accepted_in_mender, al
     assert alerts == []
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_re_registration_keeps_the_node_ref_and_returns_the_held_version(node_client, accepted_in_mender):
     """A board told its version is 1 when the server holds 2 gets a 409 on every
     frame afterwards, forever."""
@@ -559,6 +573,7 @@ def test_re_registration_keeps_the_node_ref_and_returns_the_held_version(node_cl
     assert first["node_ref"] == moved["node_ref"] == again["node_ref"]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_a_blocked_board_re_registers_without_returning_to_the_pipeline(
     node_client, accepted_in_mender, node_session
 ):
@@ -582,6 +597,7 @@ async def test_a_blocked_board_re_registers_without_returning_to_the_pipeline(
     assert (await node_session.get(Node, NODE_ID)).status == "blocked"
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_records_a_withdrawn_publication_choice(node_client, accepted_in_mender, node_session):
     """The agreement set is rewritten on every registration, so a board that
     comes back with a changed choice is not left carrying the old one."""
@@ -593,6 +609,110 @@ async def test_re_registration_records_a_withdrawn_publication_choice(node_clien
 
     node = await node_session.get(Node, NODE_ID)
     assert node.publication == "private"
+
+
+# ── Who may register again ───────────────────────────────────────────────────
+
+HELD = f"{NODE_ID} asked to register again; held until its owner or an administrator allows it"
+
+
+async def _give_verified_owner(session) -> str:
+    """Give NODE_ID an owner who confirmed the claim, committed, and return their account id."""
+    owner = User(email="owner@example.com")
+    session.add(owner)
+    await session.flush()
+    session.add(NodeClaim(node_id=NODE_ID, user_id=str(owner.id), email=owner.email, verified=True))
+    await session.commit()
+    return str(owner.id)
+
+
+async def test_a_live_node_with_a_verified_owner_is_held_and_its_owner_mailed_once(
+    node_client, accepted_in_mender, unknown_in_mender, node_session, alerts, monkeypatch, tmp_path
+):
+    """Nothing of the node's moves, the refusal is every refusal's, and two
+    attempts mail the owner once, with the node's page and nothing of the caller."""
+    configure_mail(monkeypatch, tmp_path)
+    outbox = Outbox(monkeypatch, node_session)
+    accepted_in_mender(NODE_ID)
+    first = _register(node_client).json()
+    contact = {"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": None}
+    node_client.put("/v1/nodes/contact", json=contact, headers={"Authorization": f"Bearer {first['token']}"})
+    await _give_verified_owner(node_session)
+    private = AGREEMENTS | {"publication": AGREEMENTS["publication"] | {"choice": "private"}}
+
+    held = [_register(node_client, agreements=private, config=dict(VALID_CONFIG, max_range_km=60.0)) for _ in range(2)]
+    unknown_in_mender(UNKNOWN_ID)
+    unknown = _register(node_client, UNKNOWN_ID)
+
+    assert [r.status_code for r in held] == [403, 403]
+    assert {r.content for r in held} == {unknown.content}
+    assert await _resolves(node_session, first["token"])
+    assert _committed(node_session, "SELECT publication, active_config_version FROM nodes") == [("public", 1)]
+    assert _committed(node_session, "SELECT count(*) FROM node_configs") == [(1,)]
+    assert _committed(node_session, "SELECT count(*) FROM node_contacts") == [(1,)]
+    assert alerts == [("registration_held", HELD, None)] * 2
+    [mailed] = await outbox.send()
+    assert mailed.to == "owner@example.com"
+    assert f"https://{HOST_APP}/nodes/{first['node_ref']}" in mailed.text
+    assert "testclient" not in mailed.text + mailed.html
+
+
+async def test_a_node_with_no_verified_owner_registers_again_once_silent(
+    node_client, accepted_in_mender, node_session, alerts, monkeypatch
+):
+    monkeypatch.setenv("REREGISTER_QUIET_S", "3600")
+    accepted_in_mender(NODE_ID)
+    _register(node_client)
+    two_hours_ago = datetime.now(UTC) - timedelta(hours=2)
+    node_session.add(Node(node_id=OTHER_ID, node_ref=node_auth.mint_node_ref(), last_seen_at=two_hours_ago))
+    await node_session.commit()
+
+    heard = _register(node_client)
+    accepted_in_mender(OTHER_ID)
+    silent = _register(node_client, OTHER_ID)
+
+    assert (heard.status_code, silent.status_code) == (403, 200)
+    assert [a[1] for a in alerts] == [HELD, f"{OTHER_ID} re-registered (quiet); previous token revoked"]
+
+
+def test_an_out_of_range_quiet_setting_falls_back_to_its_default(node_client, accepted_in_mender, monkeypatch):
+    monkeypatch.setenv("REREGISTER_QUIET_S", "99999999999")
+    accepted_in_mender(NODE_ID)
+    _register(node_client)
+
+    assert _register(node_client).status_code == 403
+
+
+async def test_an_approval_lets_one_registration_through(node_client, accepted_in_mender, node_session, alerts):
+    accepted_in_mender(NODE_ID)
+    first = _register(node_client).json()["token"]
+    owner = await _give_verified_owner(node_session)
+    await reregistration.allow(
+        node_session, NODE_ID, role="owner", user_id=owner, by="owner@example.com", now=datetime.now(UTC)
+    )
+    await node_session.commit()
+
+    allowed = _register(node_client)
+    again = _register(node_client)
+
+    assert (allowed.status_code, again.status_code) == (200, 403)
+    assert not await _resolves(node_session, first)
+    assert await _resolves(node_session, allowed.json()["token"])
+    assert [a[1] for a in alerts] == [f"{NODE_ID} re-registered (approval by owner); previous token revoked", HELD]
+
+
+async def test_an_expired_approval_lets_nothing_through(node_client, accepted_in_mender, node_session):
+    accepted_in_mender(NODE_ID)
+    token = _register(node_client).json()["token"]
+    await _give_verified_owner(node_session)
+    two_days_ago = datetime.now(UTC) - timedelta(days=2)
+    await reregistration.allow(
+        node_session, NODE_ID, role="admin", user_id=None, by="admin@example.com", now=two_days_ago
+    )
+    await node_session.commit()
+
+    assert _register(node_client).status_code == 403
+    assert await _resolves(node_session, token)
 
 
 class TestRegistrationPublicationCache:
@@ -629,6 +749,7 @@ class TestRegistrationPublicationCache:
 
     @pytest.mark.parametrize("old,new", [("public", "private"), ("private", "public")])
     @pytest.mark.parametrize("status", ["active", "blocked"])
+    @pytest.mark.usefixtures("no_quiet_window")
     async def test_reregistration_refreshes_changed_choice(
         self, node_client, accepted_in_mender, node_session, monkeypatch, old, new, status
     ):
@@ -930,6 +1051,7 @@ class TestMirrorSource:
         assert len({r.content for r in refusals}) == 1
         assert all(int(r.headers["retry-after"]) > 0 for r in refusals)
 
+    @pytest.mark.usefixtures("no_quiet_window")
     async def test_the_rate_limiter_fires_before_the_mirror_is_read(
         self, node_client, node_session, alerts, monkeypatch
     ):
