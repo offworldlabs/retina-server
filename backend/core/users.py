@@ -204,6 +204,38 @@ class MagicLink(Base):
     used_at: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
 
 
+class SignInRequest(Base):
+    """One asking for a sign-in mail, and what the code in that mail is checked against.
+
+    Every request the sign-in route admits has a row, whatever became of its
+    mail, so a check of a code runs the same for every address.
+
+    The client that asked holds the request's handle and sends it with the code.
+    The row is found by the SHA-256 of that handle, and `address_hash` and
+    `code_hash` are HMACs keyed by the handle itself, which is never stored
+    (core/sign_in_requests.py). So the row holds no address, and neither an
+    address nor a code can be tried against it by anyone without the handle.
+    """
+
+    __tablename__ = "sign_in_requests"
+
+    handle_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # The address as it was asked for, which is not where the mail went when an
+    # account has retired it.
+    address_hash: Mapped[str] = mapped_column(String(64))
+    # The link in the same mail, as magic_links keys it, or null when none was
+    # minted. The code redeems that link, so each spends the other. Not a
+    # foreign key: a link's row is deleted when the link dies, and this one
+    # stays to count the tries.
+    link_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Null when the mail carried no code.
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[float] = mapped_column(Float)
+    # Indexed for the sweep that comes with every new request.
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+
+
 class UserSession(Base):
     """One signed-in browser: what its auth_token cookie names (core/sessions.py).
 

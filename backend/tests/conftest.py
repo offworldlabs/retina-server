@@ -170,6 +170,7 @@ def _clean_db():
     from core.users import (
         MagicLink,
         RetiredLegacyToken,
+        SignInRequest,
         User,
         UserSession,
         async_session_maker,
@@ -180,6 +181,7 @@ def _clean_db():
         await create_db_and_tables()
         async with async_session_maker() as session:
             await session.execute(delete(MagicLink))
+            await session.execute(delete(SignInRequest))
             # Push rows before the sessions, accounts and nodes they hang off,
             # and tickets before the tokens they were sent to.
             await session.execute(delete(PushTicket))

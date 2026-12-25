@@ -189,9 +189,16 @@ def _clear_source_quota():
 # ── Requesting a link ─────────────────────────────────────────────────────────
 
 
+def _unnamed(body: bytes) -> bytes:
+    """A 202's body with HANDLE for the request's own, which is new in every answer."""
+    handle = json.loads(body)["request"]
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", handle)
+    return body.replace(handle.encode(), b"HANDLE")
+
+
 def _answer(response) -> tuple:
-    """Everything a caller can read off a response, byte for byte."""
-    return response.status_code, response.headers.raw, response.content
+    """Everything a caller can read off a 202, byte for byte but for its handle."""
+    return response.status_code, response.headers.raw, _unnamed(response.content)
 
 
 async def _post_as_a_server_would(application, payload: dict, events: list[str]) -> tuple[int, bytes]:
@@ -356,7 +363,7 @@ class TestRequestMagicLink:
         client.post("/api/auth/magic-link/consume", json={"token": "x"})
         second = client.post("/api/auth/magic-link", json={"email": "nobody@example.com"})
         assert first.status_code == second.status_code == 202
-        assert first.json() == second.json()
+        assert _answer(first) == _answer(second)
 
     async def test_every_caller_gets_the_same_bytes(self, client, sent):
         """An address nobody has seen, one with an account, one holding every
@@ -379,7 +386,8 @@ class TestRequestMagicLink:
         assert sent.queued() == 2 + fillers
 
         assert answers["unknown"].status_code == 202
-        assert answers["unknown"].json() == {"status": "accepted"}
+        assert _unnamed(answers["unknown"].content) == b'{"status":"accepted","request":"HANDLE"}'
+        assert len({answer.json()["request"] for answer in answers.values()}) == len(answers)
         for name, answer in answers.items():
             assert _answer(answer) == _answer(answers["unknown"]), name
         assert sorted(message.to for message in sent.delivered()) == sorted(
@@ -524,7 +532,7 @@ class TestTheAnswerGoesFirst:
 
         status, body = await _post_as_a_server_would(app, {"email": address}, events)
 
-        assert (status, body) == (202, b'{"status":"accepted"}')
+        assert (status, _unnamed(body)) == (202, b'{"status":"accepted","request":"HANDLE"}')
         assert events == ["answered", "minting"]
         # Done all the same by the time the call returns, which is what a
         # server's graceful shutdown waits for. Whether a deactivated account
@@ -568,7 +576,7 @@ class TestTheAnswerGoesFirst:
 
         status, body = await _post_as_a_server_would(passing_on_later, {"email": "owner@example.com"}, events)
 
-        assert (status, body) == (202, b'{"status":"accepted"}')
+        assert (status, _unnamed(body)) == (202, b'{"status":"accepted","request":"HANDLE"}')
         assert events == ["answered", "minting"]
         (token,) = minted
         assert token is not None
@@ -604,7 +612,7 @@ class TestTheAnswerGoesFirst:
 
         status, body = await _post_as_a_server_would(application, {"email": "someone@example.com"}, [])
 
-        assert (status, body) == (202, b'{"status":"accepted"}')
+        assert (status, _unnamed(body)) == (202, b'{"status":"accepted","request":"HANDLE"}')
         errors = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
         assert errors == [
             "Could not issue a sign-in link (OperationalError)"
@@ -686,7 +694,7 @@ class TestSignInDestination:
         with_next = client.post("/api/auth/magic-link", json={"email": "owner@example.com", "next": "/settings"})
         without = client.post("/api/auth/magic-link", json={"email": "someone@example.com"})
         assert with_next.status_code == without.status_code == 202
-        assert with_next.json() == without.json()
+        assert _answer(with_next) == _answer(without)
 
 
 class TestSourceQuota:

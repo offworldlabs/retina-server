@@ -258,13 +258,20 @@ async def redeem_magic_link_in(
     """
     if not token or not token.strip():
         return None
+    return await _redeem_by_hash_in(session, _hash_token(token), intent=intent, now=now)
+
+
+async def _redeem_by_hash_in(
+    session: AsyncSession, token_hash: str, *, intent: str, now: float | None = None
+) -> RedeemedLink | None:
+    """`redeem_magic_link_in`, for a link named by its stored hash rather than its token."""
     now = time.time() if now is None else now
     # Claim it in the database before reading anything off it: a
     # read/check/write sequence lets two concurrent redemptions both succeed.
     result = await session.execute(
         update(MagicLink)
         .where(
-            MagicLink.token_hash == _hash_token(token),
+            MagicLink.token_hash == token_hash,
             MagicLink.intent == intent,
             MagicLink.used_at.is_(None),
             MagicLink.expires_at >= now,
@@ -310,15 +317,28 @@ async def consume_magic_link(token: str | None) -> str | None:
     transaction, after its first write, so a change confirmed meanwhile has
     either committed before it or waits for its commit.
     """
+    if not token or not token.strip():
+        return None
     async with async_session_maker() as session:
         async with session.begin():
-            redeemed = await redeem_magic_link_in(session, token, intent=INTENT_SIGNIN)
-            if redeemed is None:
-                return None
-            if await forwarding_address(session, redeemed.email) is not None:
-                logger.info("Refusing a sign-in link for a retired address")
-                return None
-            return redeemed.email
+            return await consume_magic_link_in(session, _hash_token(token))
+
+
+async def consume_magic_link_in(session: AsyncSession, token_hash: str, *, now: float | None = None) -> str | None:
+    """`consume_magic_link`, for a link named by its stored hash and in the
+    caller's transaction: the link is spent if and only if the caller commits.
+
+    For the code mailed with a link, which signs in by spending that link. Its
+    request keeps the link's hash and never saw the token
+    (core/sign_in_requests.py).
+    """
+    redeemed = await _redeem_by_hash_in(session, token_hash, intent=INTENT_SIGNIN, now=now)
+    if redeemed is None:
+        return None
+    if await forwarding_address(session, redeemed.email) is not None:
+        logger.info("Refusing a sign-in link for a retired address")
+        return None
+    return redeemed.email
 
 
 async def peek_magic_link(token: str | None, *, intent: str) -> RedeemedLink | None:
