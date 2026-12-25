@@ -42,7 +42,9 @@ user_sessions. Not copied: node_tokens (credentials), node_claim_challenges
 third-party radars, and their secrets are encrypted under production's key),
 node_contacts (personal details beyond an owner's address) and
 retired_legacy_tokens (the JWT cookies from before sessions are signed with
-production's key, which no receiver holds).
+production's key, which no receiver holds). Nor is nodes.proved_key_fingerprint:
+a node registers with each server on its own, and production's row would
+overwrite the key it proved to a receiver.
 
 Columns are read from each side's own table metadata: the sender sends the
 columns it has, the receiver writes the ones it has, so two environments a
@@ -106,14 +108,15 @@ class Table:
     # bound to the receiver's account at that address.
     owned: bool = False
     # Columns kept off the wire: surrogate keys, which mean nothing in another
-    # database. A session's id is a uuid the account's session list names it
-    # by, so it travels, and a revocation on either side names the same one.
+    # database, and the key a node proved to this server alone. A session's id is
+    # a uuid the account's session list names it by, so it travels, and a
+    # revocation on either side names the same one.
     skipped: frozenset[str] = frozenset({"id"})
 
 
 # In foreign-key order: upserts run down this list and deletes up it.
 TABLES = (
-    Table("nodes", Node, ("node_id",)),
+    Table("nodes", Node, ("node_id",), skipped=frozenset({"proved_key_fingerprint"})),
     Table("node_configs", NodeConfig, ("node_id", "version")),
     Table("node_claims", NodeClaim, ("node_id",), owned=True),
     Table("node_reports", NodeReport, ("node_id",)),
