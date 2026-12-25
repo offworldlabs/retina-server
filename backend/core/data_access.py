@@ -85,8 +85,9 @@ Public:
 
 Limits are counted in this process's memory, which is exact: the server is one
 process on one event loop, and a restart drops every stream anyway. A limit
-counts by the key for a key call and by the account for a session call, so
-each key and the account's own dashboard have a budget apiece.
+counts by the account, never by the key: an account's keys spend one budget
+between them, however many it holds, and its sessions another. So its scripts
+and its own dashboard have a budget apiece, and another key buys no allowance.
 
 Answers are cached CACHE_TTL_S: a key's row by its prefix, and an account's
 entitlement and whether it is active. An unknown prefix is never cached, so
@@ -365,20 +366,26 @@ async def check_data_access(conn: HTTPConnection) -> Principal:
 
 
 def _holder(principal: Principal) -> tuple[str, str] | None:
-    """What a limit counts the principal by: its key, or its account; None for internal access."""
-    if principal.kind == "key" and principal.key_id is not None:
-        return ("key", principal.key_id)
-    if principal.kind == "session" and principal.account_id is not None:
-        return ("account", principal.account_id)
+    """What a limit counts the principal by: its account's keys, or its account's sessions; None for internal access.
+
+    By the account in both cases, and never by the key or the session, so
+    neither a second key nor a second sign-in is a second allowance.
+    """
+    if principal.account_id is None:
+        return None
+    if principal.kind == "key":
+        return ("keys", principal.account_id)
+    if principal.kind == "session":
+        return ("sessions", principal.account_id)
     return None
 
 
-# Never refusing when full: a principal is a key or an account that has passed
-# the checks above, which a caller cannot make up without an entitled account,
-# and a busy map must not refuse an entitled caller its own budget. The bound
-# only sets when expired counters are reclaimed and a warning logged; one
-# counter per principal per minute, it sits far above the keys and accounts
-# expected to call within one minute.
+# Never refusing when full: a holder is an entitled account's keys or its
+# sessions, two per account at most, which a caller cannot make up without
+# another entitled account, and a busy map must not refuse an entitled caller
+# its own budget. The bound only sets when expired counters are reclaimed and
+# a warning logged; one counter per holder per minute, it sits far above the
+# accounts expected to call within one minute.
 _MAX_TRACKED_PRINCIPALS = 10_000
 _requests = FixedWindowCounters(lambda: _clock(), _MAX_TRACKED_PRINCIPALS, label="data access rate limit map")
 
@@ -413,13 +420,13 @@ _streams: dict[tuple[str, str], int] = {}
 async def stream_slot(principal: Principal) -> AsyncIterator[None]:
     """Hold one of the principal's `limits.max_concurrent_streams` while inside.
 
-    Counted by the key for a key and the account for a session; internal
-    access is not counted. One past the limit raises DataAccessDenied, 429
-    `stream_limit`, on entry. An SSE route enters before its response starts
-    and lets the 429 propagate, since one raised inside a streaming body never
-    reaches the caller; a websocket route enters before accept and refuses
-    with it (refuse_upgrade). The slot is given back however the block ends:
-    normally, by an exception, or by the task's cancellation.
+    Counted by the account: its keys' streams together, and its sessions'
+    together; internal access is not counted. One past the limit raises
+    DataAccessDenied, 429 `stream_limit`, on entry. An SSE route enters before
+    its response starts and lets the 429 propagate, since one raised inside a
+    streaming body never reaches the caller; a websocket route enters before
+    accept and refuses with it (refuse_upgrade). The slot is given back however
+    the block ends: normally, by an exception, or by the task's cancellation.
     """
     holder, limit = _holder(principal), principal.limits.max_concurrent_streams
     if holder is None or limit is None:
