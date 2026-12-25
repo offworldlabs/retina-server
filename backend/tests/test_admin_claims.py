@@ -29,7 +29,7 @@ import main
 import routes.admin as admin
 from config.constants import EVENT_LOG_MAX
 from core import sessions, users
-from core.nodes import NodeClaim
+from core.nodes import Node, NodeClaim
 from core.users import (
     ACCESS_ASSERTION_HEADER,
     ANONYMOUS_USER,
@@ -38,9 +38,10 @@ from core.users import (
     async_session_maker,
     get_async_session,
 )
-from services import claim_links, node_refs, registry_mirror
+from services import claim_links, node_refs, registry_mirror, reregistration
 from services.node_claim_store import claim_status, mark_undeliverable, put_challenge, set_claim_address
 from services.node_claiming import complete_claim
+from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
 from tests.migration_helpers import _alembic
 from tests.ownership_helpers import register_node_row, set_node_owner
 
@@ -271,6 +272,52 @@ class TestOnlyAnAdministratorMay:
         assert r.json() == {"detail": "Admin access required"}
 
 
+class TestRegisteringAgain:
+    def test_an_administrator_allows_a_node_to_register_again_for_a_day_on_the_record(self, client, ref):
+        before = time.time()
+        registration_limiter.reset()
+        while registration_limiter.admit(NODE) is None:
+            pass
+
+        r = client.post(f"/api/admin/nodes/{NODE}/reregistration", headers=AS_ADMIN)
+
+        assert [registration_limiter.admit(NODE) for _ in range(REGISTRATION_LIMITS[0][0])] == [None] * 5
+        registration_limiter.reset()
+        assert r.status_code == 201
+        status = r.json()
+        assert (status["node_id"], status["held_at"], status["approval"]["granted_by"]) == (NODE, None, "admin")
+        assert _between(status["approval"]["created_at"], before)
+        assert status["approval"]["expires_at"] - status["approval"]["created_at"] == pytest.approx(86400)
+        assert client.get(f"/api/admin/nodes/{NODE}/reregistration", headers=AS_ADMIN).json() == status
+        [event] = client.get("/api/admin/events", headers=AS_ADMIN).json()
+        assert (event["category"], event["severity"]) == ("node", "info")
+        expires_at = status["approval"]["expires_at"]
+        assert event["meta"] == {"node_id": NODE, "role": "admin", "by": OPERATOR, "expires_at": expires_at}
+
+    def test_an_approval_of_an_attempt_no_longer_held_is_refused_and_changes_nothing(self, client, ref):
+        path = f"/api/admin/nodes/{NODE}/reregistration"
+        earlier = client.post(path, headers=AS_ADMIN).json()["approval"]
+
+        async def _hold_signed():
+            async with async_session_maker() as db:
+                await reregistration.hold(db, await db.get(Node, NODE), datetime.now(UTC), "a" * 64, "a" * 64)
+                await db.commit()
+
+        asyncio.run(_hold_signed())
+        registration_limiter.reset()
+        while registration_limiter.admit(NODE) is None:
+            pass
+
+        r = client.post(path, json={"held_key": None}, headers=AS_ADMIN)
+
+        assert registration_limiter.admit(NODE) is not None
+        registration_limiter.reset()
+        assert r.status_code == 409
+        assert r.json() == {"detail": "This node has tried to register again since the page was loaded."}
+        assert client.get(path, headers=AS_ADMIN).json()["approval"] == earlier
+        assert len(client.get("/api/admin/events", headers=AS_ADMIN).json()) == 1
+
+
 class TestAnOwnerAssignedByAnySpellingOfTheId:
     """uuid.UUID reads one account id in several spellings, and an
     administrator's client sends whichever it holds. node_claims is matched
@@ -359,9 +406,10 @@ def _serving(db: Path) -> Iterator[TestClient]:
         asyncio.run(engine.dispose())
 
 
-def _at_0026_from_a_legacy_owner(db: Path, account_id: str) -> None:
+def _migrated_from_a_legacy_owner(db: Path, account_id: str) -> None:
     """A database at 0025 holding Ada's account and NODE, owned by her under
-    the legacy spelling with the address she claimed it with, migrated to 0026."""
+    the legacy spelling with the address she claimed it with, migrated through
+    0026 to head, which is what a server runs on."""
     up = _alembic("upgrade", "0025", db_path=db)
     assert up.returncode == 0, up.stdout + up.stderr
     con = sqlite3.connect(db)
@@ -387,7 +435,7 @@ def _at_0026_from_a_legacy_owner(db: Path, account_id: str) -> None:
         con.commit()
     finally:
         con.close()
-    up = _alembic("upgrade", "0026", db_path=db)
+    up = _alembic("upgrade", "head", db_path=db)
     assert up.returncode == 0, up.stdout + up.stderr
 
 
@@ -433,7 +481,7 @@ class TestAnOwnerStoredInAnotherSpelling:
     def test_after_0026_every_read_by_account_finds_the_node_and_assigning_it_again_keeps_it(self, tmp_path):
         user_id = "6f1c2b9e-3d4a-4c5b-8e7f-0a1b2c3d4e5f"
         db = tmp_path / "legacy.db"
-        _at_0026_from_a_legacy_owner(db, user_id)
+        _migrated_from_a_legacy_owner(db, user_id)
 
         with _serving(db) as client:
             listed = client.get("/api/admin/users", headers=AS_ADMIN)

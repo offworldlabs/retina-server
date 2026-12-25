@@ -93,6 +93,12 @@ def _key(user: User) -> tuple[str, str]:
     return row.id, key
 
 
+def _bearer(user: User) -> dict[str, str]:
+    """Headers sending the token of a session opened for the account now, as the app sends it."""
+    token, _ = asyncio.run(sessions.open_session(user, user_agent=None, ip=None))
+    return {"Authorization": f"Bearer {token}"}
+
+
 def _get(client: TestClient, headers: dict[str, str] | None = None) -> tuple[int, Any]:
     """The status, and who the gate took the caller for or the reason it refused."""
     response = client.get("/data", headers=headers)
@@ -161,6 +167,60 @@ def test_a_signed_in_session_is_held_to_its_tiers_minute_as_a_key_is(client, mon
         (200, {"kind": "session", "internal": False}),
         (429, "rate_limited"),
     ]
+
+
+def test_an_accounts_keys_spend_one_minute_between_them(client, monkeypatch, two_a_minute):
+    """A second key is no second allowance, nor is one made once the minute is spent."""
+    monkeypatch.setattr(data_access, "_clock", lambda: 1000.0)
+    ada = _account(ADA)
+    (_, first), (_, second) = _key(ada), _key(ada)
+    _, bobs = _key(_account(BOB))
+
+    assert [_get(client, {"x-apikey": key})[0] for key in (first, second)] == [200, 200]
+    _, made_after = _key(ada)
+    assert [_get(client, {"x-apikey": key}) for key in (first, second, made_after)] == [(429, "rate_limited")] * 3
+
+    # Another account's key has its own minute, and so have ada's own sessions.
+    assert _get(client, {"x-apikey": bobs})[0] == 200
+    assert _get(client, _sign_in(ada))[0] == 200
+
+
+async def test_an_accounts_keys_hold_its_streams_between_them():
+    limits = TierLimits("contributor", 60, 2, 86_400)
+
+    def caller(kind, account: str, key_id: str | None = None) -> Principal:
+        return Principal(kind=kind, account_id=account, key_id=key_id, limits=limits, internal=False)
+
+    async with stream_slot(caller("key", "ada", "first")), stream_slot(caller("key", "ada", "second")):
+        with pytest.raises(DataAccessDenied) as refused:
+            async with stream_slot(caller("key", "ada", "third")):
+                pass
+        assert (refused.value.status_code, refused.value.reason) == (429, "stream_limit")
+        async with stream_slot(caller("key", "bob", "bobs")), stream_slot(caller("session", "ada")):
+            pass
+
+
+def test_an_account_holds_no_more_live_keys_than_the_bound_however_many_are_made_at_once():
+    ada, bob = _account(ADA), _account(BOB)
+    asked = api_keys.MAX_LIVE_KEYS + 5
+
+    async def at_once() -> list[Any]:
+        makes = (api_keys.create_key(str(ada.id), f"script {n}") for n in range(asked))
+        return await asyncio.gather(*makes, return_exceptions=True)
+
+    answers = asyncio.run(at_once())
+    made = [answer for answer in answers if not isinstance(answer, BaseException)]
+    assert len(made) == api_keys.MAX_LIVE_KEYS
+    assert all(isinstance(answer, api_keys.KeyLimitReached) for answer in answers if isinstance(answer, BaseException))
+
+    # A revoked key gives its place up, to one key; another account has its own count.
+    asyncio.run(api_keys.revoke_key(made[0][0].id))
+    asyncio.run(api_keys.create_key(str(ada.id), "the replacement"))
+    with pytest.raises(api_keys.KeyLimitReached):
+        asyncio.run(api_keys.create_key(str(ada.id), "one more"))
+    asyncio.run(api_keys.create_key(str(bob.id), "bob's"))
+    live = [row for row in asyncio.run(api_keys.list_keys(str(ada.id))) if row.revoked_at is None]
+    assert len(live) == api_keys.MAX_LIVE_KEYS
 
 
 async def test_a_stream_past_the_tiers_count_is_429_until_one_is_given_back():
@@ -239,6 +299,15 @@ def test_an_entitled_session_passes_and_an_administrator_is_internal_even_with_a
 
     assert _get(client, cookie) == (200, {"kind": "session", "internal": False})
     assert _get(client, {**AS_ADMIN, **cookie}) == (200, {"kind": "admin", "internal": True})
+
+
+def test_a_session_bearer_takes_the_session_step_as_the_cookie_does(client):
+    bearer = _bearer(_account(ADA))
+
+    assert _get(client, bearer) == (200, {"kind": "session", "internal": False})
+    assert _get(client, _bearer(_account(BOB, entitled=False))) == (403, "not_entitled")
+    with client.websocket_connect("/ws/data", headers={"origin": "https://elsewhere.example.com", **bearer}) as socket:
+        assert socket.receive_json() == {"kind": "session", "internal": False}
 
 
 def test_an_access_assertion_that_does_not_verify_makes_nobody_an_administrator(client):
