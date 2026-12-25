@@ -45,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from core.anomaly_alerts import delete_account_alert_data
 from core.auth import INTENT_SIGNIN, _hash_token
 from core.nodes import NodeClaim
 from core.users import (
@@ -703,6 +704,7 @@ async def deactivate_account(user_id: str | uuid.UUID, *, now: datetime | None =
                 return None
             user.is_active = False
             await db.execute(delete(UserSession).where(UserSession.user_id == str(account_id)))
+            await delete_account_alert_data(db, str(account_id))
             await _retire_every_legacy_token(db, str(account_id), now)
     _wake_watches(account_id)
     return user
@@ -737,7 +739,9 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     nobody either way. The address is nobody's afterwards. Claim links to it
     stay, as they are about a node rather than the account, and one clicked
     later makes a new account. Those to an address it retired go, with their
-    claims' challenges and mail (_withdraw_forwarded_claims).
+    claims' challenges and mail (_withdraw_forwarded_claims). Used links of
+    every kind go from its address and from each one it retired, as nothing
+    reads a used link again.
 
     Another account may have retired the address before this one had it,
     which a rollback across migration 0025 leaves, and that account's claim to
@@ -771,8 +775,9 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
                 return False
             if await db.scalar(select(NodeClaim.node_id).where(NodeClaim.user_id == user_key).limit(1)) is not None:
                 raise AccountHoldsNodes
-            # Before the row, which takes the retired addresses with it.
-            await _withdraw_forwarded_claims(db, user_key)
+            # Read before the row goes, which takes the retired addresses with it.
+            retired = list(await db.scalars(select(RetiredAddress.email).where(RetiredAddress.user_id == user_key)))
+            await _withdraw_forwarded_claims(db, retired)
             # Links and retired addresses are keyed on the normalised address
             # (core/auth.py, create_magic_link), where an account's own row
             # may not be.
@@ -790,6 +795,9 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
                 # mailbox holds.
                 await _withdraw_claim_links(db, [address])
             await db.execute(delete(MagicLink).where(MagicLink.email == address, MagicLink.intent == INTENT_SIGNIN))
+            await db.execute(
+                delete(MagicLink).where(MagicLink.email.in_([address, *retired]), MagicLink.used_at.is_not(None))
+            )
             # Before the row, whose cascade takes the change that names it.
             waiting = select(PendingAddressChange.handle).where(PendingAddressChange.user_id == user_key)
             await db.execute(
@@ -802,7 +810,7 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     return True
 
 
-async def _withdraw_forwarded_claims(db: AsyncSession, user_key: str) -> None:
+async def _withdraw_forwarded_claims(db: AsyncSession, retired: list[str]) -> None:
     """Kill every claim link still out for an address the account retired and
     is mailed for, in remove_account's transaction (_withdraw_claim_links).
 
@@ -815,8 +823,7 @@ async def _withdraw_forwarded_claims(db: AsyncSession, user_key: str) -> None:
     So are those to a retired address another account has as its own, which
     is mailed itself (core/users.py, forwarding_address).
     """
-    retired = (await db.execute(select(RetiredAddress.email).where(RetiredAddress.user_id == user_key))).scalars()
-    forwarded = [email for email in retired.all() if await forwarding_address(db, email) is not None]
+    forwarded = [email for email in retired if await forwarding_address(db, email) is not None]
     await _withdraw_claim_links(db, forwarded)
 
 

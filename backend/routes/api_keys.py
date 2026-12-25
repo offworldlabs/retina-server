@@ -3,7 +3,9 @@
 For the key page of a signed-in account. `access` says whether the account may
 use the keyed data API and under which limits; the key routes make a key, list
 the account's keys and revoke one. The full key is in the response that makes
-it and nowhere else: only its hash is stored (services/api_keys.py).
+it and nowhere else: only its hash is stored (services/api_keys.py). An
+account's keys share its limits, and it holds at most MAX_LIVE_KEYS of them at
+once, the revoked ones aside: one more is a 409 until one is revoked.
 
 An administrator is always entitled and has no account row, so has no keys to
 make or list; their access answers as the full, unlimited one.
@@ -16,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.users import get_current_user
-from services.api_keys import create_key, key_to_dict, list_keys, revoke_key
+from services.api_keys import MAX_LIVE_KEYS, KeyLimitReached, create_key, key_to_dict, list_keys, revoke_key
 from services.entitlements import access_status, admin_access, effective_access
 
 router = APIRouter(prefix="/api/auth/me", tags=["auth"])
@@ -70,6 +72,10 @@ async def make_key(body: CreateKeyRequest, user: SignedIn):
         raise HTTPException(422, "Use a name of 1 to 100 characters.") from None
     except LookupError:
         raise HTTPException(404, "Account not found") from None
+    except KeyLimitReached:
+        raise HTTPException(
+            409, f"This account already has {MAX_LIVE_KEYS} keys. Revoke one you no longer use to create another."
+        ) from None
     return {**key_to_dict(row), "key": key}
 
 

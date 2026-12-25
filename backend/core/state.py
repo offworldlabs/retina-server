@@ -1109,6 +1109,26 @@ solver_consensus_filtered: int = 0
 solver_consensus_fallback: int = 0
 solver_consensus_shadow: int = 0
 
+# Delay-and-Doppler cross-check (solver.py's _crosscheck_shadow /
+# retina_geolocator.crosscheck.select_crosscheck), gated by
+# SOLVER_CROSSCHECK_MODE (off/shadow; off by default).  Every count is of
+# what the stage WOULD have done — in shadow mode it changes no solve.  runs
+# is every candidate it reached a verdict on, and splits into agreed (three
+# or more nodes fit one aircraft on delay and Doppler), uncorroborated (a
+# two-node candidate whose agreeing set is too small to count) and
+# no_agreement (no three nodes fit).  would_strip and would_adopt are the
+# agreed verdicts that leave out one of the candidate's own nodes, or take in
+# one of its pool's.  fallback is a candidate the stage could not judge: it
+# raised, or declined to (a node listed twice, fewer than three usable
+# measurements).
+solver_crosscheck_runs: int = 0
+solver_crosscheck_agreed: int = 0
+solver_crosscheck_would_strip: int = 0
+solver_crosscheck_would_adopt: int = 0
+solver_crosscheck_uncorroborated: int = 0
+solver_crosscheck_no_agreement: int = 0
+solver_crosscheck_fallback: int = 0
+
 # Top-down claiming's solver-side honoring (services.tasks.solver's
 # multinode_key_decision), gated on the anchor_key field an anchored solver
 # input carries — no mode read here, ASSOC_CLAIM_MODE lives entirely in the

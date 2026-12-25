@@ -1619,7 +1619,9 @@ the Feature gates table in [`architecture.md`](architecture.md). To flip one:
 edit `backend/.env`, then `docker compose up -d` (env-only, no `--build`).
 Standard rollout is `shadow` first: shadow counters accumulate in
 `/api/test/solver-stats` (`fov`, `claiming`, `consensus` blocks) without the
-stage binding; flip to `active` only after the shadow soak looks sane. Read it
+stage binding; flip to `active` only after the shadow soak looks sane.
+`SOLVER_CROSSCHECK_MODE` has only `off` and `shadow`: its `crosscheck` block
+is read to set its gates, not to bind it. Read it
 on the admin host, where Cloudflare Access signs you in
 (`admin.retina.fm/api/test/solver-stats`), or on the droplet with
 `tst /api/test/solver-stats`.
@@ -2196,6 +2198,12 @@ They work again once the account is entitled.
 Defaults: contributor 60 requests a minute, 2 streams, 86,400 s of history;
 customer 600, 10, 604,800. Read and change them on `/app/backend/data/users.db`.
 No restart is needed.
+
+A tier's requests and streams are counted per account, not per key: all of an
+account's keys spend one allowance between them, and its signed-in sessions
+(the dashboard) another of the same size. An account holds at most 20 keys
+that are not revoked (`MAX_LIVE_KEYS`, `backend/services/api_keys.py`); one
+more is refused with a 409 until one is revoked.
 
 ```bash
 cd /opt/retina-server && docker compose exec -T server python3 - <<'PY'

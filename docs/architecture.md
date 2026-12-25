@@ -366,6 +366,13 @@ are in [`arc-display.md`](arc-display.md).
   job (`scripts/node_performance.py --daily`) in a child process under `nice`,
   then reloads `services/performance_store.py`, the in-memory map the routes
   read (see the runbook, "Node performance").
+- **`services/anomaly_alert_watcher.py`** — the anomaly-alert watcher. Every
+  `ANOMALY_ALERT_SCAN_INTERVAL_S` it matches predicted anomalous objects against
+  opted-in app users' live locations and sends the push through
+  `services/push_sender.py`. One process runs a pass at a time, the holder of
+  the `anomaly-alerts` lease in `push_leases`. It starts only when alerts are
+  active; otherwise startup deletes the stored live locations and alert rows.
+  It never logs coordinates.
 - **`services/mail_outbox.py`** — outbound mail. Sign-in and node-claim links
   are queued in the `mail_outbox` table and sent by a worker inside the app,
   with backoff and retry; `services/mail_events.py` pulls hard bounces and
@@ -406,11 +413,15 @@ gitignored `backend/.env`; unset = the safe default):
 | Env | Values | Default | Staging | Gates |
 |-----|--------|---------|---------|-------|
 | `SOLVER_CONSENSUS_MODE` | `off/shadow/active` | `off` | `active` | n≥3 consensus-refine hypothesis stage |
+| `SOLVER_CROSSCHECK_MODE` | `off/shadow` | `off` | `off` (test: `shadow`) | delay-and-Doppler cross-check: which of a solver candidate's nodes see one aircraft, recorded as `crosscheck_meta` on the solve-history record; nothing that publishes changes |
 | `ASSOC_CLAIM_MODE` | `off/shadow/active` | `off` | `active` | top-down tracklet claiming from global tracks |
 | `FOV_MODE` | `off/shadow/active` | `off` | `active` | learned empirical FOV as association grid + solver beam gate |
 | `ADSB_SEED_MODE` | `off/shadow/active` | `off` | `active` | ADS-B-seeded detection assignment: verified lit tracklets leave dark pairing, re-emitted as `mn-adsb-*` seeded solves |
 | `KNOWN_LANE_MODE` | `off/shadow/binding` | `binding` | `binding` (production: `shadow`) | identity-first known-target claiming: per-frame detections bound to live ADS-B hexes (`state.known_claims`) leave the dark pool before the tracker/association ever see them |
 | `ADSB_FALLBACK_ENABLED` | unset/`1` | unset | `1` | adsb-service polled for claim candidates where real nodes send no ADS-B of their own (`services/tasks/adsb_fallback.py`) |
+| `PUSH_NOTIFICATIONS_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | a push to the owner's phone when a node goes offline and one when it comes back, sent through Expo (`services/push_config.py`); in Docker it comes from the repo-root `.env` through `docker-compose.yml`. Tuned by `EXPO_PUSH_URL`, `EXPO_PUSH_RECEIPTS_URL`, `EXPO_ACCESS_TOKEN` (never logged), `PUSH_RECEIPT_DELAY_S` (`900`) and `PUSH_OFFLINE_COOLDOWN_S` (`3600`), all in `backend/.env.example` |
+| `ANOMALY_ALERTS_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | a push to an opted-in app user when an anomalous object is predicted to be visible near them (`services/anomaly_alert_config.py`); in Docker it comes from the repo-root `.env` through `docker-compose.yml`; active only with `PUSH_NOTIFICATIONS_ENABLED`. Knobs in `backend/.env.example` |
+| `ANOMALY_ALERTS_INCLUDE_SYNTHETIC` | unset/`1` | unset | unset (pinned `0` in `docker-compose.yml`, absent from the deploy examples) | local test runs only: lets the synthetic fleet's anomalies alert |
 | `NODE_TRACKS_MODE` | `off/live` | `off` | `live` | a node that sends its own tracks (node API 1.6.0) is tracked on them in place of the server's tracker; set in `docker-compose.yml`, so every environment runs `live` |
 | `TRACK_SMOOTHER` | `kf/ewma/off` | `kf` | `kf` | display smoothing for multinode tracks (`ewma` is the rollback) |
 | `REPUTATION_PENALTY_SCALE` | float ≥ 0 | `0` | `0` | multiplier on every node-reputation penalty; `0` means no node can be blocked, `1` is the historical behaviour (temporary — see [`runbook.md`](runbook.md)) |
@@ -418,7 +429,9 @@ gitignored `backend/.env`; unset = the safe default):
 `shadow` computes and counts a stage's verdicts (exposed in
 `/api/test/solver-stats`) without letting them bind — the standard soak step
 before flipping `active`. Production sets none of the `off/shadow/active`
-flags (all `off`). `KNOWN_LANE_MODE` differs from its siblings on both axes by
+flags (all `off`). `SOLVER_CROSSCHECK_MODE` has no acting value yet: the test
+droplet's compose overlay sets it to `shadow`, and staging and production
+leave it `off`. `KNOWN_LANE_MODE` differs from its siblings on both axes by
 design: its acting value is named `binding` (a claim *binds* a detection to a
 transponder identity), and its code default is that acting value, because
 three consumers depend on the registry it fills (the known-lane solver, the

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { HttpError } from "@retina/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api/client", () => ({
@@ -87,6 +88,20 @@ describe("the API access page", () => {
     expect(screen.queryByDisplayValue(SECRET)).toBeNull();
     expect(document.body.textContent).not.toContain(SECRET);
     expect(await screen.findByText("rtk_ab12cd34_…")).toBeTruthy();
+  });
+
+  it("says keys share the account's limits, and shows the server's sentence when the account has its fill of keys", async () => {
+    const full = "This account already has 20 keys. Revoke one you no longer use to create another.";
+    show(ACCESS, [KEY]);
+    mocked.createApiKey.mockRejectedValue(new HttpError(409, "Conflict", { detail: full }));
+    expect(await screen.findByText(/Your keys share your limits: another key adds no allowance\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "One more" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create key" }));
+
+    expect(await within(dialog).findByText(full)).toBeTruthy();
+    expect(screen.queryByText(/only time the key is shown/)).toBeNull();
   });
 
   it("revokes a key after asking, and the row shows Revoked", async () => {
