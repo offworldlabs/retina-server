@@ -6,10 +6,11 @@
 /*  were not archived yet when they were first asked for.             */
 /* ------------------------------------------------------------------ */
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { api } from "../../../api/client";
 import { describeFailure, retryDelayMs } from "../../../utils/requestFailure";
+import { archiveRefusalOf, type ArchiveRefusal } from "./archiveAccess";
 import type { AvailabilityHour, AvailabilityResponse } from "./types";
 import { validationDetail, type LoadStatus } from "./useArchiveReplay";
 import { useStoreSession } from "./useStoreSession";
@@ -168,6 +169,11 @@ class AvailabilityStore {
   private todayAnsweredAt: number | null = null;
   /** When today was last asked for, wall ms. */
   private todayAskedAt = Number.NEGATIVE_INFINITY;
+  /** The archive refused this visitor (see failed): nothing is asked for again, for the store's life. */
+  private closed = false;
+
+  /** `onRefused` hears the archive's refusal of this visitor, once, so the replay beside the strip stops asking too. */
+  constructor(private readonly onRefused: (refusal: ArchiveRefusal) => void = () => {}) {}
 
   private snapshot: Snapshot = { hours: this.hours, range: null, status: "idle", error: null };
   private readonly watchers = new Set<() => void>();
@@ -245,6 +251,7 @@ class AvailabilityStore {
 
   private request(plan: Plan): void {
     this.abort();
+    if (this.closed) return;
     const gen = ++this.gen;
     const controller = new AbortController();
     this.inflight = { gen, plan, controller, waiting: null };
@@ -305,6 +312,18 @@ class AvailabilityStore {
       return;
     }
     this.inflight = null;
+    const refusal = archiveRefusalOf(err);
+    if (refusal) {
+      // No session, or an account without API access: asking again gets the
+      // same answer, so nothing is asked for again. The strip words no error
+      // of its own: the bar says why, in place of the strip.
+      this.closed = true;
+      this.status = this.held ? "ready" : "idle";
+      this.error = null;
+      this.publish();
+      this.onRefused(refusal);
+      return;
+    }
     const reason = availabilityErrorOf(err);
     if (reason === null) {
       // A refresh never said it was loading, so there is nothing to undo.
@@ -364,9 +383,30 @@ const IDLE: Snapshot = { hours: [], range: null, status: "idle", error: null };
  * extends or moves the held days when the strip's view settles near or past
  * their edge or, zoomed out to a month, on days they leave out, and asks for
  * today's hours again as the clock plays into the hour they were fetched in.
+ *
+ * `onRefused` hears it when the archive refuses this visitor (no session, or
+ * an account without API access), after which the store asks for nothing
+ * more: the replay's `refuse`, so the first read refused stops them all.
  */
-export function useTrackAvailability({ active, clockMs }: { active: boolean; clockMs: number }): TrackAvailability {
-  const [store, snapshot] = useStoreSession(active, () => new AvailabilityStore(), IDLE);
+export function useTrackAvailability({
+  active,
+  clockMs,
+  onRefused,
+}: {
+  active: boolean;
+  clockMs: number;
+  onRefused?: (refusal: ArchiveRefusal) => void;
+}): TrackAvailability {
+  // Read when a refusal lands, so the store made on the render that turned the hook on calls the latest one.
+  const refused = useRef(onRefused);
+  useEffect(() => {
+    refused.current = onRefused;
+  }, [onRefused]);
+  const [store, snapshot] = useStoreSession(
+    active,
+    () => new AvailabilityStore((refusal) => refused.current?.(refusal)),
+    IDLE,
+  );
   const clockDay = dayOf(clockMs);
 
   useEffect(() => {

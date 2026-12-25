@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Children, isValidElement, useEffect, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import LiveAircraftMap from "./LiveAircraftMap";
 import { MapThemeProvider } from "./useMapTheme";
@@ -163,7 +164,10 @@ const AVAILABILITY = {
 let tracksBody: TracksResponse = DARK;
 /** What /api/data/adsb answers: no aircraft unless a case says otherwise. */
 let adsbBody: AdsbResponse | null = null;
+/** What every archive read answers instead, for a visitor the archive refuses; null for one it serves. */
+let archiveRefusal: Answer | null = null;
 const fetchMock = vi.fn(async (url: string, _init?: RequestInit): Promise<Answer> => {
+  if (archiveRefusal && url.startsWith("/api/data/")) return archiveRefusal;
   if (url.startsWith("/api/data/tracks/availability")) return ok(AVAILABILITY);
   if (url.startsWith("/api/data/tracks?")) return ok(tracksBody);
   if (url.startsWith("/api/data/detections?")) {
@@ -238,6 +242,7 @@ beforeEach(() => {
   drawn.comparisons = [];
   tracksBody = DARK;
   adsbBody = null;
+  archiveRefusal = null;
   fetchMock.mockClear();
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("fetch", fetchMock);
@@ -926,5 +931,75 @@ describe("trails in replay", () => {
     runFrames(61, 50);
     expect(drawn.segments).toEqual([]);
     expect(drawn.head).toBeNull();
+  });
+});
+
+// The archive's reads answer only an account with API access, and the map is
+// open to anyone: a visitor who opens a replay link, or the archive from the
+// toolbar, is told who it is for rather than left on an empty map.
+describe("an archive link opened by a visitor the archive refuses", () => {
+  const refuse = (status: number, detail: unknown): Answer => ({ ok: false, status, json: async () => ({ detail }) });
+  /** Every request to one of the archive's four reads. */
+  const archiveRequests = () => fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/api/data/"));
+
+  /** The map on an archive link, in the router the bar's links need, with the archive answering `answer`. */
+  async function openRefused(answer: Answer) {
+    archiveRefusal = answer;
+    window.history.replaceState(null, "", `/map#${LINK_VIEW}&t=${formatHashT(T_BOTH)}`);
+    render(
+      <MemoryRouter initialEntries={["/map"]}>
+        <MapThemeProvider><LiveAircraftMap /></MapThemeProvider>
+      </MemoryRouter>,
+    );
+    await until(() => Boolean(screen.queryByTestId("archive-access")), "the archive's refusal to show");
+    await settle();
+    runFrames();
+  }
+
+  it("ends in the sign-in notice with no session, and asks the archive for nothing more", async () => {
+    await openRefused(refuse(401, { reason: "missing_credentials", message: "Send an API key, or sign in." }));
+
+    expect(within(bar()!).getByRole("status")).toHaveTextContent("Archive replay needs a signed-in account with API access.");
+    expect(within(bar()!).getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+    // Not sent to the login page: the map is the visitor's to stay on.
+    expect(window.location.pathname).toBe("/map");
+    expect(pill()).toHaveTextContent(/ARCHIVE/);
+    expect(screen.queryByRole("slider", { name: "Replay position" })).toBeNull();
+    expect(bar()).not.toHaveTextContent(/Loading|Archive request failed/);
+
+    // What went out together as the link opened, before any answer: each of
+    // the archive's reads once at most. Nothing since, and none again.
+    const asked = archiveRequests();
+    const reads = asked.map((url) => url.split("?")[0]);
+    expect(reads).toContain("/api/data/tracks");
+    expect(new Set(reads).size).toBe(reads.length);
+    await settle(1_500);
+    runFrames();
+    expect(archiveRequests()).toEqual(asked);
+    expect(screen.getByTestId("archive-access")).toBeInTheDocument();
+  });
+
+  it("ends in the server's own sentence for an account without API access, with the way to ask for it", async () => {
+    const sentence = "API access is for accounts that contribute data.";
+    await openRefused(refuse(403, { reason: "not_entitled", message: sentence }));
+
+    expect(within(bar()!).getByRole("status")).toHaveTextContent(sentence);
+    expect(within(bar()!).getByRole("link", { name: "API access" })).toHaveAttribute("href", "/api-access");
+    const asked = archiveRequests();
+    await settle(1_500);
+    expect(archiveRequests()).toEqual(asked);
+  });
+
+  it("goes back to the live map from the notice", async () => {
+    await openRefused(refuse(401, { reason: "missing_credentials", message: "Send an API key, or sign in." }));
+    const asked = archiveRequests();
+
+    fireEvent.click(within(bar()!).getByRole("button", { name: "Back to live" }));
+    await settle();
+
+    expect(bar()).toBeNull();
+    expect(parseHash().t).toBeUndefined();
+    expect(Socket.instances.length).toBeGreaterThan(0);
+    expect(archiveRequests()).toEqual(asked);
   });
 });

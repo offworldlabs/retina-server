@@ -19,26 +19,34 @@ All of them are one SPA, the console (`dashboard/`), served at the root.
   and a local stack. Production and staging run none.
   A `#t=<ISO time>` link opens the map in archive mode, which replays
   `/api/data/tracks` through the same feed hook. There `G` shows the
-  archived ADS-B traffic of the replayed instant (`/api/data/adsb`).
+  archived ADS-B traffic of the replayed instant (`/api/data/adsb`). The live
+  map is public; the archive reads are gated (Who may read what, under Auth
+  model), so in archive mode a visitor with no session, or an account without
+  access, gets the archive bar's notice in place of its controls: why, the way
+  to sign in or to the API access page, and the way back to live.
 - **console pages** — your nodes and their data, the node claim page with
   resend, the account page with name, sessions, address change and deletion,
   metrics. A session is required for all of it bar the routes listed in
   `dashboard/src/utils/publicRoutes.ts`, which render to anyone and are backed
   only by endpoints that already publish. A caller with no session gets a nav
   holding those routes alone, so nothing on screen leads to the login card.
-- **data explorer** (`/data`) — the public detection archive browser, one of the
-  console's public routes. Old links to the standalone page it replaced keep
+- **data explorer** (`/data`) — the detection archive browser, a console page
+  that needs a session. Old links to the standalone page it replaced keep
   their filters through the redirect. It reads `/api/data/archive`, which is
-  unauthenticated, names each file by its node's `node_ref` (the store is keyed
-  on `node_id` and the route translates both ways) and drops private nodes for
-  every caller, their owner included. A signed-in owner reads their own nodes'
-  files, private ones too, from `/api/auth/me/archive`, each from when it became
-  theirs; no public route answers differently by session.
+  gated (Who may read what, under Auth model), names each file by its node's
+  `node_ref` (the store is keyed on `node_id` and the route translates both
+  ways) and drops private nodes for every caller, their owner included. A
+  signed-in account without access sees the "API access required" notice
+  there. A signed-in owner reads their own nodes' files, private ones too, from
+  `/api/auth/me/archive`, each from when it became theirs, which asks for the
+  session alone; `/api/data/archive` answers every caller it admits alike.
 - **tracks archive** — the published solves, read back for the map's archive
   mode. `/api/data/tracks` takes a window of at most 60 minutes, a required
   bbox (at most `MAP_VIEWPORT_MAX_KM` on its long side, clipped around its
   centre past that; see Public map viewport below) and a fleet (`real` by
-  default, `synthetic`, or `all` to add mixed and no-contributor solves), and
+  default, `synthetic`, or `all` to add mixed and no-contributor solves; the
+  last two are served to internal access only, and a key or a session asking
+  for either gets 403), and
   returns up to 50,000 rows by frame time, with
   `truncated` past that. Contributors go out as `node_refs`, the refs the live
   feed published them under at the time, or the ones they resolve to now where
@@ -209,7 +217,8 @@ All of them are one SPA, the console (`dashboard/`), served at the root.
   true node positions. `/api/data/adsb` takes a window of at most 60
   minutes, a required bbox (at most `MAP_VIEWPORT_MAX_KM` on its long side,
   clipped around its centre past that; see Public map viewport below) and a
-  fleet (`real` by default, `synthetic` or `all`), and returns up to 100,000
+  fleet (`real` by default; `synthetic` or `all` for internal access only, as
+  on the tracks route), and returns up to 100,000
   rows by time then hex, with `truncated` past that and one fix per aircraft
   per snapshot, the freshest that may be published, with when it was received
   (`seen_ms`, to the second, never after the snapshot). A node's own fix is
@@ -226,15 +235,17 @@ All of them are one SPA, the console (`dashboard/`), served at the root.
   `/api/data/adsb`, spend one budget per client address, kept in the app
   (`services/archive_rate_limit.py`): `ARCHIVE_RATE_BURST` reads per 10 s (30
   unless set) and `ARCHIVE_RATE_PER_MINUTE` per minute (120), both of which must
-  have room. The address is the peer after uvicorn's trusted-proxy handling,
+  have room. The gate is asked first, so a caller it refuses is not counted,
+  and a key or a session spends a request of its tier's minute on each read as
+  well. The address is the peer after uvicorn's trusted-proxy handling,
   so a forwarding header from anyone but the local nginx changes nothing, and an
   IPv6 /64 is one address. Past either window the answer is `429` with
   `Retry-After`, the seconds until every full window has room again. The
   addresses it counts are bounded in number, and when full it refuses addresses
   it does not hold rather than forget a live one. The Data Explorer's
   `/api/data/archive` listing and downloads are not counted, since its scans and
-  download scripts read in bursts; nginx's per-IP `api` zone bounds
-  them, as it does every route.
+  download scripts read in bursts; the tier's requests a minute bound them, and
+  nginx's per-IP `api` zone, as it does every route.
 - **admin** (`admin.retina.fm`) — the dashboard bundle again, built at a root and
   serving the admin route table, user management among it, which
   `dashboard/src/utils/surface.ts` selects from the hostname. It keeps a name of
@@ -536,20 +547,36 @@ These reads need credentials: `/api/v1/solver/aircraft`, `/api/v1/ground-truth/*
 `/api/radar/status`, `/api/radar/nodes`, `/api/radar/analytics` (and
 `/analytics/{id}`), `/api/radar/anomalies`, `/api/radar/accuracy`,
 `/api/radar/association/*`, `/api/stats/summary`, `/api/radar/data/aircraft.json`,
-`/ws/aircraft` and `GET /api/radar/stream`.
+`/ws/aircraft`, `GET /api/radar/stream`, and the archive reads:
+`/api/data/archive` (and `/archive/{key}`), `/api/data/tracks`,
+`/api/data/tracks/availability`, `/api/data/detections` and `/api/data/adsb`.
 
 - **Anonymous:** 401 `missing_credentials`.
-- **Account key or entitled session:** real nodes only.
+- **Account key or entitled session:** real nodes only. An account is entitled
+  as a contributor (it owns a node that reported on enough recent days) or by
+  an administrator's grant; the runbook's API access section has the rule.
+  Each call spends one request of the tier's minute, and past it the answer
+  is 429 `rate_limited` with `Retry-After`.
+- **Key or session of an account without access:** 403 `not_entitled`,
+  `lapsed` or `grant_ended`.
 - **Administrator or the radar key** (`X-API-Key: <RADAR_API_KEY>`): internal
   access, the whole answer including the synthetic fleet.
 
+On the archive's map reads the fleet is a parameter, so "real nodes only"
+is a refusal there: `fleet=synthetic` or `fleet=all` from a key or a session
+gets 403. Private nodes are withheld on every `/api/data/*` read from every
+caller, internal access included; an owner reads their own nodes' files from
+`/api/auth/me/archive`, which needs the session and no entitlement.
+
 Not gated: `/ws/aircraft/live`, `/api/radar/data/aircraft-live.json`,
-`/api/radar/leaderboard`, `/api/data/*`, `/api/health` and the write routes.
-The live map's feed and the tracks, detections and ADS-B archive reads answer
-only inside a box instead (Public map viewport, under Data flow).
+`/api/radar/leaderboard`, `/api/health` and the write routes.
+The live map's feed answers only inside a box instead (Public map viewport,
+under Data flow); the tracks, detections and ADS-B archive reads require the
+same box behind the gate.
 `GET /api/map/nodes` is public and lists every published real node; the public
 map draws its node markers and coverage from it. The console shows "API access
-required" on a 403 from a network-wide page.
+required" on a 403 from a network-wide page, the Data Explorer among them, and
+the map's archive mode shows its own notice to a caller without access.
 
 ## Deploy
 

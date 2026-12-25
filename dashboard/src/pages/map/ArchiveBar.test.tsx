@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpError } from "@retina/shared";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { stubViewport } from "../../test/matchMedia";
 import { timelineProps } from "../../test/stubs/edscTimeline";
 import ArchiveBar, { windowTouchesCold, type ArchiveBarProps } from "./ArchiveBar";
 import { parseUtcInput } from "./archiveTimeline";
+import { SIGNED_OUT_MESSAGE } from "./replay/archiveAccess";
 import { ARCHIVE_EARLIEST_MS, ARCHIVE_LAG_MS, AT_LIVE_EDGE_TITLE, UNREADABLE_MESSAGE, archiveErrorOf } from "./replay/useArchiveReplay";
 
 const at = (iso: string) => Date.parse(iso);
@@ -704,5 +706,76 @@ describe("ArchiveBar hour strip on a phone", () => {
     fireEvent.click(toggle());
     await screen.findByTestId("edsc-timeline");
     expect(timelineProps.last).toMatchObject({ center: CLOCK + 90_000, zoom: 2 });
+  });
+});
+
+// The archive answers only an account with API access. The replay closes on
+// its first refusal (replay/archiveAccess.ts), and the bar says who the
+// archive is for in place of controls nothing would answer.
+describe("ArchiveBar for a visitor the archive refuses", () => {
+  function Where() {
+    const { pathname, state } = useLocation();
+    return <output aria-label="location">{`${pathname} ${JSON.stringify(state)}`}</output>;
+  }
+
+  /** The bar on the map's own route, in the router its links need. */
+  function setupRefused(over: Partial<ArchiveBarProps>) {
+    const p = props({ status: "error", windowRange: null, count: 0, trackCount: 0, ...over });
+    render(
+      <MemoryRouter initialEntries={["/map"]}>
+        <Routes>
+          <Route path="/map" element={<ArchiveBar {...p} />} />
+          <Route path="*" element={null} />
+        </Routes>
+        <Where />
+      </MemoryRouter>,
+    );
+    return p;
+  }
+
+  const region = () => screen.getByRole("region", { name: "Archive replay" });
+
+  it("tells a visitor with no session that replay needs a signed-in account with API access, with the way to sign in", () => {
+    setupRefused({ refusal: { kind: "signed-out" } });
+
+    expect(SIGNED_OUT_MESSAGE).toBe("Archive replay needs a signed-in account with API access.");
+    expect(within(region()).getByRole("status")).toHaveTextContent(SIGNED_OUT_MESSAGE);
+    const signIn = within(region()).getByRole("link", { name: "Sign in" });
+    expect(signIn).toHaveAttribute("href", "/login");
+    expect(within(region()).queryByRole("link", { name: "API access" })).toBeNull();
+
+    // To the sign-in card, carrying the map as the page to come back to.
+    fireEvent.click(signIn);
+    expect(screen.getByLabelText("location")).toHaveTextContent('/login {"fromOpenPage":true,"next":"/map"}');
+  });
+
+  it("tells an account without API access why in the server's own sentence, with the way to ask for it", () => {
+    const sentence = "This account's access to the data API has lapsed.";
+    setupRefused({ refusal: { kind: "no-access", message: sentence } });
+
+    expect(within(region()).getByRole("status")).toHaveTextContent(sentence);
+    expect(within(region()).getByRole("link", { name: "API access" })).toHaveAttribute("href", "/api-access");
+    expect(within(region()).queryByRole("link", { name: "Sign in" })).toBeNull();
+  });
+
+  it("offers no retry and none of the controls, which nothing would answer", () => {
+    setupRefused({ refusal: { kind: "signed-out" } });
+
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByLabelText("Archive time (UTC)")).toBeNull();
+    expect(screen.queryByRole("slider", { name: "Replay position" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+    expect(screen.queryByTestId("edsc-timeline")).toBeNull();
+    expect(region()).not.toHaveTextContent("Archive request failed");
+  });
+
+  it("leaves archive mode for the live map from Back to live", () => {
+    const p = setupRefused({ refusal: { kind: "no-access", message: "No access." } });
+
+    fireEvent.click(within(region()).getByRole("button", { name: "Back to live" }));
+    expect(p.onJumpToNow).toHaveBeenCalledTimes(1);
+    expect(p.onRetry).not.toHaveBeenCalled();
+    expect(p.onSeek).not.toHaveBeenCalled();
   });
 });

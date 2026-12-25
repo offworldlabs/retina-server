@@ -1,6 +1,11 @@
-"""What the public archive routes share: the query-parameter rules (the fleet
+"""What the map's archive routes share: the query-parameter rules (the fleet
 filter, the time instants and the bounding box, each answered with a 422 when
-malformed), and the thread pool the tracks and ADS-B routes read their stores on."""
+malformed), and the thread pool the tracks and ADS-B routes read their stores on.
+
+Every archive route is behind the data-access gate (core/data_access.py): a
+key or a signed-in session of an entitled account, an administrator, or the
+radar key. `fleet_filter` holds the gate's rule that a key or a session is
+shown real nodes only: the synthetic fleet is for internal access."""
 
 import asyncio
 import re
@@ -10,9 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.data_access import Principal, require_data_access
 from services import tracks_store
 from services.viewport import clip_bbox
 
@@ -25,6 +31,28 @@ _NUMBER = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 
 def invalid_parameter(detail: str) -> HTTPException:
     return HTTPException(status_code=422, detail=detail)
+
+
+def fleet_filter(description: str) -> Callable[..., Fleet]:
+    """The `fleet` query parameter of a gated archive route, as a dependency.
+
+    `real` is anyone's the gate admits. `synthetic` and `all` are answered to
+    internal access alone, and a 403 to a key or a session, rather than cut to
+    the real rows: the caller named a fleet, and an empty or partial answer
+    would read as an archive that holds none of it.
+    """
+
+    def _fleet(
+        fleet: Fleet = Query("real", description=description),
+        principal: Principal = Depends(require_data_access),
+    ) -> Fleet:
+        if fleet != "real" and not principal.internal:
+            raise HTTPException(
+                status_code=403, detail="Only fleet=real is served to an account; the synthetic fleet is internal."
+            )
+        return fleet
+
+    return _fleet
 
 
 def parse_instant_ms(value: str, name: str) -> int:

@@ -1,10 +1,13 @@
-"""Public data archive API.
+"""The detection archive API: the files the network's nodes archived.
 
-Unauthenticated, and it hands out whole detection files: per-detection delay,
-Doppler and SNR plus the node's rx/tx geometry, for one node at a time.  That
-makes it the most literal reading of "publish this node's detections" the
-server has, so a node whose owner registered it private is not listed here and
-its keys do not download.
+Behind the data-access gate (core/data_access.py): a key or a signed-in
+session of an entitled account, an administrator, or the radar key. It hands
+out whole detection files: per-detection delay, Doppler and SNR plus the
+node's rx/tx geometry, for one node at a time.  That makes it the most literal
+reading of "publish this node's detections" the server has, so a node whose
+owner registered it private is not listed here and its keys do not download,
+whoever asks: an entitled account is shown the published network, and its own
+private nodes only through its owner archive.
 
 No key, parameter or body it hands out names a node's private id; keys go out
 and come back under the node's published identity (``node_ref=``).  That
@@ -12,13 +15,14 @@ handling lives in services/archive_access.py, which an owner's own archive
 reads through as well, with a scope of their nodes in place of this one.
 """
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from core.data_access import require_data_access
 from services.archive_access import key_node_id as _key_node_id  # noqa: F401  (tests/test_publication.py)
 from services.archive_access import list_files, public_scope, read_file
 from services.storage import list_archived_files, read_archived_file
 
-router = APIRouter(tags=["archive"])
+router = APIRouter(tags=["archive"], dependencies=[Depends(require_data_access)])
 
 
 @router.get("/api/data/archive")

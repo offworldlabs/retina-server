@@ -1,7 +1,8 @@
-"""Public detections archive: what the network's nodes detected in a past window.
+"""Detections archive: what the network's nodes detected in a past window.
 
-Unauthenticated, like the detection archive in routes/archive.py, and read from
-the same store, published the way that archive publishes it: through its public
+Behind the data-access gate (core/data_access.py), like the detection archive
+in routes/archive.py, and read from the same store, published the way that
+archive publishes it: through its public
 scope (services/archive_access.public_scope), so a node registered private
 contributes nothing, every other node goes out under its published identity,
 and the receiver position is the published one the writer stamped into the
@@ -16,18 +17,30 @@ export, which the Data Explorer's file downloads already are.
 import asyncio
 
 import orjson
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from config.constants import DETECTIONS_ROW_CAP, DETECTIONS_WINDOW_MAX_MS
-from routes.archive_common import ArchiveViewport, Fleet, invalid_parameter, parse_instant_ms, view_bbox, viewport_of
+from core.data_access import require_data_access
+from routes.archive_common import (
+    ArchiveViewport,
+    Fleet,
+    fleet_filter,
+    invalid_parameter,
+    parse_instant_ms,
+    view_bbox,
+    viewport_of,
+)
 from services import detections_store
 from services.archive_access import public_scope
 
-router = APIRouter(tags=["archive"])
+router = APIRouter(tags=["archive"], dependencies=[Depends(require_data_access)])
 
-_FLEET_HELP = "real (the default), synthetic, or all: the fleet of the node that made the detection, by its id."
+_FLEET_HELP = (
+    "real (the default), synthetic, or all: the fleet of the node that made the detection, by its id."
+    " synthetic and all are for internal access; a key or a session asking for either is refused 403."
+)
 _WINDOW_MINUTES = DETECTIONS_WINDOW_MAX_MS // 60_000
 
 
@@ -85,7 +98,7 @@ async def archived_detections(
         description="south,west,north,east; west > east crosses the antimeridian. "
         "A detection is inside when its receiver or its transmitter is. Required. A box longer than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.",
     ),
-    fleet: Fleet = Query("real", description=_FLEET_HELP),
+    fleet: Fleet = Depends(fleet_filter(_FLEET_HELP)),
 ) -> Response:
     """The detections the network archived with from <= frame time < to.
 

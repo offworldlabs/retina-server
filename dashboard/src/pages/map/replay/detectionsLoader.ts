@@ -96,6 +96,12 @@ export interface DetectionsHost {
   bbox(): readonly [number, number, number, number] | null;
   /** A window landed (`landed`), or the layer's state changed without one (null). */
   changed(landed: DetectionWindow | null): void;
+  /**
+   * A request failed with `err`: whether that was the archive refusing this
+   * visitor (archiveAccess.ts), on which the session lets go of everything,
+   * this loader's own included, and `changed` is not called.
+   */
+  refused?(err: unknown): boolean;
 }
 
 interface Held {
@@ -643,6 +649,8 @@ export class DetectionsLoader {
       return;
     }
     this.out = null;
+    // The archive is closed to this visitor: the session lets go of everything, this layer's own included.
+    if (this.host.refused?.(err)) return;
     // An abort only means the request was let go of: no failure. Nor does a
     // 429 while a drag holds back a start over: the clock has left what it
     // asked for, so it is let go of, as a jump away lets go of one waiting.

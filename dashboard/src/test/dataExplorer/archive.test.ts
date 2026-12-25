@@ -13,6 +13,7 @@ import {
   LISTING_TIMEOUT_MS,
   PAGE,
   routeFor,
+  THROTTLE_RETRIES,
 } from "../../pages/user/dataExplorer/archive";
 
 const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }));
@@ -107,6 +108,103 @@ describe("fetchDayListing", () => {
     requestMock.mockResolvedValue({ files: [], total: 0 });
     await fetchDayListing("2026-09-17", "ret-a");
     expect(requestMock.mock.calls[0][1]).toMatchObject({ referrerPolicy: "strict-origin" });
+  });
+});
+
+// The network's listing spends the account's requests-a-minute budget, which
+// every gated read the console makes shares; a range is a request per page per
+// day. Read off the status, as the app reads any failure.
+describe("fetchDayListing, turned away for asking too often", () => {
+  /** A 429 naming `retryAfterMs` as its wait, as HttpError carries it. */
+  const limited = (retryAfterMs: number | null) => ({
+    status: 429,
+    retryAfterMs,
+    body: { detail: { reason: "rate_limited", message: "Too many requests for this account." } },
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits out the Retry-After and asks for the same page again, rather than failing the day", async () => {
+    requestMock.mockRejectedValueOnce(limited(12_000)).mockResolvedValue({ files: rows(3), total: 3 });
+    const listing = fetchDayListing("2026-09-17", null);
+
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    expect(requestMock.mock.calls[1][0]).toBe(requestMock.mock.calls[0][0]);
+    expect(await listing).toHaveLength(3);
+  });
+
+  it("picks up at the page that was refused, keeping the pages it already has", async () => {
+    requestMock
+      .mockResolvedValueOnce({ files: rows(PAGE), total: PAGE + 2 })
+      .mockRejectedValueOnce(limited(1_000))
+      .mockResolvedValue({ files: rows(2, "ret-b"), total: PAGE + 2 });
+    const listing = fetchDayListing("2026-09-17", null);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await listing).toHaveLength(PAGE + 2);
+    expect(requestMock.mock.calls.map((c) => new URLSearchParams((c[0] as string).split("?")[1]).get("offset"))).toEqual([
+      "0",
+      String(PAGE),
+      String(PAGE),
+    ]);
+  });
+
+  it("does not ask again sooner than a second, nor wait longer than a minute, whatever the answer named", async () => {
+    requestMock
+      .mockRejectedValueOnce(limited(0))
+      .mockRejectedValueOnce(limited(3_600_000))
+      .mockResolvedValue({ files: [], total: 0 });
+    const listing = fetchDayListing("2026-09-17", null);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+    await listing;
+  });
+
+  it("gives up after a few waits, so a limit that never lifts shows as the day's failure", async () => {
+    requestMock.mockRejectedValue(limited(1_000));
+    const listing = fetchDayListing("2026-09-17", null);
+    const failed = expect(listing).rejects.toMatchObject({ status: 429 });
+
+    await vi.advanceTimersByTimeAsync(THROTTLE_RETRIES * 1_000);
+    await failed;
+    expect(requestMock).toHaveBeenCalledTimes(THROTTLE_RETRIES + 1);
+  });
+
+  it("stops waiting when the listing is cancelled", async () => {
+    requestMock.mockRejectedValue(limited(30_000));
+    const controller = new AbortController();
+    const listing = fetchDayListing("2026-09-17", null, controller.signal);
+    const cancelled = expect(listing).rejects.toMatchObject({ name: "AbortError" });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    await cancelled;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits out the owner's listing the same way", async () => {
+    requestMock.mockRejectedValueOnce(limited(2_000)).mockResolvedValue({ files: rows(1), total: 1 });
+    const listing = fetchDayListing("2026-09-17", null, undefined, "owner");
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await listing).toHaveLength(1);
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    expect(requestMock.mock.calls[1][0]).toContain("/api/auth/me/archive?");
   });
 });
 
@@ -218,7 +316,7 @@ describe("routeFor", () => {
     expect(routeFor("k", listed([], ["k"]), "public")).toBe("owner");
   });
 
-  it("prefers the public route for a key only it listed, which needs no session", () => {
+  it("prefers the network's route for a key only it listed", () => {
     expect(routeFor("k", listed(["k"], []), "owner")).toBe("public");
   });
 

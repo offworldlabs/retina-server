@@ -63,6 +63,26 @@ test.describe("API radar endpoints", () => {
     expect((await res.json()).detail.reason).toBe("missing_credentials");
   });
 
+  // The archive reads sit behind the same gate. Each is asked with parameters
+  // its route accepts, so the refusal can only be the gate's.
+  test("an anonymous read of the archive is refused", async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const to = Date.now();
+    const window = `from=${to - 600_000}&to=${to}&bbox=-1,-1,1,1`;
+    for (const path of [
+      "/api/data/archive?limit=1",
+      "/api/data/archive/e2e/no-such-file.parquet",
+      `/api/data/tracks?${window}`,
+      `/api/data/tracks/availability?from=${day}&to=${day}`,
+      `/api/data/detections?${window}`,
+      `/api/data/adsb?${window}`,
+    ]) {
+      const res = await ctx.get(`${API}${path}`);
+      expect(res.status(), path).toBe(401);
+      expect((await res.json()).detail.reason, path).toBe("missing_credentials");
+    }
+  });
+
   test("GET /api/map/nodes lists real nodes only", async () => {
     const res = await ctx.get(`${API}/api/map/nodes`);
     expect(res.status()).toBe(200);

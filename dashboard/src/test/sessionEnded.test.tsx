@@ -209,9 +209,9 @@ afterEach(() => {
 
 describe("a session that ends elsewhere, seen from an open page", () => {
   it("drops the identity and the owner's nodes at the next ask, without a page load", async () => {
-    const loc = stubLocation("/data");
+    const loc = stubLocation("/leaderboard");
     const untouched = loc.href;
-    renderConsole(<OwnedPage />, "/data");
+    renderConsole(<OwnedPage />, "/leaderboard");
     await waitFor(() => expect(owned()).toHaveTextContent("ready Roof,Mast"));
     expect(screen.getByLabelText("seen")).toHaveTextContent("Roof,Mast");
     const asksBefore = ownerAsks();
@@ -253,25 +253,6 @@ describe("a session that ends elsewhere, seen from an open page", () => {
     expect(ownerAsks()).toBe(asksAfter);
     expect(map()).not.toHaveTextContent(ROOF_REF);
   });
-
-  // Reviewer case R8: the Data Explorer kept listing the private node's files.
-  it("takes the private node's files off the Data Explorer", async () => {
-    stubLocation("/data");
-    renderConsole(<DataExplorerPage />, `/data?from=${DAY}&to=${DAY}`);
-    expect((await screen.findAllByText(/part-roof/)).length).toBeGreaterThan(0);
-
-    server.live = false;
-    await elapse(61_000);
-
-    await waitFor(() => expect(screen.queryAllByText(/part-roof/)).toHaveLength(0));
-    expect(screen.getByRole("link", { name: "Sign in" })).toBeInTheDocument();
-    // Redrawn as a visitor's: the network's archive, which never lists Roof.
-    await waitFor(() => expect(screen.queryAllByText(/part-hill/).length).toBeGreaterThan(0));
-    expect(paths().filter((p) => p.startsWith("/api/data/archive?") && p.includes(ROOF_REF))).toEqual([]);
-    const asksAfter = ownerAsks();
-    await elapse(10 * 60_000);
-    expect(ownerAsks()).toBe(asksAfter);
-  });
 });
 
 describe("a session that ends elsewhere, seen from a page that needs one", () => {
@@ -293,16 +274,36 @@ describe("a session that ends elsewhere, seen from a page that needs one", () =>
     expect(identity()).toHaveTextContent("ada@example.com");
     stop();
   });
+
+  // Reviewer case R8: the Data Explorer kept listing the private node's files.
+  // It is no open page now, since the archive it lists answers only an
+  // account: the caller is sent to sign in, which drops the files with the
+  // document, and no network-wide route is told of the private node meanwhile.
+  it("sends the caller on the Data Explorer to sign in, with the page to return to", async () => {
+    const loc = stubLocation("/data");
+    const told = vi.fn();
+    const stop = onSessionEnded(told);
+    renderConsole(<DataExplorerPage />, `/data?from=${DAY}&to=${DAY}`);
+    expect((await screen.findAllByText(/part-roof/)).length).toBeGreaterThan(0);
+
+    server.live = false;
+    await elapse(61_000);
+
+    await waitFor(() => expect(loc.href).toBe("/login?next=%2Fdata"));
+    expect(told).not.toHaveBeenCalled();
+    expect(paths().filter((p) => !p.startsWith("/api/auth/") && p.includes(ROOF_REF))).toEqual([]);
+    stop();
+  });
 });
 
 describe("the 401s that already meant signed out", () => {
   it("takes the who-am-I probe's 401 as signed out, once, with nothing more asked", async () => {
     server.live = false;
-    const loc = stubLocation("/data");
+    const loc = stubLocation("/leaderboard");
     const untouched = loc.href;
     const told = vi.fn();
     const stop = onSessionEnded(told);
-    renderConsole(<OwnedPage />, "/data");
+    renderConsole(<OwnedPage />, "/leaderboard");
     await waitFor(() => expect(owned()).toHaveTextContent(/^signed-out$/));
 
     await elapse(10 * 60_000);
@@ -318,11 +319,11 @@ describe("the 401s that already meant signed out", () => {
 
   it("takes the sign-out's 401 as signed out, with no notice and nothing more asked", async () => {
     server.logout = () => Promise.resolve(json(401, { detail: "Not authenticated" }));
-    const loc = stubLocation("/data");
+    const loc = stubLocation("/leaderboard");
     const untouched = loc.href;
     const told = vi.fn();
     const stop = onSessionEnded(told);
-    renderConsole(<OwnedPage />, "/data");
+    renderConsole(<OwnedPage />, "/leaderboard");
     await waitFor(() => expect(owned()).toHaveTextContent("ready Roof,Mast"));
     const asksBefore = ownerAsks();
 
@@ -344,9 +345,9 @@ describe("the 401s that already meant signed out", () => {
   // session it met is the one just ended, which says nothing new.
   it("keeps one notice for an unconfirmed sign-out when a late owner request then answers 401", async () => {
     server.logout = () => Promise.resolve(json(500, { detail: "the server's own words" }));
-    const loc = stubLocation("/data");
+    const loc = stubLocation("/leaderboard");
     const untouched = loc.href;
-    renderConsole(<OwnedPage />, "/data");
+    renderConsole(<OwnedPage />, "/leaderboard");
     await waitFor(() => expect(owned()).toHaveTextContent("ready Roof,Mast"));
     let answer: (r: Response) => void = () => {};
     server.hold = new Promise((resolve) => (answer = resolve));
@@ -379,7 +380,7 @@ describe("which 401s the client reads as the session ending", () => {
 
   it.each([
     ["an open page", "/leaderboard"],
-    ["a nested open page", "/data/2026/09/17"],
+    ["a nested open page", "/knowledge/getting-started"],
     ["the login page", "/login"],
   ])("an owner route's, on %s, without moving the caller", async (_where, pathname) => {
     const loc = stubLocation(pathname);
@@ -397,6 +398,7 @@ describe("which 401s the client reads as the session ending", () => {
 
   it.each([
     ["a page that needs a session", "/nodes/ret-0042", "app.retina.fm", "/login?next=%2Fnodes%2Fret-0042"],
+    ["the Data Explorer", "/data", "app.retina.fm", "/login?next=%2Fdata"],
     ["the admin console", "/leaderboard", "admin.retina.fm", "/login"],
   ])("none on %s, which still sends the caller to sign in", async (_where, pathname, hostname, landing) => {
     const loc = stubLocation(pathname, hostname);
@@ -407,6 +409,20 @@ describe("which 401s the client reads as the session ending", () => {
 
     expect(told).not.toHaveBeenCalled();
     expect(loc.href).toBe(landing);
+    stop();
+  });
+
+  // The Data Explorer lists the owner's archive far more often than the list
+  // of nodes is asked for, so that is the route that meets the 401 there.
+  it("none for the owner's archive on the Data Explorer, which sends the caller to sign in at once", async () => {
+    const loc = stubLocation("/data");
+    const told = vi.fn();
+    const stop = onSessionEnded(told);
+
+    await expect(api.myArchive({ date: "2026/09/17" })).rejects.toMatchObject({ status: 401 });
+
+    expect(told).not.toHaveBeenCalled();
+    expect(loc.href).toBe("/login?next=%2Fdata");
     stop();
   });
 

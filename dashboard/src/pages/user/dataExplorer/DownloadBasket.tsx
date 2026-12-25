@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Link } from "react-router-dom";
 
 import { Sheet } from "../../../components/Sheet";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -7,6 +8,9 @@ import { formatBytes } from "../../../utils/format";
 import {
   curlExcerpt,
   curlScript,
+  KEY_HEADER,
+  KEY_PAGE,
+  KEY_VAR,
   manifest,
   needsSession,
   type RoutedFile,
@@ -72,9 +76,12 @@ function SessionNotice({ files, sessionLinks }: Contents) {
   );
 }
 
-/** The download URLs, one per line, with what each answers and, for the
- *  owner's own links, how a script sends the session. */
+/** The download URLs, one per line, with what each answers and how a script
+ *  says who is asking: an API key for the network's links, the session for
+ *  the owner's own. */
 function Manifest({ files, sessionLinks }: Contents) {
+  // The rest are the network's archive's, which a script fetches with a key.
+  const keyLinks = files.length - sessionLinks;
   return (
     <>
       <textarea
@@ -89,6 +96,19 @@ function Manifest({ files, sessionLinks }: Contents) {
         the stored size. There is no <code className="mono">Content-Disposition</code>, so name
         the output yourself (the curl block does).
       </div>
+      {keyLinks > 0 && (
+        <div className="de-hint" data-testid="de-key-hint">
+          <b>
+            Links under <code className="mono">/api/data/archive/</code> are the network&apos;s archive
+          </b>{" "}
+          and answer only an account with API access. They open in this browser as they are while
+          you are signed in. A script has to send an API key: the copied curl sends it as the{" "}
+          <code className="mono">{KEY_HEADER}</code> header from{" "}
+          <code className="mono">${KEY_VAR}</code>, and stops before the first download if that is
+          not set. Create a key on the <Link to={KEY_PAGE}>API access</Link> page and set the
+          variable to it first.
+        </div>
+      )}
       {sessionLinks > 0 && (
         <div className="de-hint" data-testid="de-session-hint">
           <b>

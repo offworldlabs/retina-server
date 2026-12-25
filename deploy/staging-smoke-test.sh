@@ -7,9 +7,10 @@
 # Exit code: 0 = all checks passed, 1 = failure
 set -euo pipefail
 
-# The test router's and the radar data reads are for operators, and these checks
-# read them as one.
-: "${RADAR_API_KEY:?set RADAR_API_KEY to the staging radar key, which the /api/test/ and /api/radar/ checks send}"
+# The test router's reads are for operators, and the radar data and archive
+# reads answer only a key or a session; these checks read all three as an
+# operator.
+: "${RADAR_API_KEY:?set RADAR_API_KEY to the staging radar key, which the /api/test/, /api/radar/ and /api/data/ checks send}"
 RADAR_KEY_HEADER=(-H "X-API-Key: ${RADAR_API_KEY}")
 
 # Served by tower-finder-service, NOT by this repo. A Cloudflare Origin Rule
@@ -502,18 +503,25 @@ fi
 
 echo ""
 echo "── Detection archive (app /data) ──"
-# The Data Explorer reads this endpoint. It returns an empty list for the first
-# hour after a deploy (ARCHIVE_FLUSH_INTERVAL_S), so assert the endpoint answers
-# rather than that it has rows — the volume that makes those rows survive a
-# rebuild is asserted by deploy/check-env-parity.sh instead.
-check_status "GET /api/data/archive"        "${APP_URL}/api/data/archive?limit=1" "200"
+# The Data Explorer reads this endpoint, which answers an account with API
+# access, an administrator or the radar key; the key is what these send. It
+# returns an empty list for the first hour after a deploy
+# (ARCHIVE_FLUSH_INTERVAL_S), so assert the endpoint answers rather than that it
+# has rows — the volume that makes those rows survive a rebuild is asserted by
+# deploy/check-env-parity.sh instead.
+check_status "GET /api/data/archive"        "${APP_URL}/api/data/archive?limit=1" "200" "${RADAR_KEY_HEADER[@]}"
 # The tracks archive reads Parquet footers only here, so an empty store still answers 200.
-check_status "GET /api/data/tracks/availability" "${APP_URL}/api/data/tracks/availability?from=$(date -u +%Y-%m-%d)&to=$(date -u +%Y-%m-%d)&fleet=real" "200"
+TODAY=$(date -u +%Y-%m-%d)
+check_status "GET /api/data/tracks/availability" "${APP_URL}/api/data/tracks/availability?from=${TODAY}&to=${TODAY}&fleet=real" "200" "${RADAR_KEY_HEADER[@]}"
 # An empty store still answers 200: detection rows appear only after the hourly flush.
 # The box is required, and kept under the map's size cap.
 # One clock read, so the window is exactly the 10 minutes the route allows.
 DETECTIONS_TO_MS=$(( $(date -u +%s) * 1000 ))
-check_status "GET /api/data/detections" "${APP_URL}/api/data/detections?from=$(( DETECTIONS_TO_MS - 600000 ))&to=${DETECTIONS_TO_MS}&fleet=real&bbox=-1,-1,1,1" "200"
+check_status "GET /api/data/detections" "${APP_URL}/api/data/detections?from=$(( DETECTIONS_TO_MS - 600000 ))&to=${DETECTIONS_TO_MS}&fleet=real&bbox=-1,-1,1,1" "200" "${RADAR_KEY_HEADER[@]}"
+# And without credentials: the same requests, refused before anything is read.
+check_status "anonymous /api/data/archive refused" "${APP_URL}/api/data/archive?limit=1" "401"
+check_status "anonymous tracks availability refused" "${APP_URL}/api/data/tracks/availability?from=${TODAY}&to=${TODAY}&fleet=real" "401"
+check_status "anonymous /api/data/detections refused" "${APP_URL}/api/data/detections?from=$(( DETECTIONS_TO_MS - 600000 ))&to=${DETECTIONS_TO_MS}&fleet=real&bbox=-1,-1,1,1" "401"
 
 echo ""
 echo "── No simulator here ──"

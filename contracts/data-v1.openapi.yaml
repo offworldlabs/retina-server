@@ -72,6 +72,17 @@ info:
     seconds. A longer span is a `422` naming the cap. A `503` means an archived day
     could not be loaded from cold storage; retry it.
 
+    ## Archive
+
+    The `/api/data` reads are the archive the console's map replay and Data
+    Explorer are built on, behind the same key: detection files by day and node
+    (`/api/data/archive`), and published solves, detections and ADS-B traffic by
+    time window and box (`/api/data/tracks`, `/api/data/detections`,
+    `/api/data/adsb`). They are not versioned and move with those surfaces. The
+    windowed reads take `fleet=real` from a key or an account, and also spend a
+    budget per client address, whose `429` carries a `detail` string and
+    `Retry-After`.
+
     ## Websocket
 
     `wss://api.retina.fm/ws/v1/aircraft?apikey=<key>`, with the live filters in the
@@ -125,6 +136,9 @@ tags:
   description: 'The live map''s feeds: aircraft, receivers, node status and the aircraft stream.'
 - name: analytics
   description: Per-node analytics, association between nodes, accuracy and anomalies.
+- name: archive
+  description: Archived detection files, by day and node, and published solves, detections and ADS-B traffic,
+    by time window. Every one needs an API key or an entitled account's session.
 - name: stats
   description: Which illuminator towers nodes have selected.
 paths:
@@ -539,6 +553,133 @@ paths:
             application/json:
               schema: *id012
       security: *id003
+  /api/data/archive:
+    get:
+      tags:
+      - archive
+      summary: List Archive
+      description: |-
+        One page of the archive's detection files, newest first.
+
+        Each file is `{key, size_bytes, modified, first_frame_ms,
+        node_published_lat, node_published_lon}`. `key` names the node by its
+        node_ref, and `modified` is when the file was last written (ISO 8601,
+        UTC). `first_frame_ms` is the time of the earliest detection frame in the
+        file, in epoch milliseconds, read from the file itself; it is null for a
+        legacy JSON file or a file that does not record it.
+        `node_published_lat`/`node_published_lon` are the node's published
+        position as /api/radar/nodes gives it, null where that list does not
+        place the node.
+      operationId: list_archive_api_data_archive_get
+      parameters:
+      - name: date
+        in: query
+        required: false
+        schema:
+          type: string
+          description: Date prefix, e.g. 2025/06/21
+          title: Date
+        description: Date prefix, e.g. 2025/06/21
+      - name: node_ref
+        in: query
+        required: false
+        schema:
+          type: string
+          description: Filter by node_ref
+          title: Node Ref
+        description: Filter by node_ref
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          description: Page size
+          default: 50
+          title: Limit
+        description: Page size
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          description: Pagination offset
+          default: 0
+          title: Offset
+        description: Pagination offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: No key was sent, or it is not valid.
+          content:
+            application/json:
+              schema: &id013
+                $ref: '#/components/schemas/KeyedRefusal'
+        '403':
+          description: The key's owner is not entitled to the data API.
+          content:
+            application/json:
+              schema: *id013
+        '429':
+          description: Over the tier's requests a minute; see the Retry-After and X-RateLimit-* headers.
+          content:
+            application/json:
+              schema: *id013
+      security: *id003
+  /api/data/archive/{key}:
+    get:
+      tags:
+      - archive
+      summary: Download Archive File
+      operationId: download_archive_file_api_data_archive__key__get
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: No key was sent, or it is not valid.
+          content:
+            application/json:
+              schema: &id014
+                $ref: '#/components/schemas/KeyedRefusal'
+        '403':
+          description: The key's owner is not entitled to the data API.
+          content:
+            application/json:
+              schema: *id014
+        '429':
+          description: Over the tier's requests a minute; see the Retry-After and X-RateLimit-* headers.
+          content:
+            application/json:
+              schema: *id014
+      security: *id003
   /api/v1/solver/aircraft:
     get:
       tags:
@@ -588,18 +729,18 @@ paths:
           description: No key was sent, or it is not valid.
           content:
             application/json:
-              schema: &id013
+              schema: &id015
                 $ref: '#/components/schemas/KeyedRefusal'
         '403':
           description: The key's owner is not entitled to the data API.
           content:
             application/json:
-              schema: *id013
+              schema: *id015
         '429':
           description: Over the tier's requests a minute; see the Retry-After and X-RateLimit-* headers.
           content:
             application/json:
-              schema: *id013
+              schema: *id015
       security: *id003
   /api/v1/ground-truth/aircraft:
     get:
@@ -628,18 +769,18 @@ paths:
           description: No key was sent, or it is not valid.
           content:
             application/json:
-              schema: &id014
+              schema: &id016
                 $ref: '#/components/schemas/KeyedRefusal'
         '403':
           description: The key's owner is not entitled to the data API.
           content:
             application/json:
-              schema: *id014
+              schema: *id016
         '429':
           description: Over the tier's requests a minute; see the Retry-After and X-RateLimit-* headers.
           content:
             application/json:
-              schema: *id014
+              schema: *id016
       security: *id003
   /api/v1/ground-truth/real:
     get:
@@ -675,18 +816,18 @@ paths:
           description: No key was sent, or it is not valid.
           content:
             application/json:
-              schema: &id015
+              schema: &id017
                 $ref: '#/components/schemas/KeyedRefusal'
         '403':
           description: The key's owner is not entitled to the data API.
           content:
             application/json:
-              schema: *id015
+              schema: *id017
         '429':
           description: Over the tier's requests a minute; see the Retry-After and X-RateLimit-* headers.
           content:
             application/json:
-              schema: *id015
+              schema: *id017
       security: *id003
   /api/v1/aircraft:
     get:
@@ -1144,8 +1285,917 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
       security: *id003
+  /api/data/tracks:
+    get:
+      tags:
+      - archive
+      summary: Archived Tracks
+      description: |-
+        The solves the network published with from <= solve time < to.
+
+        One row per published solve, sorted by frame_ts_ms, then solve_ts_ms.
+        Each row names its contributors by their published node refs. A solve a
+        node registered private contributed to is left out, as is one whose
+        contributor has no published identity. Past the row cap the answer is cut
+        and truncated is true, so a client narrows the window.
+      operationId: archived_tracks_api_data_tracks_get
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'Window start: epoch ms, or ISO-8601 (UTC when no offset).'
+          title: From
+        description: 'Window start: epoch ms, or ISO-8601 (UTC when no offset).'
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Window end, exclusive; at most 60 minutes after from.
+          title: To
+        description: Window end, exclusive; at most 60 minutes after from.
+      - name: bbox
+        in: query
+        required: true
+        schema:
+          type: string
+          description: south,west,north,east; west > east crosses the antimeridian. Required. A box longer
+            than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.
+          title: Bbox
+        description: south,west,north,east; west > east crosses the antimeridian. Required. A box longer
+          than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.
+      - name: fleet
+        in: query
+        required: false
+        schema:
+          enum:
+          - real
+          - synthetic
+          - all
+          type: string
+          description: real (the default), synthetic, or all, which adds solves with both kinds of node
+            or none. synthetic and all are for internal access; a key or a session asking for either is
+            refused 403.
+          default: real
+          title: Fleet
+        description: real (the default), synthetic, or all, which adds solves with both kinds of node
+          or none. synthetic and all are for internal access; a key or a session asking for either is
+          refused 403.
+      responses:
+        '200':
+          description: The window's published solves.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchiveTracks'
+        '429':
+          description: Too many archive requests from this address, or over the tier's requests a minute.
+            The map's archive routes spend from one budget per client address, counted over 10 seconds
+            and over a minute, beside the tier's. Wait `Retry-After` seconds, then ask again.
+          headers:
+            Retry-After:
+              description: Whole seconds until every full window has room again.
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    description: 'The refusal, naming the wait: a sentence for the address''s budget,
+                      `{reason, message}` with reason `rate_limited` for the tier''s.'
+                    anyOf:
+                    - type: string
+                    - type: object
+                required:
+                - detail
+        '503':
+          description: An archived day in the window could not be loaded from cold storage.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: No key was sent, or it is not valid.
+          content:
+            application/json:
+              schema: &id018
+                $ref: '#/components/schemas/KeyedRefusal'
+        '403':
+          description: The key's owner is not entitled to the data API.
+          content:
+            application/json:
+              schema: *id018
+      security: *id003
+  /api/data/tracks/availability:
+    get:
+      tags:
+      - archive
+      summary: Archived Tracks Availability
+      description: |-
+        How many solves the archive holds per hour, for a timeline.
+
+        Counted from the archive's file metadata, never its rows, by the hour of
+        each batch's earliest solve. Files written before solves recorded their
+        fleet are counted as unclassified under fleet=real or synthetic, and in
+        count under all. These are network-wide totals: they include solves that
+        /api/data/tracks leaves out because a private node contributed to them.
+      operationId: archived_tracks_availability_api_data_tracks_availability_get
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          description: First UTC day, YYYY-MM-DD.
+          title: From
+        description: First UTC day, YYYY-MM-DD.
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Last UTC day, YYYY-MM-DD, inclusive; from..to spans at most 92 days.
+          title: To
+        description: Last UTC day, YYYY-MM-DD, inclusive; from..to spans at most 92 days.
+      - name: fleet
+        in: query
+        required: false
+        schema:
+          enum:
+          - real
+          - synthetic
+          - all
+          type: string
+          description: real (the default), synthetic, or all, which adds solves with both kinds of node
+            or none. synthetic and all are for internal access; a key or a session asking for either is
+            refused 403.
+          default: real
+          title: Fleet
+        description: real (the default), synthetic, or all, which adds solves with both kinds of node
+          or none. synthetic and all are for internal access; a key or a session asking for either is
+          refused 403.
+      responses:
+        '200':
+          description: Rows per hour.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchiveTracksAvailability'
+        '429':
+          description: Too many archive requests from this address, or over the tier's requests a minute.
+            The map's archive routes spend from one budget per client address, counted over 10 seconds
+            and over a minute, beside the tier's. Wait `Retry-After` seconds, then ask again.
+          headers:
+            Retry-After:
+              description: Whole seconds until every full window has room again.
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    description: 'The refusal, naming the wait: a sentence for the address''s budget,
+                      `{reason, message}` with reason `rate_limited` for the tier''s.'
+                    anyOf:
+                    - type: string
+                    - type: object
+                required:
+                - detail
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: No key was sent, or it is not valid.
+          content:
+            application/json:
+              schema: &id019
+                $ref: '#/components/schemas/KeyedRefusal'
+        '403':
+          description: The key's owner is not entitled to the data API.
+          content:
+            application/json:
+              schema: *id019
+      security: *id003
+  /api/data/detections:
+    get:
+      tags:
+      - archive
+      summary: Archived Detections
+      description: |-
+        The detections the network archived with from <= frame time < to.
+
+        One row per detection, sorted by frame_ts_ms, then node_ref, then
+        delay_us. A node registered private contributes nothing, nor does one with
+        no published identity, and no row names a node's private id. The receiver
+        position is the published one; files archived before the archive recorded
+        which position it holds contribute nothing. Past the row cap the answer is
+        cut and truncated is true, so a client narrows the window. Detections are
+        archived hourly: a window within about the last hour is answered with
+        what is archived so far and pending true, so a client asks again later.
+      operationId: archived_detections_api_data_detections_get
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'Window start: epoch ms, or ISO-8601 (UTC when no offset).'
+          title: From
+        description: 'Window start: epoch ms, or ISO-8601 (UTC when no offset).'
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Window end, exclusive; at most 10 minutes after from.
+          title: To
+        description: Window end, exclusive; at most 10 minutes after from.
+      - name: bbox
+        in: query
+        required: true
+        schema:
+          type: string
+          description: south,west,north,east; west > east crosses the antimeridian. A detection is inside
+            when its receiver or its transmitter is. Required. A box longer than MAP_VIEWPORT_MAX_KM on
+            its long side is clipped around its centre.
+          title: Bbox
+        description: south,west,north,east; west > east crosses the antimeridian. A detection is inside
+          when its receiver or its transmitter is. Required. A box longer than MAP_VIEWPORT_MAX_KM on
+          its long side is clipped around its centre.
+      - name: fleet
+        in: query
+        required: false
+        schema:
+          enum:
+          - real
+          - synthetic
+          - all
+          type: string
+          description: 'real (the default), synthetic, or all: the fleet of the node that made the detection,
+            by its id. synthetic and all are for internal access; a key or a session asking for either
+            is refused 403.'
+          default: real
+          title: Fleet
+        description: 'real (the default), synthetic, or all: the fleet of the node that made the detection,
+          by its id. synthetic and all are for internal access; a key or a session asking for either is
+          refused 403.'
+      responses:
+        '200':
+          description: The window's published detections.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchiveDetections'
+        '429':
+          description: Too many archive requests from this address, or over the tier's requests a minute.
+            The map's archive routes spend from one budget per client address, counted over 10 seconds
+            and over a minute, beside the tier's. Wait `Retry-After` seconds, then ask again.
+          headers:
+            Retry-After:
+              description: Whole seconds until every full window has room again.
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    description: 'The refusal, naming the wait: a sentence for the address''s budget,
+                      `{reason, message}` with reason `rate_limited` for the tier''s.'
+                    anyOf:
+                    - type: string
+                    - type: object
+                required:
+                - detail
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: No key was sent, or it is not valid.
+          content:
+            application/json:
+              schema: &id020
+                $ref: '#/components/schemas/KeyedRefusal'
+        '403':
+          description: The key's owner is not entitled to the data API.
+          content:
+            application/json:
+              schema: *id020
+      security: *id003
+  /api/data/adsb:
+    get:
+      tags:
+      - archive
+      summary: Archived Adsb
+      description: |-
+        The ADS-B traffic the server knew of with from <= snapshot time < to.
+
+        The server's ADS-B picture, from node receivers and ADSBHub, snapshotted
+        every 10 seconds: one row per aircraft per snapshot, sorted by ts_ms, then
+        hex, with the freshest fix that may be published and when it was received
+        (seen_ms). A node's own fix is left out when that node is registered
+        private or has no published identity, and an ADSBHub fix when every node
+        whose published coverage holds it is. Past the row cap the answer is cut
+        and truncated is true, so a client narrows the window.
+      operationId: archived_adsb_api_data_adsb_get
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'Window start: epoch ms, or ISO-8601 (UTC when no offset).'
+          title: From
+        description: 'Window start: epoch ms, or ISO-8601 (UTC when no offset).'
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Window end, exclusive; at most 60 minutes after from.
+          title: To
+        description: Window end, exclusive; at most 60 minutes after from.
+      - name: bbox
+        in: query
+        required: true
+        schema:
+          type: string
+          description: south,west,north,east; west > east crosses the antimeridian. Required. A box longer
+            than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.
+          title: Bbox
+        description: south,west,north,east; west > east crosses the antimeridian. Required. A box longer
+          than MAP_VIEWPORT_MAX_KM on its long side is clipped around its centre.
+      - name: fleet
+        in: query
+        required: false
+        schema:
+          enum:
+          - real
+          - synthetic
+          - all
+          type: string
+          description: 'real (the default): real-world traffic from node receivers and ADSBHub; synthetic:
+            the simulated fleet; all: both. synthetic and all are for internal access; a key or a session
+            asking for either is refused 403.'
+          default: real
+          title: Fleet
+        description: 'real (the default): real-world traffic from node receivers and ADSBHub; synthetic:
+          the simulated fleet; all: both. synthetic and all are for internal access; a key or a session
+          asking for either is refused 403.'
+      responses:
+        '200':
+          description: The window's known aircraft.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchiveAdsb'
+        '429':
+          description: Too many archive requests from this address, or over the tier's requests a minute.
+            The map's archive routes spend from one budget per client address, counted over 10 seconds
+            and over a minute, beside the tier's. Wait `Retry-After` seconds, then ask again.
+          headers:
+            Retry-After:
+              description: Whole seconds until every full window has room again.
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    description: 'The refusal, naming the wait: a sentence for the address''s budget,
+                      `{reason, message}` with reason `rate_limited` for the tier''s.'
+                    anyOf:
+                    - type: string
+                    - type: object
+                required:
+                - detail
+        '503':
+          description: An archived day in the window could not be loaded from cold storage.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: No key was sent, or it is not valid.
+          content:
+            application/json:
+              schema: &id021
+                $ref: '#/components/schemas/KeyedRefusal'
+        '403':
+          description: The key's owner is not entitled to the data API.
+          content:
+            application/json:
+              schema: *id021
+      security: *id003
 components:
   schemas:
+    ArchiveAdsb:
+      properties:
+        from:
+          type: integer
+          title: From
+          description: Window start, epoch ms, inclusive.
+        to:
+          type: integer
+          title: To
+          description: Window end, epoch ms, exclusive.
+        fleet:
+          type: string
+          enum:
+          - real
+          - synthetic
+          - all
+          title: Fleet
+        count:
+          type: integer
+          title: Count
+          description: Rows returned.
+        truncated:
+          type: boolean
+          title: Truncated
+          description: Whether more than 100,000 rows matched and the rest were cut.
+        rows:
+          items:
+            $ref: '#/components/schemas/ArchiveAdsbRow'
+          type: array
+          title: Rows
+          description: One per aircraft and snapshot, sorted by ts_ms, then hex.
+        viewport:
+          $ref: '#/components/schemas/ArchiveViewport'
+      additionalProperties: false
+      type: object
+      required:
+      - from
+      - to
+      - fleet
+      - count
+      - truncated
+      - rows
+      - viewport
+      title: ArchiveAdsb
+    ArchiveAdsbRow:
+      properties:
+        ts_ms:
+          type: integer
+          title: Ts Ms
+          description: When the server's ADS-B picture was snapshotted, epoch ms.
+        hex:
+          type: string
+          title: Hex
+          description: ICAO address, lowercase.
+        lat:
+          type: number
+          title: Lat
+        lon:
+          type: number
+          title: Lon
+        alt_baro:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Alt Baro
+          description: Barometric altitude, feet.
+        gs:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Gs
+          description: Ground speed, knots.
+        track:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Track
+          description: Track, degrees.
+        flight:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flight
+          description: Callsign.
+        seen_ms:
+          type: integer
+          title: Seen Ms
+          description: When the fix was received, epoch ms, rounded down to the whole second and never
+            after ts_ms. A fix is kept while at most 45 s old, so the position can be that much older
+            than the snapshot.
+      additionalProperties: false
+      type: object
+      required:
+      - ts_ms
+      - hex
+      - lat
+      - lon
+      - alt_baro
+      - gs
+      - track
+      - flight
+      - seen_ms
+      title: ArchiveAdsbRow
+    ArchiveDetectionRow:
+      properties:
+        node_ref:
+          type: string
+          title: Node Ref
+          description: The detecting node's published identity.
+        frame_ts_ms:
+          type: integer
+          title: Frame Ts Ms
+          description: The frame's time as the node stamped it, epoch ms.
+        delay_us:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Delay Us
+          description: Bistatic delay, microseconds.
+        doppler_hz:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Doppler Hz
+          description: Bistatic Doppler shift, Hz.
+        snr_db:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Snr Db
+          description: Signal-to-noise ratio, dB.
+        adsb_hex:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Adsb Hex
+          description: The ADS-B aircraft the detection was matched to when it was taken.
+        rx_lat:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rx Lat
+          description: The receiver's published position, as the live map shows it.
+        rx_lon:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rx Lon
+        tx_lat:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Tx Lat
+          description: The transmitter's position, a licensed broadcast tower.
+        tx_lon:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Tx Lon
+      additionalProperties: false
+      type: object
+      required:
+      - node_ref
+      - frame_ts_ms
+      - delay_us
+      - doppler_hz
+      - snr_db
+      - adsb_hex
+      - rx_lat
+      - rx_lon
+      - tx_lat
+      - tx_lon
+      title: ArchiveDetectionRow
+    ArchiveDetections:
+      properties:
+        from:
+          type: integer
+          title: From
+          description: Window start, epoch ms, inclusive.
+        to:
+          type: integer
+          title: To
+          description: Window end, epoch ms, exclusive.
+        fleet:
+          type: string
+          enum:
+          - real
+          - synthetic
+          - all
+          title: Fleet
+        count:
+          type: integer
+          title: Count
+          description: Rows returned.
+        truncated:
+          type: boolean
+          title: Truncated
+          description: Whether more than 100,000 rows matched and the rest were cut.
+        local:
+          type: boolean
+          title: Local
+          description: False when the server may already have deleted some of the window's detections
+            from its own disk, past how long it keeps them there, so rows may be missing here; the object
+            store keeps them.
+        pending:
+          type: boolean
+          title: Pending
+          description: 'True when the server may not have archived all of the window yet: detections are
+            written once an hour, so for about the last hour rows may be missing now and appear in a later
+            answer.'
+        rows:
+          items:
+            $ref: '#/components/schemas/ArchiveDetectionRow'
+          type: array
+          title: Rows
+          description: Sorted by frame_ts_ms, then node_ref, then delay_us.
+        viewport:
+          $ref: '#/components/schemas/ArchiveViewport'
+      additionalProperties: false
+      type: object
+      required:
+      - from
+      - to
+      - fleet
+      - count
+      - truncated
+      - local
+      - pending
+      - rows
+      - viewport
+      title: ArchiveDetections
+    ArchiveTrackRow:
+      properties:
+        frame_ts_ms:
+          type: integer
+          title: Frame Ts Ms
+          description: Measurement epoch the solve is for, epoch ms.
+        solve_ts_ms:
+          type: integer
+          title: Solve Ts Ms
+          description: Server wallclock when the solve was published, epoch ms.
+        track_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Track Key
+          description: The track the solve was stored under; null in older files.
+        lane:
+          anyOf:
+          - type: string
+            enum:
+            - dark
+            - known
+            - follow
+          - type: 'null'
+          title: Lane
+        node_kind:
+          anyOf:
+          - type: string
+            enum:
+            - real
+            - synthetic
+            - mixed
+          - type: 'null'
+          title: Node Kind
+          description: Which fleet the contributors belong to; null for a solve with none.
+        lat:
+          type: number
+          title: Lat
+        lon:
+          type: number
+          title: Lon
+        alt_m:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Alt M
+        vel_east_ms:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Vel East Ms
+        vel_north_ms:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Vel North Ms
+        vel_up_ms:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Vel Up Ms
+        n_nodes:
+          type: integer
+          title: N Nodes
+        node_refs:
+          items:
+            type: string
+          type: array
+          title: Node Refs
+          description: The contributing nodes' published identities.
+        adsb_hex:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Adsb Hex
+          description: Set on solves that carried an ADS-B identity.
+        pos_sigma_m:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Pos Sigma M
+        rms_delay_us:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rms Delay Us
+        rms_doppler_hz:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rms Doppler Hz
+        is_anomalous:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Anomalous
+        anomaly_types:
+          items:
+            type: string
+          type: array
+          title: Anomaly Types
+      additionalProperties: false
+      type: object
+      required:
+      - frame_ts_ms
+      - solve_ts_ms
+      - track_key
+      - lane
+      - node_kind
+      - lat
+      - lon
+      - alt_m
+      - vel_east_ms
+      - vel_north_ms
+      - vel_up_ms
+      - n_nodes
+      - node_refs
+      - adsb_hex
+      - pos_sigma_m
+      - rms_delay_us
+      - rms_doppler_hz
+      - is_anomalous
+      - anomaly_types
+      title: ArchiveTrackRow
+    ArchiveTracks:
+      properties:
+        from:
+          type: integer
+          title: From
+          description: Window start, epoch ms, inclusive.
+        to:
+          type: integer
+          title: To
+          description: Window end, epoch ms, exclusive.
+        fleet:
+          type: string
+          enum:
+          - real
+          - synthetic
+          - all
+          title: Fleet
+        count:
+          type: integer
+          title: Count
+          description: Rows returned.
+        truncated:
+          type: boolean
+          title: Truncated
+          description: Whether more than 50,000 rows matched and the rest were cut.
+        rows:
+          items:
+            $ref: '#/components/schemas/ArchiveTrackRow'
+          type: array
+          title: Rows
+          description: Sorted by frame_ts_ms, then solve_ts_ms.
+        viewport:
+          $ref: '#/components/schemas/ArchiveViewport'
+      additionalProperties: false
+      type: object
+      required:
+      - from
+      - to
+      - fleet
+      - count
+      - truncated
+      - rows
+      - viewport
+      title: ArchiveTracks
+    ArchiveTracksAvailability:
+      properties:
+        from:
+          type: string
+          title: From
+          description: First UTC day, YYYY-MM-DD.
+        to:
+          type: string
+          title: To
+          description: Last UTC day, YYYY-MM-DD, inclusive.
+        fleet:
+          type: string
+          enum:
+          - real
+          - synthetic
+          - all
+          title: Fleet
+        hours:
+          items:
+            $ref: '#/components/schemas/ArchiveTracksHour'
+          type: array
+          title: Hours
+          description: Hours holding any rows, ascending.
+        total:
+          type: integer
+          title: Total
+          description: Sum of count.
+      additionalProperties: false
+      type: object
+      required:
+      - from
+      - to
+      - fleet
+      - hours
+      - total
+      title: ArchiveTracksAvailability
+    ArchiveTracksHour:
+      properties:
+        start_ms:
+          type: integer
+          title: Start Ms
+          description: The hour's start, epoch ms.
+        count:
+          type: integer
+          title: Count
+          description: Rows of the fleet asked for.
+        unclassified:
+          type: integer
+          title: Unclassified
+          description: Rows in files that do not record their fleet; 0 under fleet=all.
+        cold:
+          type: boolean
+          title: Cold
+          description: Whether the hour's rows are kept only in object storage; the first read of it fetches
+            the day.
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - start_ms
+      - count
+      - unclassified
+      title: ArchiveTracksHour
+    ArchiveViewport:
+      properties:
+        bbox:
+          items:
+            type: number
+          type: array
+          title: Bbox
+          description: 'The box the rows were read for: south, west, north, east.'
+        clipped:
+          type: boolean
+          title: Clipped
+          description: Whether the box asked for was longer than MAP_VIEWPORT_MAX_KM and cut down.
+      additionalProperties: false
+      type: object
+      required:
+      - bbox
+      - clipped
+      title: ArchiveViewport
     HTTPValidationError:
       properties:
         detail:

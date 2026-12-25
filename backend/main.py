@@ -86,7 +86,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from config.constants import CUSTODY_CHAIN_ENTRY_MAX_BODY_BYTES, REPUTATION_PENALTY_SCALE
 from core import state
-from core.data_access import RefusedUpgradeLogFilter
+from core.data_access import RefusedUpgradeLogFilter, require_data_access
 from core.env_parsing import parse_comma_list
 from pipeline.passive_radar import DEFAULT_NODE_CONFIG, PassiveRadarPipeline
 from routes.account import router as account_router
@@ -663,11 +663,19 @@ for router in (
     app.include_router(router)
 
 # The map's archive reads, each spending the caller's single per-address budget
-# and refused with a 429 past it (services/archive_rate_limit.py). The Data
-# Explorer's archive_router stays out: its scans and download scripts read in
-# bursts, and nginx's per-IP zone bounds them.
+# and refused with a 429 past it (services/archive_rate_limit.py). The gate the
+# routers carry is named here as well, ahead of that budget, because an
+# include's dependencies run before the router's own: a caller with no
+# credentials is refused 401 without being counted, so only callers the gate
+# admits can fill the limiter's map of addresses. The Data Explorer's
+# archive_router stays out of the budget: its scans and download scripts read
+# in bursts, and the tier's requests a minute bound them.
 for router in (tracks_archive_router, detections_archive_router, adsb_archive_router):
-    app.include_router(router, dependencies=[Depends(limit_archive_read)], responses=RATE_LIMITED_RESPONSES)
+    app.include_router(
+        router,
+        dependencies=[Depends(require_data_access), Depends(limit_archive_read)],
+        responses=RATE_LIMITED_RESPONSES,
+    )
 
 # Scoped to /v1/nodes, and delegating to FastAPI's own handlers everywhere else:
 # the node API answers in its own error taxonomy, and the rest of this API's
