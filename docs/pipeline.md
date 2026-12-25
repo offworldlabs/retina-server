@@ -370,6 +370,230 @@ The look is computed with the observer at height 0 m, the barometric altitude
 taken as the WGS84 ellipsoid height (geoid and pressure offsets are ignored) and
 no atmospheric refraction.
 
+### Sky satellites for the app
+
+`GET /api/auth/me/sky/satellites` answers a signed-in app account (the account
+cookie, as the aircraft route). It carries no position: the app computes where
+each satellite is. The answer is
+`{"available", "stale", "fetched_at", "source": "CelesTrak", "satellites"}`.
+`fetched_at` is ISO 8601 UTC to the second, with a `Z`. Each entry is an OMM
+element set with CelesTrak's `FORMAT=json` keys and types, as they are, so
+`satellite.js` reads it without conversion (`OBJECT_NAME`, `OBJECT_ID`, `EPOCH`,
+`MEAN_MOTION`, `ECCENTRICITY`, `INCLINATION`, `RA_OF_ASC_NODE`,
+`ARG_OF_PERICENTER`, `MEAN_ANOMALY`, `EPHEMERIS_TYPE`, `CLASSIFICATION_TYPE`,
+`NORAD_CAT_ID`, `ELEMENT_SET_NO`, `REV_AT_EPOCH`, `BSTAR`, `MEAN_MOTION_DOT`,
+`MEAN_MOTION_DDOT`).
+
+`stale` is true when the stored copy is older than 4 h. `available` is false when
+nothing is stored, when the copy is older than 7 days, or when the flag is off.
+With the flag off the answer is 200 `{available: false, stale: false,
+fetched_at: null, source: "CelesTrak", satellites: []}`, and the route touches
+neither CelesTrak, the database nor the rate limit. A row that fails to parse is
+dropped; only the count of dropped rows is logged.
+
+CelesTrak's rules are in https://celestrak.org/usage-policy.php and
+https://celestrak.org/NORAD/documentation/gp-data-formats.php: download only what
+is needed, when it is needed, once per update. GP data updates every 2 hours, and
+a second download of the same query inside that window gets a 403. The server
+sends one query, `GROUP=visual&FORMAT=csv`, with gzip. `FORMAT=csv` is about a
+third of the size of `json`, and TLE is not used (its 5-digit catalogue numbers
+ran out).
+
+- A fetch happens only on demand, when an app request finds the stored copy due.
+  No timer runs.
+- At most one fetch per 2 h + 60 s.
+- After a non-200 there is no new attempt for 2 h on a 403, 404, 301 or any other
+  answer that is neither a 200 nor a 5xx, and for 15 min on a 5xx, a timeout or
+  a network error. A fetch whose process died half way is retried after 15 min,
+  like a timeout.
+- A 200 whose body yields no element set keeps the stored copy and waits 2 h + 60 s,
+  like a success.
+- The copy and the schedule live in the `provider_snapshots` table, one row per
+  provider query (key `celestrak:visual`). A restart or a second process does not
+  fetch again inside the window. A lease on the row makes the fetch single across
+  processes.
+
+A request is answered from the stored copy at once. When the copy is due, one
+background refresh starts. A request that finds no copy it may serve (nothing
+stored, or one older than 7 days) waits up to 8 s for that refresh
+(`SKY_SATELLITES_FIRST_WAIT_S`) and answers `available: false` if it is not back.
+
+Logs carry no URL, no position and no text of an upstream exception.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_SATELLITES_ENABLED` | off | exactly `1` turns it on |
+| `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600 |
+| `CELESTRAK_URL` | `https://celestrak.org` | an http or https URL |
+
+`SKY_OBJECTS_RATE_PER_MIN` is shared by the sky-object routes (satellites,
+balloons and launches). Over it an account gets a 429 with `Retry-After`. A bad
+value of it or of `CELESTRAK_URL` falls back to the default with a warning
+that never quotes the value. The flag is `SKY_SATELLITES_ENABLED=0` in
+`docker-compose.yml` and in every `deploy/env.*.example`; it is turned on through
+the repo-root `.env`, as `SKY_AIRCRAFT_ENABLED` is. The other two are not passed
+by compose, so a container reads them from `backend/.env`. The existing
+`location /api/auth/me/sky` on the `api` zone covers the route; nginx has no
+change. Launches keep their copy in `provider_snapshots` too; balloons do not,
+see the next section.
+
+### Sky balloons for the app
+
+`POST /api/auth/me/sky/balloons` answers a signed-in app account (the account
+cookie, as the aircraft route) with the weather balloons near a place. The body
+is `{"lat": .., "lon": ..}`, read after the account, the flag and the rate are
+checked. The place is never in a URL or a log, and never sent to SondeHub. The
+answer is
+`{"available", "stale", "fetched_at", "attribution", "balloons"}`. The data is
+CC BY-SA 2.0, so every answer carries
+`"attribution": "Radiosonde data from SondeHub, CC BY-SA 2.0"`, and the app shows
+it. Each balloon is `{"serial", "type", "lat", "lon", "alt_m", "vel_v_ms",
+"vel_h_ms", "heading_deg", "time"}`; `type`, `vel_v_ms`, `vel_h_ms` and
+`heading_deg` can be null, and `time` is ISO 8601 UTC with a `Z`.
+
+The list holds the sondes with a frame younger than 30 min within
+`SKY_BALLOONS_RANGE_KM` of the place, nearest first, at most 50. Uploader
+callsigns and positions are never stored or served.
+
+SondeHub's rules are in
+https://github.com/projecthorus/sondehub-infra/wiki/API-(Beta) and
+https://github.com/projecthorus/sondehub-infra/wiki/MQTT-Websockets. The first
+says: "Do not regularly poll these APIs! ... We have a Websockets MQTT feed which
+is the recommended way of accessing 'live' data". The second says: "Rather than
+having each client connect to SondeHub directly consider running a proxy/mirror
+of the data for your users". So the server keeps one mirror of the feed in
+memory and answers every account from it. Nothing is polled and nothing is
+written to the database. The limits below are fixed in the code.
+
+- The mirror subscribes to the topic `batch`, which carries every live sonde in
+  the world. The websocket address comes from `GET {SONDEHUB_URL}/sondes/websocket`
+  at each connect. The client id starts with `retina-server-`. The client offers
+  permessage-deflate; on 2026-12-22 SondeHub's feed agreed to no extension.
+- At most one feed connection per server process. It opens only when a signed-in
+  account asks with the flag on, and closes 10 min after the last ask
+  (`SKY_BALLOONS_IDLE_S`, 600). With nobody asking there is no traffic.
+- A failed connection is retried only on a later ask, after 30 s, doubling to
+  10 min (`SKY_BALLOONS_RETRY_MIN_S`, `SKY_BALLOONS_RETRY_MAX_S`). A connection
+  that lived 5 min resets the wait (`SKY_BALLOONS_HEALTHY_S`, 300). An ask that
+  finds nothing live held waits for the connection's first batch until 8 s after
+  that connection started (`SKY_BALLOONS_FIRST_WAIT_S`); later asks answer at once.
+- At most 5000 sondes are kept, the latest frame of each (`SKY_BALLOONS_MAX_SONDES`).
+  A frame older than 30 min is refused or dropped (`SKY_BALLOONS_LIVE_S`); one
+  dated more than 5 min ahead of the server clock is refused
+  (`SKY_BALLOONS_FUTURE_S`, 300). Once no batch has arrived for 30 min, every
+  frame and the batch times are dropped at the next ask or batch.
+
+`stale` is true when the feed is not live right now: it is reconnecting, silent
+for 60 s, or receiving for less than 60 s, so the list may be incomplete.
+`available` is false when the flag is off, or when no batch has arrived in the
+last 30 min (for example the first ask's 8 s wait ran out, or SondeHub has been
+down that long). `fetched_at` is when the last batch arrived, and null whenever
+`available` is false. With the flag off the answer is 200 `{available: false,
+stale: false, fetched_at: null, attribution: "Radiosonde data from SondeHub, CC
+BY-SA 2.0", balloons: []}`, and the route touches neither SondeHub nor the rate
+limit.
+
+Measured on 2026-12-11 at 12:39Z, one 55 s sample of `batch` near the 12Z launch
+peak: 57.7 messages a second carrying 568 telemetry frames, 186 live sondes,
+435 KB/s of JSON. SondeHub's feed agreed to no websocket extension on
+2026-12-22, so while the mirror is open the wire carries the raw stream, about
+435 KB/s near the 12Z peak. The payloads compress 10.4 times as one zlib stream,
+so deflate would bring that to about 42 KB/s if SondeHub ever agreed to it. The
+log line at each connect names the websocket extensions the server agreed to.
+The client is a small MQTT 3.1.1 subscriber (QoS 0) over `websockets`, now a
+direct dependency; `paho-mqtt` and `aiomqtt` have no permessage-deflate.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_BALLOONS_ENABLED` | off | exactly `1` turns it on |
+| `SKY_BALLOONS_RANGE_KM` | 300 | 50 to 600 |
+| `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600, shared with satellites |
+| `SONDEHUB_URL` | `https://api.v2.sondehub.org` | an http or https URL without a query |
+
+A bad `SONDEHUB_URL` falls back to the default with one warning. The flag is
+`SKY_BALLOONS_ENABLED=0` in `docker-compose.yml` and every `deploy/env.*.example`
+and is turned on through the repo-root `.env`; the other two are read from
+`backend/.env`. Over the rate an account gets a 429 with `Retry-After`.
+
+### Sky launches for the app
+
+`GET /api/auth/me/sky/launches` answers a signed-in app account (the account
+cookie, as the aircraft route) with the next rocket launches. It has no body and
+carries no position. The checks run in this order: account (401), flag, the
+account's rate (429 with `Retry-After`), answer. The answer is
+`{"available", "stale", "fetched_at", "source": "Launch Library 2 (The Space
+Devs)", "launches"}`. `fetched_at` is ISO 8601 UTC to the second, with a `Z`.
+Each launch is `{"id", "name", "net", "net_precision", "window_start",
+"window_end", "status", "pad_name", "pad_lat", "pad_lon", "location_name",
+"rocket", "mission_orbit"}`. The times are ISO 8601 UTC with a `Z`, `status` is
+Launch Library 2's abbreviation (`Go`, `TBC`), and `location_name`, `rocket` and
+`mission_orbit` can be null. An orbit Launch Library 2 names `Unknown` is sent as
+null. `net_precision` is Launch Library 2's name for how exact `net` is, as given
+(`Minute`, `Day`, `Month`, `Year` and others), or null when it gives none; only
+`Second` and `Minute` make `net` the launch time. The list holds the launches
+whose `net` is from 1 h ago to 7 days ahead (`SKY_LAUNCHES_WINDOW_BEFORE_S`,
+`SKY_LAUNCHES_WINDOW_AFTER_S`), sorted by `net`, then `id`.
+
+`stale` is true when the stored copy is older than 1 h (`SKY_LAUNCHES_STALE_S`).
+`available` is false when nothing is stored, when the copy is older than 24 h
+(`SKY_LAUNCHES_UNAVAILABLE_S`; launch times slip, so a day-old list is not
+shown), or when the flag is off. With the flag off the answer is 200
+`{available: false, stale: false, fetched_at: null, source: "Launch Library 2
+(The Space Devs)", launches: []}`, and the route touches neither Launch Library 2
+nor the rate limit. A result missing a field the answer needs is dropped; only
+the count of dropped results is logged.
+
+Launch Library 2's rules are in
+https://github.com/TheSpaceDevs/Tutorials/blob/main/faqs/faq_LL2.md, which
+says: "You can make 15 requests an hour without a key." It asks for a
+descriptive User-Agent, and every request names this server in it. The dev
+server, `lldev.thespacedevs.com`, has no limit but serves stale data, so it is
+never used in production. The server sends one query, with gzip:
+`https://ll.thespacedevs.com/2.3.0/launches/upcoming/?format=json&limit=50&mode=normal&ordering=net`.
+
+Measured on 2026-12-11 at 12:45Z, one production call: 200, 476 upcoming
+launches in all, the 50 returned reach 2027-02-01, so 50 covers far more than
+the 7 days kept; about 60 KB gzip on the wire.
+
+- A fetch happens only on demand, when an app request finds the stored copy due.
+  No timer runs.
+- At most one fetch per 15 min, 4 an hour (`SKY_LAUNCHES_REFRESH_S`).
+- After a non-200, a timeout or a network error there is no new attempt for
+  15 min (`SKY_LAUNCHES_FAILED_RETRY_S`). After a 429 the wait is the later of
+  its `Retry-After` and 15 min, with `Retry-After` capped at 24 h
+  (`SKY_LAUNCHES_RETRY_AFTER_CAP_S`). A 200 that is not a launch list, or whose
+  every result is dropped, counts as a failure and keeps the stored copy; one
+  with an empty list is stored.
+- The copy and the schedule live in the `provider_snapshots` table (key
+  `ll2:upcoming`). A restart or a second process does not fetch again inside the
+  window. A 15 min lease on the row (`SKY_LAUNCHES_LEASE_S`) makes the fetch
+  single across processes; a fetch that died half way is waited out as a failure.
+
+A request is answered from the stored copy at once. When the copy is due, one
+background refresh starts. A request that finds no copy it may serve (nothing
+stored, or one older than 24 h) waits up to 8 s for that refresh
+(`SKY_LAUNCHES_FIRST_WAIT_S`) and answers `available: false` if it is not back.
+Logs carry no URL and no text of an upstream exception.
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `SKY_LAUNCHES_ENABLED` | off | exactly `1` turns it on |
+| `SKY_OBJECTS_RATE_PER_MIN` | 30 per account | 6 to 600, shared with satellites and balloons |
+| `LAUNCH_LIBRARY_URL` | `https://ll.thespacedevs.com` | an http or https URL without a query |
+
+A bad `LAUNCH_LIBRARY_URL` falls back to the default with one warning. The flag
+is `SKY_LAUNCHES_ENABLED=0` in `docker-compose.yml` and in every
+`deploy/env.*.example`, and is turned on through the repo-root `.env`.
+
+### Sky sources for the app
+
+`GET /api/auth/me/sky/sources` answers a signed-in app account (the account
+cookie, 401 otherwise) with `{"satellites", "balloons", "launches"}`, each true
+when that source's flag is on (exactly `1`) and false when it is off. It has no
+body, costs no rate, and reads no database and no provider. The app reads it so
+that it asks only the sources that are on, and never sends its place to the
+balloons route while that route is off.
+
 ---
 
 ## 6. Aircraft JSON Builder (`build_combined_aircraft_json`)

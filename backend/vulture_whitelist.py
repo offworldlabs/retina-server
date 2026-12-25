@@ -338,3 +338,45 @@ _.first_range_m
 # AnomalyAlertSettings.available is set by keyword and read only when the
 # response is serialised.
 available
+
+
+# ── clients/celestrak.py ──────────────────────────────────────────────────────
+# SatelliteElements' fields: filled by validation from CelesTrak's CSV header and
+# written out by serialisation in GET /api/auth/me/sky/satellites, under the OMM
+# key names the app's satellite.js reads, so nothing names them in Python.
+OBJECT_NAME
+OBJECT_ID
+EPOCH
+MEAN_MOTION
+ECCENTRICITY
+INCLINATION
+RA_OF_ASC_NODE
+ARG_OF_PERICENTER
+MEAN_ANOMALY
+EPHEMERIS_TYPE
+CLASSIFICATION_TYPE
+NORAD_CAT_ID
+ELEMENT_SET_NO
+REV_AT_EPOCH
+BSTAR
+MEAN_MOTION_DOT
+MEAN_MOTION_DDOT
+
+
+# ── services/sky_balloons.py ──────────────────────────────────────────────────
+# Balloon and SkyBalloonsAnswer fields: filled from the feed's telemetry and
+# written out by serialisation in POST /api/auth/me/sky/balloons, under the key
+# names the app reads, so nothing names them in Python.
+vel_v_ms
+vel_h_ms
+attribution
+
+
+# ── clients/launch_library.py ─────────────────────────────────────────────────
+# Launch fields: filled from Launch Library 2's pad block and written out by
+# serialisation in GET /api/auth/me/sky/launches, under the key names the app
+# reads, so nothing names them in Python.
+pad_name
+pad_lat
+pad_lon
+location_name

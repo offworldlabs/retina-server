@@ -880,6 +880,97 @@ SKY_COLD_CELL_BURST = 3
 # bounds the whole fetch of one cell.
 SKY_FETCH_DEADLINE_S = 10.0
 
+# ── Satellites for the app's sky view (services/sky_satellites.py) ───────────
+# One CelesTrak query, kept in the provider_snapshots table so the schedule
+# holds across restarts and processes.  CelesTrak updates GP data once every
+# 2 hours and refuses a second download of the same query inside that window
+# with a 403 (https://celestrak.org/usage-policy.php), so a fetch is due
+# REFRESH_S after the last one, a minute past the window.
+SKY_SATELLITES_REFRESH_S = 2 * 3600 + 60
+# After a 403, 404, 301 or any other answer that is not a 200 and not a 5xx: a
+# second error inside the window counts towards the 50 that get the server
+# firewalled, so no attempt for a whole window.
+SKY_SATELLITES_REFUSED_RETRY_S = 2 * 3600
+# After a 5xx, a timeout or a network error: "All requests should stop for at
+# least 15 minutes".  It is also the fetch lease: a process that dies mid-fetch
+# leaves an outcome nobody knows, which is waited out as a timeout is.
+SKY_SATELLITES_FAILED_RETRY_S = 15 * 60
+SKY_SATELLITES_LEASE_S = SKY_SATELLITES_FAILED_RETRY_S
+# How long a request waits for this process's fetch when it has no copy it may serve:
+# nothing stored, or the stored one older than SKY_SATELLITES_UNAVAILABLE_S.  The app
+# gives up on a request after 10 s, so the answer has to leave before that; a slower
+# fetch still lands in the store for the next request.
+SKY_SATELLITES_FIRST_WAIT_S = 8.0
+# A stored copy older than STALE_S is served marked stale, and one older than
+# UNAVAILABLE_S is not served at all.
+SKY_SATELLITES_STALE_S = 4 * 3600
+SKY_SATELLITES_UNAVAILABLE_S = 7 * 24 * 3600
+
+# ── Weather balloons for the app's sky view (services/sky_balloons.py) ───────
+# An in-memory mirror of SondeHub's live MQTT feed (clients/sondehub.py), opened
+# by an app request and closed when nobody asks.  SondeHub: "Do not regularly
+# poll these APIs! ... We have a Websockets MQTT feed which is the recommended
+# way of accessing 'live' data", and "Rather than having each client connect to
+# SondeHub directly consider running a proxy/mirror of the data for your users".
+# The feed closes once nobody has asked for this long: no upstream traffic while nobody asks.
+SKY_BALLOONS_IDLE_S = 600
+# A request waits for a new connection's first batch until that connection is this old,
+# inside the 10 s the app gives a request.
+SKY_BALLOONS_FIRST_WAIT_S = 8.0
+# A sonde whose last frame is older than this is no longer live: not served, and pruned.
+SKY_BALLOONS_LIVE_S = 30 * 60
+# Frames carry GPS time, which runs a few seconds ahead; one further ahead than this is refused.
+SKY_BALLOONS_FUTURE_S = 300
+# A new connection's answers, and those of a feed that resumes after SKY_BALLOONS_LIVE_S of silence, are marked stale until it has been receiving for this long.
+SKY_BALLOONS_WARM_S = 60
+# Answers are marked stale when no batch has arrived for this long (the feed carries ~58 a second).
+SKY_BALLOONS_SILENT_S = 60
+# After a failed connection none is opened for RETRY_MIN_S, doubling per failure up to RETRY_MAX_S.
+SKY_BALLOONS_RETRY_MIN_S = 30
+SKY_BALLOONS_RETRY_MAX_S = 600
+# A connection that lived this long counts as healthy: its failure starts the backoff over.
+SKY_BALLOONS_HEALTHY_S = 300
+# At most this many sondes are held (about 190 fly at once near a launch peak); new ones beyond are refused.
+SKY_BALLOONS_MAX_SONDES = 5000
+# At most this many balloons in one answer, the nearest ones.
+SKY_BALLOONS_MAX_ANSWER = 50
+# The websocket lookup, the websocket handshake and each MQTT handshake step end by then.
+SONDEHUB_FETCH_DEADLINE_S = 10.0
+# MQTT keepalive announced in CONNECT: a ping goes out every half of it, and a
+# connection that hears nothing for one and a half of it is dead.
+SONDEHUB_MQTT_KEEPALIVE_S = 60
+# The largest websocket message or MQTT packet taken (a batch averages 7.5 KB).
+SONDEHUB_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+# ── Rocket launches for the app's sky view (services/sky_launches.py) ───────
+# Launch Library 2 (https://thespacedevs.com/llapi): "You can make 15 requests an
+# hour without a key."  One fetch at most every REFRESH_S after a 200 keeps this
+# server to 4 an hour, and the schedule is stored, so restarts add none.
+SKY_LAUNCHES_REFRESH_S = 15 * 60
+# After a 5xx, a timeout, a network error, a 200 that is not a readable launch list (not the
+# LL2 shape, or every result dropped) or any other answer that is not a 200 (a 429 aside):
+# no retry before 15 minutes, and the stored copy is kept.
+SKY_LAUNCHES_FAILED_RETRY_S = 15 * 60
+# After a 429: the wait its Retry-After asks for, never less than SKY_LAUNCHES_FAILED_RETRY_S,
+# and never more than a day, so a broken header cannot switch launches off for good.
+SKY_LAUNCHES_RETRY_AFTER_CAP_S = 24 * 3600
+# The fetch lease: a process that dies mid-fetch leaves an outcome nobody knows,
+# which is waited out as a failure is.
+SKY_LAUNCHES_LEASE_S = 15 * 60
+# How long a request waits for this process's fetch when it has no copy it may serve:
+# nothing stored, or the stored one older than SKY_LAUNCHES_UNAVAILABLE_S.  Inside the
+# 10 s the app gives a request.
+SKY_LAUNCHES_FIRST_WAIT_S = 8.0
+# A stored copy older than SKY_LAUNCHES_STALE_S is served marked stale. One older than
+# SKY_LAUNCHES_UNAVAILABLE_S is not served at all: launch times slip, and a day-old list
+# would show launches that moved.
+SKY_LAUNCHES_STALE_S = 3600
+SKY_LAUNCHES_UNAVAILABLE_S = 24 * 3600
+# The answer holds the launches whose NET falls between SKY_LAUNCHES_WINDOW_BEFORE_S ago and
+# SKY_LAUNCHES_WINDOW_AFTER_S ahead, ends included: one that just went is still in the sky.
+SKY_LAUNCHES_WINDOW_BEFORE_S = 3600
+SKY_LAUNCHES_WINDOW_AFTER_S = 7 * 24 * 3600
+
 # ── Node reputation penalties ────────────────────────────────────────────────
 # Multiplier applied to EVERY reputation penalty in retina-analytics
 # (NodeReputation.penalty_scale): trust 0.15/0.05 per evaluator pass, stale

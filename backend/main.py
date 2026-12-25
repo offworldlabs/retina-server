@@ -60,7 +60,7 @@ def _log_level(*, warn: bool = False) -> int:
 # DEBUG is for the backend's own detail; a run that needs one of these libraries
 # can name it in a uvicorn --log-config, which this module leaves alone. A level
 # above WARNING applies to them too, so none is louder than the rest of the log.
-_QUIET_LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite")
+_QUIET_LIBRARIES = ("httpx", "httpcore", "urllib3", "botocore", "boto3", "s3transfer", "aiosqlite", "websockets")
 
 
 def _apply_log_level(level: int) -> None:
@@ -120,6 +120,7 @@ from routes.registry_sync import router as registry_sync_router
 from routes.sim_ingest import router as sim_ingest_router
 from routes.sim_ingest import synthetic_fleet_enabled
 from routes.sky_aircraft import router as sky_aircraft_router
+from routes.sky_objects import router as sky_objects_router
 from routes.stats import router as stats_router
 from routes.streaming import router as streaming_router
 from routes.test import router as test_router
@@ -139,6 +140,7 @@ from services import (
     push_watcher,
     registry_mirror,
     sky_aircraft,
+    sky_satellites,
 )
 from services.alerting import log_destination
 from services.archive_rate_limit import RATE_LIMITED_RESPONSES, limit_archive_read
@@ -487,6 +489,25 @@ async def lifespan(app: FastAPI):
                 # The class alone: an engine error can carry a position it was asked about.
                 logging.error("Sky aircraft client shutdown failed: %s", type(exc).__name__)
             try:
+                await sky_satellites.aclose()
+            except Exception as exc:
+                # The class alone: an httpx error's text carries the URL.
+                logging.error("Sky satellites client shutdown failed: %s", type(exc).__name__)
+            try:
+                from services import sky_balloons
+
+                await sky_balloons.aclose()
+            except Exception as exc:
+                # The class alone: an httpx or websockets error's text carries the URL.
+                logging.error("Sky balloons feed shutdown failed: %s", type(exc).__name__)
+            try:
+                from services import sky_launches
+
+                await sky_launches.aclose()
+            except Exception as exc:
+                # The class alone: an httpx error's text carries the URL.
+                logging.error("Sky launches client shutdown failed: %s", type(exc).__name__)
+            try:
                 if quiescent:
                     state.node_analytics.save_coverage_maps()
                     logging.info("Coverage maps saved to %s", state.COVERAGE_STORAGE_DIR)
@@ -625,6 +646,7 @@ for router in (
     owner_router,
     anomaly_alerts_router,
     sky_aircraft_router,
+    sky_objects_router,
     admin_router,
     admin_access_router,
     admin_infrastructure_router,
