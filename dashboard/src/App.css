@@ -294,11 +294,34 @@ a:hover {
   border-color: var(--accent);
 }
 
+/* The code from the mail, in the face the mail sets it in, and large enough
+   to check letter by letter. All sixteen letters of a long one fit a 320px
+   screen, where styles/phone.css holds the field to 16px. */
+.login-code {
+  font-family: "SF Mono", "Fira Code", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 20px;
+  letter-spacing: 0.05em;
+  text-align: center;
+}
+
+.login-code[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.login-code-form {
+  margin: 20px 0 12px;
+}
+
 .login-note {
   color: var(--text-secondary);
   font-size: 14px;
   line-height: 1.5;
   margin-bottom: 12px;
+}
+
+/* What has just changed, over the notes that were there before it. */
+.login-sent {
+  color: var(--text-primary);
 }
 
 .login-error {

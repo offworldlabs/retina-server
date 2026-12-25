@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
+import { adoptSession } from "../api/client";
+import AuthLinkPage from "../pages/AuthLinkPage";
 import LoginPage from "../pages/LoginPage";
-import { resetAuth, setAuth } from "./fakeAuth";
+import { holdSignOut, resetAuth, setAuth, signIn } from "./fakeAuth";
 
 vi.mock("../context/AuthContext", async () => ({ useAuth: (await import("./fakeAuth")).useFakeAuth }));
 
@@ -384,5 +386,234 @@ describe("the way back from the login card", () => {
       </MemoryRouter>
     );
     expect(screen.queryByRole("button", { name: /back/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("the code from the mail", () => {
+  const PILOT = { id: "u-1", email: "pilot@example.com", name: "Pilot" };
+  const THROTTLED = "Too many attempts from this network. Wait a minute, then try again.";
+  const refusal = (reason: string, message: string) => JSON.stringify({ detail: { reason, message } });
+
+  /** What the next code check answers. */
+  let check: [status: number, body: string];
+
+  // A real address bar and history, which a reload keeps.
+  function reload(props = {}) {
+    cleanup();
+    render(
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<LoginPage {...props} />} />
+          <Route path="/auth/link/:token" element={<AuthLinkPage />} />
+          <Route path="/onboarding" element={<div>My Nodes page</div>} />
+        </Routes>
+      </BrowserRouter>
+    );
+  }
+
+  function open(path = "/login?next=/onboarding", props = {}) {
+    window.history.replaceState(null, "", path);
+    reload(props);
+  }
+
+  async function ask(props = {}) {
+    open(undefined, props);
+    requestLink("pilot@example.com");
+    return screen.findByLabelText<HTMLInputElement>("Enter the code");
+  }
+
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  function send(code: string) {
+    fireEvent.change(screen.getByLabelText("Enter the code"), { target: { value: code } });
+    press("Sign in");
+  }
+
+  function checksSent() {
+    const calls = (fetch as ReturnType<typeof vi.fn>).mock.calls;
+    return calls.filter(([path]) => path === "/api/auth/magic-link/code").map(([, init]) => JSON.parse(init.body));
+  }
+
+  beforeEach(() => {
+    resetAuth();
+    check = [200, JSON.stringify({ user: PILOT })];
+    let mails = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === "/api/auth/magic-link/code") return new Response(check[1], { status: check[0] });
+        if (path !== "/api/auth/magic-link") return new Response("{}", { status: 404 });
+        return new Response(JSON.stringify({ status: "accepted", request: `handle-${++mails}` }), { status: 202 });
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("is shown in fours and in capitals, however it was typed", async () => {
+    const field = await ask();
+    expect(screen.getByText("A sign-in link and a code are on their way to pilot@example.com.")).toBeInTheDocument();
+    for (const [typed, shown] of [
+      [" wdjb mjht ", "WDJB-MJHT"],
+      ["WDJB-MJHT", "WDJB-MJHT"],
+      ["wdjbmjht", "WDJB-MJHT"],
+      ["wdjb mjht cdfg kqrs", "WDJB-MJHT-CDFG-KQRS"],
+    ]) {
+      fireEvent.change(field, { target: { value: "" } });
+      fireEvent.change(field, { target: { value: typed } });
+      expect(field).toHaveValue(shown);
+    }
+  });
+
+  it("keeps the caret by the letter being edited, and deletes a letter across a dash", async () => {
+    const field = await ask();
+    const edit = (value: string, caret: number, inputType: string) => {
+      fireEvent.input(field, { target: { value, selectionStart: caret, selectionEnd: caret }, inputType });
+      return [field.value, field.selectionStart];
+    };
+    expect(edit("wdjbmjh", 7, "insertFromPaste")).toEqual(["WDJB-MJH", 8]);
+    expect(edit("WDxJB-MJH", 3, "insertText")).toEqual(["WDXJ-BMJH", 3]);
+    expect(edit("WDXJBMJH", 4, "deleteContentBackward")).toEqual(["WDXB-MJH", 3]);
+  });
+
+  it("signs in once a sign-out in flight has landed, and opens the page asked for", async () => {
+    await ask();
+    const signOutLands = holdSignOut();
+    send("wdjb mjht");
+    await act(async () => {});
+    expect(checksSent()).toEqual([]);
+
+    signOutLands();
+
+    expect(await screen.findByText("My Nodes page")).toBeInTheDocument();
+    expect(checksSent()).toEqual([{ request: "handle-1", code: "WDJBMJHT", client: "web" }]);
+    expect(signIn).toHaveBeenCalledWith(PILOT);
+  });
+
+  it("keeps a wrong code in the field to be put right", async () => {
+    const field = await ask();
+    check = [400, refusal("wrong_code", "That code is not right. Check the newest mail and try again.")];
+    send("WDJB-MJHT");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That code is not right. Check the newest mail and try again."
+    );
+    expect(field).toHaveValue("WDJB-MJHT");
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription("That code is not right. Check the newest mail and try again.");
+  });
+
+  it.each([
+    ["expired", "That code has expired or was already used. Ask for a new mail."],
+    ["too_many_tries", "Too many tries. Ask for a new mail."],
+  ])("gives way to a new mail after %s, whose code then works", async (reason, message) => {
+    await ask();
+    check = [400, refusal(reason, message)];
+    send("WDJB-MJHT");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByLabelText("Enter the code")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send a new mail" })).toHaveFocus();
+
+    press("Send a new mail");
+    expect(await screen.findByRole("status")).toHaveTextContent("Sent. Use the code in the newest mail.");
+
+    reload();
+    check = [200, JSON.stringify({ user: PILOT })];
+    send("CDFG-KQRS");
+    await screen.findByText("My Nodes page");
+    expect(checksSent()[1]).toEqual({ request: "handle-2", code: "CDFGKQRS", client: "web" });
+  });
+
+  it.each([
+    ["the server", refusal("throttled", THROTTLED)],
+    ["the proxy, with no body to read", "<html>429</html>"],
+  ])("is kept, and not blamed, when %s says to slow down", async (_case, body) => {
+    const field = await ask();
+    check = [429, body];
+    send("WDJB-MJHT");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(THROTTLED);
+    expect(field).toHaveValue("WDJB-MJHT");
+    expect(field).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("asks nothing of the server for what cannot be a code", async () => {
+    const field = await ask();
+    send("WDJB-MJ0T");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The code has 8 letters, like WDJB-MJHT.");
+    expect(field).toHaveFocus();
+    expect(checksSent()).toEqual([]);
+  });
+
+  it("can be typed after a reload, for the fifteen minutes it works", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await ask();
+    vi.setSystemTime(Date.now() + 15 * 60_000 - 1);
+    reload();
+    expect(screen.getByLabelText("Enter the code")).toBeInTheDocument();
+    expect(screen.getByText("A sign-in link and a code are on their way to pilot@example.com.")).toBeInTheDocument();
+
+    vi.setSystemTime(Date.now() + 1);
+    reload();
+    expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["another address is wanted", () => press("Use a different address")],
+    ["the link signed this tab in", () => adoptSession()],
+    ["a session turned out to be here", () => setAuth({ user: PILOT })],
+  ])("is not asked for again once %s", async (_case, end) => {
+    await ask();
+    act(() => void end());
+    act(() => setAuth({ user: null }));
+    open();
+    expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+  });
+
+  it("works where the browser blocks storage", async () => {
+    const blocked = () => {
+      throw new DOMException("denied", "SecurityError");
+    };
+    Object.defineProperty(window, "sessionStorage", { get: blocked, configurable: true });
+    await ask();
+    send("WDJB-MJHT");
+    expect(await screen.findByText("My Nodes page")).toBeInTheDocument();
+  });
+
+  it("is asked for on a dead link's card only for a mail sent from there", async () => {
+    await ask();
+    open("/auth/link/dead?next=/onboarding");
+    expect(await screen.findByText("That sign-in link is no longer valid")).toBeInTheDocument();
+    requestLink("pilot@example.com");
+    await screen.findByLabelText("Enter the code");
+    expect(screen.queryByText("That sign-in link is no longer valid")).not.toBeInTheDocument();
+
+    reload();
+    await screen.findByLabelText("Enter the code");
+    send("WDJB-MJHT");
+    expect(await screen.findByText("My Nodes page")).toBeInTheDocument();
+  });
+
+  it("is not asked for on the admin console, whose card says what it always has", async () => {
+    open("/login", { isAdmin: true });
+    requestLink("pilot@example.com");
+    expect(await screen.findByText("A sign-in link is on its way to pilot@example.com.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Enter the code")).not.toBeInTheDocument();
+  });
+
+  it("asks a phone for capitals and the code from its mail, with no corrections", async () => {
+    const field = await ask();
+    expect(field).toHaveAttribute("autocomplete", "one-time-code");
+    expect(field).toHaveAttribute("autocapitalize", "characters");
+    expect(field).toHaveAttribute("autocorrect", "off");
+    expect(field).toHaveAttribute("spellcheck", "false");
   });
 });
