@@ -111,8 +111,8 @@ joined with `; `, the collisions between devices first (repeated id, shared
 `node_id`), then those of its own fields, cut to 128 characters. A device stored
 with an issue stays present. Registration refuses that `node_id` alone, as
 ambiguous, with no fleet-wide alert, and logs a WARNING `mender mirror refuses
-<node_id> as ambiguous: ...` with the ids quoted. The Fleet page marks the row
-`not usable` and shows the issue.
+<node_id> as ambiguous: ...` with the ids quoted. `GET /api/admin/fleet` carries the issue on
+the row, as `snapshot_issue`.
 
 Once a push is applied, a device that was dropped or changed on the way in (cut,
 nulled, key undecodable) gets one WARNING line naming its index, its id and what

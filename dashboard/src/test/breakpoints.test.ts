@@ -56,7 +56,7 @@ describe("breakpoint widths", () => {
     const css = (name: string) => Object.entries(stylesheets).find(([file]) => file.endsWith(name))?.[1] ?? "";
     expect(css("/App.css")).toContain("@media (max-width: 768px)");
     expect(css("/App.css")).toContain("@media (min-width: 769px)");
-    expect(css("/fleet.css")).toContain("@media (max-width: 640px)");
+    expect(css("/eventLog.css")).toContain("@media (max-width: 640px)");
     expect(Object.entries(sources).find(([file]) => file.endsWith("/styles/breakpoints.ts"))?.[1]).toContain("(max-width: 1023.98px)");
   });
 });
