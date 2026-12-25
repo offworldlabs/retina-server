@@ -148,8 +148,8 @@ export default function DeleteAccountPage() {
               </li>
               <li>
                 If a node asked you by email to claim it, that request belongs to the node, so it keeps the address it
-                was given, even one you have changed away from. A link sent to the address you have now keeps working
-                until it expires, and opening it after you delete your account creates a new, separate account.
+                was given, even one you have changed away from. A link for the address you have now keeps working until
+                it expires, and opening it after you delete your account creates a new, separate account.
               </li>
               <li>
                 If you allowed one of your nodes to register again, or cancelled that, the node&rsquo;s record of it
