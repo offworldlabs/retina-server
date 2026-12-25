@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,15 +13,16 @@ vi.mock("../api/client", () => ({
     adminFleetHistory: vi.fn(),
     adminFleetIssues: vi.fn(),
     adminRecordFleetHistory: vi.fn(),
-    adminImportFleetHistory: vi.fn(),
   },
 }));
 
 import { api } from "../api/client";
+import { KEPT_MS, forgetKept } from "../pages/admin/fleetData/kept";
 import FleetAnalyticsPage from "../pages/admin/FleetAnalyticsPage";
 import {
   FIGURES,
   byBroughtOnline,
+  everyDay,
   latest,
   scatter,
   timeSeries,
@@ -100,6 +101,9 @@ const HISTORY: FleetHistory = {
   ],
 };
 
+// Each test opens its page as for the first time.
+beforeEach(() => forgetKept());
+
 describe("the uptime grid", () => {
   const grid = uptimeGrid(HISTORY, ["ret1111", "ret2222"], 0);
 
@@ -124,6 +128,34 @@ describe("the uptime grid", () => {
 
   it("keeps to the last days asked for", () => {
     expect(uptimeGrid(HISTORY, ["ret1111"], 2).dates).toEqual(["2026-12-02", "2026-12-03"]);
+  });
+
+  describe("a day nothing at all was recorded on", () => {
+    const gapped: FleetHistory = {
+      releases: [],
+      days: [
+        { date: "2026-12-07", nodes: { ret1111: { state: "ok" } } },
+        { date: "2026-12-10", nodes: { ret1111: { state: "ok" } } },
+      ],
+    };
+
+    it("still has its column", () => {
+      expect(everyDay(gapped.days).map((d) => d.date)).toEqual(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"]);
+      expect(uptimeGrid(gapped, ["ret1111"], 0).dates).toHaveLength(4);
+    });
+
+    it("reads as no data for a node in service, and is left out of its share", () => {
+      const at = (date: string) => Date.parse(`${date}T12:00:00Z`) / 1000;
+      const heard = new Map([["ret1111", { lastSeen: at("2026-12-10"), online: at("2026-12-01"), retired: false }]]);
+      const row = uptimeGrid(gapped, ["ret1111"], 0, heard).rows[0]!;
+      expect(row.cells).toEqual(["ok", "unknown", "unknown", "ok"]);
+      expect(row.up).toBe(100);
+    });
+
+    it("leaves days already in order alone, and counts the window in calendar days", () => {
+      expect(everyDay(HISTORY.days)).toEqual(HISTORY.days);
+      expect(uptimeGrid(gapped, ["ret1111"], 2).dates).toEqual(["2026-12-09", "2026-12-10"]);
+    });
   });
 
   describe("a day the node was offline as expected", () => {
@@ -285,7 +317,7 @@ describe("one figure against another", () => {
   });
 });
 
-describe("the Fleet Analytics page", () => {
+describe("the Fleet Visualization page", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     // Recharts sizes its charts with one; jsdom has none.
@@ -325,7 +357,7 @@ describe("the Fleet Analytics page", () => {
 
   it("opens on the graph the address asks for", async () => {
     const { unmount } = render(
-      <MemoryRouter initialEntries={["/fleet-analytics?view=explorer&y=tracks_4h&node=ret2222"]}>
+      <MemoryRouter initialEntries={["/fleet-visualization?view=explorer&y=tracks_4h&node=ret2222"]}>
         <FleetAnalyticsPage />
       </MemoryRouter>,
     );
@@ -352,16 +384,39 @@ describe("the Fleet Analytics page", () => {
     await vi.waitFor(() => expect(vi.mocked(api.adminFleetHistory)).toHaveBeenCalledTimes(2));
   });
 
-  it("says on Refresh when the newest day was last written", async () => {
+  it("says beside Refresh when the newest day was last written", async () => {
     const history = await vi.mocked(api.adminFleetHistory)();
     const days = history.days.map((d, i) =>
       i === history.days.length - 1 ? { ...d, recorded_at: "2026-12-08T15:01:00+00:00" } : d,
     );
     vi.mocked(api.adminFleetHistory).mockResolvedValue({ ...history, days });
     await open();
-    expect(screen.getByRole("button", { name: "Refresh" }).getAttribute("title")).toBe(
-      "Last updated 2026-12-08 15:01 UTC",
-    );
+    expect(screen.getByText("Updated 2026-12-08 15:01 UTC")).toBeTruthy();
+  });
+
+  it("opens the grid on its newest days, and rules off each month as it does a release", async () => {
+    const width = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1800);
+    await open();
+    const table = screen.getByRole("table");
+    expect((table.parentElement as HTMLElement).scrollLeft).toBe(1800);
+    const months = Array.from(table.querySelectorAll("th.fleet-uptime-month"));
+    expect(months.map((th) => [th.textContent, th.classList.contains("on")])).toEqual([
+      ["Dec", true],
+      ["", false],
+      ["", false],
+    ]);
+    width.mockRestore();
+  });
+
+  it("says what clicking a day does, ahead of the legend's swatches", async () => {
+    await open();
+    const hint = screen.getByText("Click a day to see the issues that were open that day.");
+    expect(hint.parentElement!.firstElementChild).toBe(hint);
+  });
+
+  it("has no way to import a history", async () => {
+    await open();
+    expect(screen.queryByRole("button", { name: /import/i })).toBeNull();
   });
 
   it("draws the daily record's figures against time", () => {
@@ -406,8 +461,13 @@ describe("the Fleet Analytics page", () => {
 
   it("is on the admin console alone", () => {
     const paths = (isAdmin: boolean) => consoleRoutes(isAdmin, { syntheticFleet: false }).map((r) => r.path);
-    expect(paths(true)).toContain("/fleet-analytics");
-    expect(paths(false)).not.toContain("/fleet-analytics");
+    expect(paths(true)).toContain("/fleet-visualization");
+    expect(paths(false)).not.toContain("/fleet-visualization");
+  });
+
+  it("is still reached by the address it had before it was renamed", () => {
+    const old = consoleRoutes(true, { syntheticFleet: false }).find((r) => r.path === "/fleet-analytics");
+    expect(old).toEqual({ path: "/fleet-analytics", to: "/fleet-visualization" });
   });
 
   it("opens on the uptime grid, a row a node and a cell a day", async () => {
@@ -425,42 +485,83 @@ describe("the Fleet Analytics page", () => {
 
   it("only reads until asked to refresh", async () => {
     await open();
-    const { adminRecordFleetHistory, adminImportFleetHistory, ...reads } = api;
-    for (const call of Object.values(reads)) expect(vi.mocked(call)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(adminRecordFleetHistory)).not.toHaveBeenCalled();
-    expect(vi.mocked(adminImportFleetHistory)).not.toHaveBeenCalled();
+    expect(vi.mocked(api.adminRecordFleetHistory)).not.toHaveBeenCalled();
   });
 
-  describe("importing a history file", () => {
-    const choose = (content: string) =>
-      fireEvent.change(screen.getByLabelText("Import history: choose a file"), {
-        target: { files: [new File([content], "history.json", { type: "application/json" })] },
-      });
+  describe("what it asks the server for", () => {
+    const figures = [api.adminNodeReports, api.nodes, api.analytics, api.adminFleetPerformance];
+    const grid = [api.adminFleet, api.adminFleetData, api.adminFleetHistory, api.adminFleetIssues];
+    const asked = (calls: unknown[]) => calls.map((call) => vi.mocked(call as () => unknown).mock.calls.length);
 
-    it("sends the file's history, says what came of it and reads the history again", async () => {
-      vi.mocked(api.adminImportFleetHistory).mockResolvedValue({ days_added: 129, days_merged: 1 });
+    it("is only what the grid draws from, until the Explorer is opened", async () => {
       await open();
-      choose('{"releases":[],"days":[]}');
-
-      expect(await screen.findByText("History imported: 129 days added, 1 already recorded.")).toBeTruthy();
-      expect(api.adminImportFleetHistory).toHaveBeenCalledExactlyOnceWith({ releases: [], days: [] });
-      await vi.waitFor(() => expect(vi.mocked(api.adminFleetHistory)).toHaveBeenCalledTimes(2));
+      expect(asked(grid)).toEqual([1, 1, 1, 1]);
+      expect(asked(figures)).toEqual([0, 0, 0, 0]);
     });
 
-    it("says so for a file that is not JSON, and sends nothing", async () => {
+    it("is the nodes' figures as well from the first time the Explorer is opened, and not again for the grid", async () => {
       await open();
-      choose("not json");
-
-      expect(await screen.findByText("Not imported: history.json is not a JSON file")).toBeTruthy();
-      expect(api.adminImportFleetHistory).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
+      await vi.waitFor(() => expect(asked(figures)).toEqual([1, 1, 1, 1]));
+      fireEvent.click(screen.getByRole("button", { name: "Uptime" }));
+      await screen.findByRole("table");
+      expect(asked(figures)).toEqual([1, 1, 1, 1]);
+      expect(asked(grid)).toEqual([2, 2, 2, 2]);
     });
 
-    it("says why when the server refuses it", async () => {
-      vi.mocked(api.adminImportFleetHistory).mockRejectedValue(new Error("a day's date is not YYYY-MM-DD"));
-      await open();
-      choose("{}");
+    it("is everything at once when it opens on the Explorer", async () => {
+      render(
+        <MemoryRouter initialEntries={["/fleet-visualization?view=explorer"]}>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      await vi.waitFor(() => expect(asked(figures)).toEqual([1, 1, 1, 1]));
+    });
+  });
 
-      expect(await screen.findByText("Not imported: a day's date is not YYYY-MM-DD")).toBeTruthy();
+  describe("opened again", () => {
+    it("shows what it showed last at once, and the fresh answer when it lands", async () => {
+      await open();
+      cleanup();
+      // The second visit's requests are held: nothing fresh has landed.
+      let land: (value: unknown) => void = () => {};
+      vi.mocked(api.adminFleet).mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+      render(
+        <MemoryRouter>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText("Ada")).toBeTruthy();
+      expect(vi.mocked(api.adminFleet)).toHaveBeenCalledTimes(2);
+
+      await act(async () => land({ ...FLEET, rows: FLEET.rows.slice(1) }));
+      await vi.waitFor(() => expect(screen.queryByText("Ada")).toBeNull());
+    });
+
+    it("keeps what it showed last on screen, with the reason, when the fresh request fails", async () => {
+      await open();
+      cleanup();
+      vi.mocked(api.adminFleet).mockRejectedValue(new Error("No response within 10000 ms"));
+      render(
+        <MemoryRouter>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      expect((await screen.findByRole("alert")).textContent).toContain("No response within 10000 ms");
+      expect(screen.getByText("Ada")).toBeTruthy();
+    });
+
+    it("shows nothing kept once it is older than ten minutes", async () => {
+      await open();
+      cleanup();
+      vi.setSystemTime(new Date(NOW.getTime() + KEPT_MS + 1000));
+      vi.mocked(api.adminFleet).mockReturnValue(new Promise(() => {}) as never);
+      render(
+        <MemoryRouter>
+          <FleetAnalyticsPage />
+        </MemoryRouter>,
+      );
+      expect(screen.queryByText("Ada")).toBeNull();
     });
   });
 
@@ -484,7 +585,8 @@ describe("the Fleet Analytics page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
     fireEvent.change(screen.getByLabelText("X axis"), { target: { value: "tracks" } });
     fireEvent.change(screen.getByLabelText("Y axis"), { target: { value: "avgSnr" } });
-    expect(screen.getByRole("img", { name: "Avg SNR (dB) against Tracks (all time)" })).toBeTruthy();
+    // The nodes' figures are asked for when the Explorer is opened.
+    expect(await screen.findByRole("img", { name: "Avg SNR (dB) against Tracks (all time)" })).toBeTruthy();
     expect(screen.getByText(/2 nodes, as the fleet stands now/)).toBeTruthy();
   });
 
@@ -553,6 +655,6 @@ describe("the Fleet Analytics page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
     fireEvent.change(screen.getByLabelText("X axis"), { target: { value: "tracks" } });
     fireEvent.change(screen.getByLabelText("Y axis"), { target: { value: "avgSnr" } });
-    expect(screen.getByText(/2 nodes, as the fleet stands now/)).toBeTruthy();
+    expect(await screen.findByText(/2 nodes, as the fleet stands now/)).toBeTruthy();
   });
 });

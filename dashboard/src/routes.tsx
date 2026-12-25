@@ -117,7 +117,9 @@ const adminRoutes = (syntheticFleet: boolean): ConsoleRoute[] => [
   // A pattern of its own, because the first segment alone would name the list.
   { path: "/nodes/:nodeId", title: "Node Detail", element: <NodeDetailPage /> },
   { path: "/fleet-data", title: "Fleet Data", element: <FleetDataPage /> },
-  { path: "/fleet-analytics", title: "Fleet Analytics", element: <FleetAnalyticsPage /> },
+  { path: "/fleet-visualization", title: "Fleet Visualization", element: <FleetAnalyticsPage /> },
+  // Its address before it was renamed.
+  { path: "/fleet-analytics", to: "/fleet-visualization" },
   { path: "/fleet-issues", title: "Fleet Issues", element: <FleetIssuesPage /> },
   { path: "/performance", title: "Fleet Performance", element: <FleetPerformancePage /> },
   { path: "/analytics", title: "Analytics", element: <AnalyticsPage /> },

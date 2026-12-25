@@ -205,9 +205,9 @@ export function figureFor(issue: string): string {
   return "issues";
 }
 
-/** Where an issue's graph is: the Fleet Analytics explorer, on that figure
+/** Where an issue's graph is: the Fleet Visualization explorer, on that figure
  *  over time for that node. Null for an issue that is the whole fleet's. */
 export function graphLink(issue: FleetIssue): string | null {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(issue.node_id)) return null;
-  return `/fleet-analytics?view=explorer&y=${figureFor(issue.issue)}&node=${encodeURIComponent(issue.node_id)}`;
+  return `/fleet-visualization?view=explorer&y=${figureFor(issue.issue)}&node=${encodeURIComponent(issue.node_id)}`;
 }

@@ -15,6 +15,7 @@ import json
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from core.runtime_config import runtime_path, write_runtime_file
@@ -134,7 +135,7 @@ def update_node(node_id: str, fields: dict[str, str | None], updated_by: str | N
 
 
 # ── History ──────────────────────────────────────────────────────────────────
-# One record per node per day, for the Fleet Analytics page: what state the
+# One record per node per day, for the Fleet Visualization page: what state the
 # node was in and whatever figures were known for it that day. A second file
 # beside the first, in the shape
 # ``{"releases": [{"date", "label"}], "days": [{"date", "nodes": {node_id: {...}}}]}``,
@@ -532,3 +533,116 @@ def import_issues(document: Any) -> dict[str, int]:
             "already_there": len(document["issues"]) - len(new),
             "replaced": len(kept["issues"]) - len(stay),
         }
+
+
+def sync_check(document: Any, servers: Callable[[str, str], bool]) -> dict[str, int]:
+    """Bring the issues in line with a fleet check's, and return what changed.
+
+    The fleet check is run outside the server, against Mender and Cloudflare,
+    and finds what the server cannot. `document` is one run of it: ``date``
+    (the UTC day of the run) and ``issues``, every issue it has open, each
+    with ``node_id``, ``issue`` and ``severity``, and where it has them
+    ``known``, ``detail``, ``follow_up`` and ``occurred``. It may bring
+    ``rules``, ``levels`` and ``categories``, which then replace those on file.
+
+    `servers(node_id, kind)` says whether the server judges that kind of issue
+    on that node itself. Those are left to the daily check, both ways: the
+    fleet check's are not taken, and the file's are not closed.
+
+    For the rest, the run is the whole truth. An issue it has that is open on
+    file keeps going: its last-seen day and detail are brought up to date,
+    and its severity and known mark taken from the run unless someone has
+    edited the issue on the page, whose edits stand. A follow-up is taken only
+    where the file has none. One not on file is opened. One open on file that
+    the run no longer has is closed on its date.
+
+    Returns ``{"opened", "kept", "closed", "left"}``, left being the run's
+    issues that are the server's to judge. Raises ValueError for a document
+    that is not a run or has no issues, with nothing written, and
+    FleetDataUnreadable rather than write over a file it cannot read.
+    """
+    if not isinstance(document, dict):
+        raise ValueError("not a fleet check run")
+    date, items = document.get("date"), document.get("issues")
+    if not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise ValueError("date is not YYYY-MM-DD")
+    if not isinstance(items, list) or not items:
+        raise ValueError("the run has no issues: an empty run would close every issue it owns")
+    for name in ISSUE_LISTS[1:]:
+        entries = document.get(name, [])
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError(f"{name} is not a list of entries")
+    for item in items:
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(k), str) and item[k] for k in ("node_id", "issue")
+        ):
+            raise ValueError("an issue has no node_id or issue")
+        if item.get("severity") not in SEVERITIES:
+            raise ValueError(f"severity must be one of {', '.join(SEVERITIES)}")
+        if item.get("status", "Open") != "Open":
+            raise ValueError("a run holds open issues only")
+
+    with _lock:
+        kept = _read_issues()
+        open_issues = {(str(i.get("node_id")), _kind(i)): i for i in kept["issues"] if i.get("status") == "Open"}
+        ids = {i.get("id") for i in kept["issues"]}
+        result = {"opened": 0, "kept": 0, "closed": 0, "left": 0}
+        seen: set[tuple[str, str]] = set()
+
+        for item in items:
+            key = (item["node_id"], _kind(item))
+            if servers(*key):
+                result["left"] += 1
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            issue = open_issues.get(key)
+            if issue is None:
+                occurred = item["occurred"] if isinstance(item.get("occurred"), str) and item["occurred"] else date
+                issue_id = base = f"{item['node_id']}-{_slug(item['issue'])}-{occurred}"
+                count = 1
+                while issue_id in ids:
+                    count += 1
+                    issue_id = f"{base}-{count}"
+                ids.add(issue_id)
+                issue = {
+                    "id": issue_id,
+                    "node_id": item["node_id"],
+                    "issue": item["issue"],
+                    "status": "Open",
+                    "severity": item["severity"],
+                    "created": date,
+                    "occurred": occurred,
+                    "source": "check",
+                }
+                if item.get("known") is True:
+                    issue["known"] = True
+                kept["issues"].append(issue)
+                result["opened"] += 1
+            else:
+                if not issue.get("updated_by"):
+                    issue["severity"] = item["severity"]
+                    if item.get("known") is True:
+                        issue["known"] = True
+                    else:
+                        issue.pop("known", None)
+                result["kept"] += 1
+            if isinstance(item.get("detail"), str) and item["detail"]:
+                issue["detail"] = item["detail"]
+            if isinstance(item.get("follow_up"), str) and item["follow_up"] and not issue.get("follow_up"):
+                issue["follow_up"] = item["follow_up"]
+            issue["last_seen"] = max(str(issue.get("last_seen") or ""), date)
+
+        for key, issue in open_issues.items():
+            if key not in seen and not servers(*key):
+                issue["status"] = "Closed"
+                issue["closed_on"] = date
+                result["closed"] += 1
+
+        for name in ISSUE_LISTS[1:]:
+            kept[name] = document.get(name) or kept[name]
+        path = runtime_path(ISSUES_FILE_NAME)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_runtime_file(path, json.dumps(kept, indent=2, sort_keys=True))
+        return result

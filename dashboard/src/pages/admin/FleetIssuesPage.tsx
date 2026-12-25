@@ -4,10 +4,10 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { Dialog } from "../../components/Dialog";
 import { FetchNotice, Notice, nothingLoaded } from "../../components/Notice";
-import { usePolling } from "../../hooks/usePolling";
 import { DASH } from "../../utils/format";
 import { buildRows, type FleetDataSources } from "./fleetData/fleetData";
 import { ImportFile } from "./fleetData/ImportFile";
+import { useKeptPolling } from "./fleetData/kept";
 import { loadFleetData } from "./fleetData/load";
 import {
   SEVERITIES,
@@ -43,6 +43,7 @@ const SETTABLE = ["Open", "Closed"] as const;
 const COLUMNS: { label: string; sub?: string; sort?: SortKey }[] = [
   { label: "Occurred", sort: "occurred" },
   { label: "Owner", sub: "System Name", sort: "node" },
+  { label: "Contact" },
   { label: "Type", sort: "type" },
   { label: "Severity", sort: "severity" },
   { label: "Status", sort: "status" },
@@ -73,7 +74,11 @@ interface Loaded {
 
 async function load(): Promise<Loaded> {
   const askedAt = performance.now();
-  const [sources, issues] = await Promise.allSettled([loadFleetData(), api.adminFleetIssues() as Promise<FleetIssues>]);
+  const [sources, issues] = await Promise.allSettled([
+    // Names, types and contacts are all this page shows of a node.
+    loadFleetData({ lean: true }),
+    api.adminFleetIssues() as Promise<FleetIssues>,
+  ]);
   if (sources.status === "rejected") throw sources.reason;
   const recorded = issues.status === "fulfilled" ? issues.value?.issues : null;
   const read = issues.status === "fulfilled" ? issues.value : null;
@@ -146,7 +151,7 @@ export default function FleetIssuesPage() {
   // save has come back: from then on the row is the server's again. A load
   // already on its way when the save landed may not have it, so it is kept.
   const [edits, setEdits] = useState<Record<string, { issue: FleetIssue; savedAt: number }>>({});
-  const polled = usePolling<Loaded>(load, POLL_MS, "", (loaded) =>
+  const polled = useKeptPolling<Loaded>("fleet-issues", load, POLL_MS, "", (loaded) =>
     setEdits((now) => {
       const kept = Object.entries(now).filter(([, edit]) => edit.savedAt >= loaded.askedAt);
       return kept.length === Object.keys(now).length ? now : Object.fromEntries(kept);
@@ -173,7 +178,7 @@ export default function FleetIssuesPage() {
 
   const { data } = polled;
   const [failed, setFailed] = useState<string | null>(null);
-  // What the last import of an issues file came to.
+  // What the last sync of a fleet check came to.
   const [imported, setImported] = useState<string | null>(null);
   // The worst first, until a header is clicked.
   const [sort, setSort] = useState<Sort | null>({ key: "severity", dir: "asc" });
@@ -311,11 +316,11 @@ export default function FleetIssuesPage() {
             </span>
           )}
           <ImportFile
-            label="Import issues"
+            label="Sync fleet check"
             className="fleet-issues-check"
             send={async (document) => {
-              const { added, already_there } = await api.adminImportFleetIssues(document);
-              return `Issues imported: ${added} added, ${already_there} already here.`;
+              const { opened, kept, closed } = await api.adminSyncFleetCheck(document);
+              return `Fleet check synced: ${opened} opened, ${kept} kept, ${closed} closed.`;
             }}
             onDone={(outcome) => {
               setImported(outcome);
@@ -484,6 +489,7 @@ export default function FleetIssuesPage() {
                               : ""}
                         </span>
                       </td>
+                      <td className="fleet-issues-contact">{node?.contact ?? DASH}</td>
                       <td>{node?.type ?? DASH}</td>
                       <td>
                         <select

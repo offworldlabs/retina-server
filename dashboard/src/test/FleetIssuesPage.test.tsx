@@ -12,11 +12,12 @@ vi.mock("../api/client", () => ({
     adminFleetData: vi.fn(),
     adminFleetIssues: vi.fn(),
     adminUpdateFleetIssue: vi.fn(),
-    adminImportFleetIssues: vi.fn(),
+    adminSyncFleetCheck: vi.fn(),
   },
 }));
 
 import { api } from "../api/client";
+import { forgetKept } from "../pages/admin/fleetData/kept";
 import FleetIssuesPage from "../pages/admin/FleetIssuesPage";
 import {
   covers,
@@ -40,6 +41,9 @@ const ISSUES: FleetIssue[] = [
 
 const ANY: IssueFilter = { nodeId: null, day: null, status: "all", severity: null };
 const ids = (filter: Partial<IssueFilter>) => filterIssues(ISSUES, { ...ANY, ...filter }).map((i) => i.id);
+
+// Each test opens its page as for the first time.
+beforeEach(() => forgetKept());
 
 describe("an issue's days", () => {
   it("run from the day it occurred to the day it was closed", () => {
@@ -153,7 +157,7 @@ describe("an issue's graph", () => {
   });
 
   it("opens the explorer on that figure for that node, and is none for the fleet's own", () => {
-    expect(graphLink(ISSUES[3]!)).toBe("/fleet-analytics?view=explorer&y=tracks_4h&node=ret2222");
+    expect(graphLink(ISSUES[3]!)).toBe("/fleet-visualization?view=explorer&y=tracks_4h&node=ret2222");
     expect(graphLink({ ...ISSUES[0]!, node_id: "(fleet)" })).toBeNull();
   });
 });
@@ -167,7 +171,7 @@ describe("the Fleet Issues page", () => {
     vi.mocked(api.nodes).mockResolvedValue({ nodes: {} });
     vi.mocked(api.analytics).mockResolvedValue({ nodes: {} });
     vi.mocked(api.adminFleetPerformance).mockResolvedValue({ nodes: [] });
-    vi.mocked(api.adminFleetData).mockResolvedValue({ nodes: { ret1111: { owner: "Ada", system_name: "Birchwood B", type: "Lab" } }, types: [] });
+    vi.mocked(api.adminFleetData).mockResolvedValue({ nodes: { ret1111: { owner: "Ada", system_name: "Birchwood B", type: "Lab", contact: "ada@example.com" } }, types: [] });
     vi.mocked(api.adminFleetIssues).mockResolvedValue({ issues: ISSUES });
   });
 
@@ -199,7 +203,7 @@ describe("the Fleet Issues page", () => {
     open();
     await screen.findByText("Tracker: no data");
     expect((screen.getByLabelText("Filter by status") as HTMLSelectElement).value).toBe("Open");
-    expect(Array.from(document.querySelectorAll(".fleet-issues tbody tr td:nth-child(7)"), (td) => td.textContent)).toEqual([
+    expect(Array.from(document.querySelectorAll(".fleet-issues tbody tr td:nth-child(8)"), (td) => td.textContent)).toEqual([
       "Offline",
       "Tracker: no data",
     ]);
@@ -222,7 +226,7 @@ describe("the Fleet Issues page", () => {
     expect(await screen.findByLabelText("2 issues")).toBeTruthy();
   });
 
-  const firstIssue = () => document.querySelector(".fleet-issues tbody tr td:nth-child(7)")!.textContent;
+  const firstIssue = () => document.querySelector(".fleet-issues tbody tr td:nth-child(8)")!.textContent;
 
   it("puts the list in order of a column when its header is clicked, and turns it round on the next", async () => {
     open();
@@ -317,33 +321,59 @@ describe("the Fleet Issues page", () => {
     });
   });
 
-  describe("importing an issues file", () => {
+  it("gives each system's contact beside its owner, and a dash where none is kept", async () => {
+    open();
+    await screen.findByText("Tracker: no data");
+    const headers = screen.getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers.indexOf("Contact")).toBe(headers.findIndex((h) => h?.startsWith("Owner")) + 1);
+    const contacts = Array.from(document.querySelectorAll("td.fleet-issues-contact")).map((td) => td.textContent);
+    expect(contacts).toContain("ada@example.com");
+    expect(contacts).toContain("—");
+  });
+
+  it("asks only for who each node is, not for its figures", async () => {
+    open();
+    await screen.findByText("Tracker: no data");
+    expect(vi.mocked(api.adminFleet)).toHaveBeenCalledOnce();
+    expect(vi.mocked(api.adminFleetData)).toHaveBeenCalledOnce();
+    for (const figures of [api.adminNodeReports, api.nodes, api.analytics, api.adminFleetPerformance]) {
+      expect(vi.mocked(figures)).not.toHaveBeenCalled();
+    }
+  });
+
+  describe("syncing a run of the fleet check", () => {
     const choose = (content: string) =>
-      fireEvent.change(screen.getByLabelText("Import issues: choose a file"), {
-        target: { files: [new File([content], "issues.json", { type: "application/json" })] },
+      fireEvent.change(screen.getByLabelText("Sync fleet check: choose a file"), {
+        target: { files: [new File([content], "run.json", { type: "application/json" })] },
       });
 
-    it("sends the file's issues, says what came of it and reads the issues again", async () => {
-      vi.mocked(api.adminImportFleetIssues).mockResolvedValue({ added: 222, already_there: 0, replaced: 3 });
+    it("sends the run, says what came of it and reads the issues again", async () => {
+      vi.mocked(api.adminSyncFleetCheck).mockResolvedValue({ opened: 20, kept: 51, closed: 9, left: 12 });
       open();
       await screen.findByText("Tracker: no data");
-      choose('{"issues":[]}');
+      choose('{"date":"2026-12-14","issues":[]}');
 
-      expect(await screen.findByText("Issues imported: 222 added, 0 already here.")).toBeTruthy();
-      expect(api.adminImportFleetIssues).toHaveBeenCalledExactlyOnceWith({ issues: [] });
+      expect(await screen.findByText("Fleet check synced: 20 opened, 51 kept, 9 closed.")).toBeTruthy();
+      expect(api.adminSyncFleetCheck).toHaveBeenCalledExactlyOnceWith({ date: "2026-12-14", issues: [] });
       await waitFor(() => expect(vi.mocked(api.adminFleetIssues)).toHaveBeenCalledTimes(2));
     });
 
     it("says why when it is refused, and when the file is not JSON", async () => {
-      vi.mocked(api.adminImportFleetIssues).mockRejectedValue(new Error("issues is not a list"));
+      vi.mocked(api.adminSyncFleetCheck).mockRejectedValue(new Error("the run has no issues"));
       open();
       await screen.findByText("Tracker: no data");
       choose("{}");
-      expect(await screen.findByText("Not imported: issues is not a list")).toBeTruthy();
+      expect(await screen.findByText("Not sent: the run has no issues")).toBeTruthy();
 
       choose("nope");
-      expect(await screen.findByText("Not imported: issues.json is not a JSON file")).toBeTruthy();
-      expect(api.adminImportFleetIssues).toHaveBeenCalledOnce();
+      expect(await screen.findByText("Not sent: run.json is not a JSON file")).toBeTruthy();
+      expect(api.adminSyncFleetCheck).toHaveBeenCalledOnce();
+    });
+
+    it("is the only file the page takes", async () => {
+      open();
+      await screen.findByText("Tracker: no data");
+      expect(screen.queryByRole("button", { name: /import/i })).toBeNull();
     });
   });
 
@@ -410,7 +440,7 @@ describe("the Fleet Issues page", () => {
   it("links each issue to its graph", async () => {
     open();
     const link = await screen.findByRole("link", { name: "Graph Tracker: no data for ret2222" });
-    expect(link.getAttribute("href")).toBe("/fleet-analytics?view=explorer&y=tracks_4h&node=ret2222");
+    expect(link.getAttribute("href")).toBe("/fleet-visualization?view=explorer&y=tracks_4h&node=ret2222");
   });
 
   it("says so when the issues cannot be read, and still loads", async () => {

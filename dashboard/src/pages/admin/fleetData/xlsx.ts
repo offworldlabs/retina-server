@@ -6,7 +6,9 @@
  * compressing it would buy nothing.
  */
 
-export type Cell = string | number | null;
+/** A Date is written as a date Excel can sort and filter, shown in UTC to the
+ *  minute. */
+export type Cell = string | number | Date | null;
 
 export interface Sheet {
   /** The tab's name, at most 31 characters and none of \ / ? * [ ] :. */
@@ -128,12 +130,18 @@ export function columnName(index: number): string {
 const PLAIN = 0;
 const BOLD = 1;
 const HEADING = 2;
+const MOMENT = 3;
+
+/** A moment as Excel counts them: days since the end of 1899, in UTC. */
+const serial = (at: Date): number => at.getTime() / 86_400_000 + 25_569;
 
 function cell(column: number, row: number, value: Cell, style: number): string {
   const ref = `${columnName(column)}${row}`;
   const s = style === PLAIN ? "" : ` s="${style}"`;
   if (value === null || value === "")
     return style === PLAIN ? "" : `<c r="${ref}"${s}/>`;
+  if (value instanceof Date)
+    return Number.isNaN(value.getTime()) ? "" : `<c r="${ref}" s="${MOMENT}"><v>${serial(value)}</v></c>`;
   if (typeof value === "number")
     return Number.isFinite(value)
       ? `<c r="${ref}"${s}><v>${value}</v></c>`
@@ -158,7 +166,8 @@ function worksheet(sheet: Sheet): string {
   // Wide enough for the longest value, within reason.
   const widths = sheet.headers.map((header, i) => {
     const longest = sheet.rows.reduce(
-      (max, row) => Math.max(max, String(row[i] ?? "").length),
+      // A date is shown as "2026-12-14 16:26".
+      (max, row) => Math.max(max, row[i] instanceof Date ? 16 : String(row[i] ?? "").length),
       header.length,
     );
     return Math.min(48, Math.max(8, longest + 2));
@@ -218,14 +227,16 @@ const WORKBOOK_RELS =
 const STYLES =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
   '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+  '<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/></numFmts>' +
   '<fonts count="2"><font><sz val="10"/><name val="Arial"/></font><font><b/><sz val="10"/><name val="Arial"/></font></fonts>' +
   '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
   '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
   '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-  '<cellXfs count="3">' +
+  '<cellXfs count="4">' +
   '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
   '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
   '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+  '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
   "</cellXfs>" +
   '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
   "</styleSheet>";
