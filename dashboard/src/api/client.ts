@@ -38,6 +38,7 @@ import type {
   PolledRadarProbe,
   PolledRadarTrust,
   Publication,
+  ReregistrationStatus,
   SnrSeries,
 } from "../types";
 
@@ -337,6 +338,20 @@ export const api = {
     request(`/api/auth/me/claims/${encodeURIComponent(nodeRef)}/resend`, { method: "POST" }),
   releaseNode: (nodeId: string): Promise<{ ok: true }> =>
     request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/claim`, { method: "DELETE" }),
+  // Whether the node may register again, and the owner's approval for it, for
+  // the node's verified owner alone: anyone else is answered 404. Each call
+  // resolves the status as it then stands.
+  myNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
+    request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`),
+  // heldKey is the status's held_key as the page showed it; 409 once the key of
+  // the held attempt has changed since.
+  allowMyNodeReregistration: (nodeId: string, heldKey: string | null): Promise<ReregistrationStatus> =>
+    request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`, {
+      method: "POST",
+      body: JSON.stringify({ held_key: heldKey }),
+    }),
+  cancelMyNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
+    request(`/api/auth/me/nodes/${encodeURIComponent(nodeId)}/reregistration`, { method: "DELETE" }),
 
   // Radar / nodes
   nodes: () => request("/api/radar/nodes"),
@@ -580,6 +595,17 @@ export const api = {
   // bounced claim is read from; 404 "Node not found" for an unregistered id.
   adminNodeClaim: (nodeId: string): Promise<AdminClaim> =>
     request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/claim`),
+  // The owner's three re-registration calls, for any registered node; 404
+  // "Node not found" for an unregistered id.
+  adminNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
+    request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`),
+  allowAdminNodeReregistration: (nodeId: string, heldKey: string | null): Promise<ReregistrationStatus> =>
+    request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`, {
+      method: "POST",
+      body: JSON.stringify({ held_key: heldKey }),
+    }),
+  cancelAdminNodeReregistration: (nodeId: string): Promise<ReregistrationStatus> =>
+    request(`/api/admin/nodes/${encodeURIComponent(nodeId)}/reregistration`, { method: "DELETE" }),
 
   // Admin: polled radars and the trust decision on each. The epoch is the one
   // the page showed; the server refuses it with a 409 once the radar has moved on.

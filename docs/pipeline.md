@@ -194,6 +194,18 @@ new key per pairing) and recovers solves the bottom-up round would miss.
 - **consensus** (`SOLVER_CONSENSUS_MODE`, active on staging) — a
   pairwise-intersection hypothesis stage refines n≥3 solves.
 
+**Delay-and-Doppler cross-check** (`SOLVER_CROSSCHECK_MODE`, `shadow` on the
+test droplet, off elsewhere): association pairs tracks across nodes on delay
+alone, so a candidate often carries a node that is tracking a different
+aircraft. Before the solve, this stage enumerates the positions each pair of
+the candidate's nodes allows and keeps the largest set of nodes whose delays
+fit one position and whose Dopplers fit one near-level velocity there;
+measurements from the candidate's pool vote and can join the set. It is not a
+gate. Its verdict is recorded as `crosscheck_meta` on the solve-history record
+(`/api/test/mlat-history`) and summarised in the `crosscheck` block of
+`/api/test/solver-stats`, and the solve and every gate above see the candidate
+as it arrived. See [`solverflow.md`](solverflow.md) §5.
+
 **Identity**: `multinode_key_decision` keys the published track, preferring
 the anchor key of the claiming global track (mn-dark keys for targets with no
 ADS-B seed) so repeated solves of one object share one identity. Display
