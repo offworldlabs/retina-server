@@ -496,10 +496,12 @@ The same mail carries a code of 8 letters, to type where the mail was asked for.
 the client keeps and sends with the code to `POST /api/auth/magic-link/code`.
 `sign_in_requests` in `users.db` has a row for the request, with hashes and no
 address, code or handle: the handle is stored nowhere else either, and it keys
-the hashes of the address and the code. A request allows 5 tries. A right code
-spends the link of the same mail through the same one-statement claim that
-opening the link uses, so whichever comes first spends the other. For app store
-reviewers, one address set in `backend/.env` also signs in with a fixed code
+the hashes of the address and the code. A request allows 5 tries. A client that
+asks again sends the `request` it holds and is answered the same one, so the
+code already mailed stays good until a newer one is mailed. A right code spends
+the link of the same mail through the same one-statement claim that opening the
+link uses, so whichever comes first spends the other. For app store reviewers,
+one address set in `backend/.env` also signs in with a fixed code
 ([runbook](runbook.md#review-sign-in)).
 
 The RETINA app signs in with the same mail, by its link or its code, as client

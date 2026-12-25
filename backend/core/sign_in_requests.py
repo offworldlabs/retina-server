@@ -7,18 +7,24 @@ per request, and nobody else's touch them. A right one spends the link in the
 same mail (core/auth.py, consume_magic_link_in), so of the two only the first
 to be used signs in.
 
+Whoever asks again sends the handle they hold and keeps it, so the code already
+mailed stays good until a newer one is mailed in its place. What a typed code is
+answered depends on what was asked and tried, and never on whether a mail went.
+
 The handle is kept as a hash and is itself the key the rest of the row is hashed
 under (core/users.py, SignInRequest).
 """
 
 import hashlib
 import hmac
+import re
 import secrets
 import time
 from dataclasses import dataclass
 from enum import Enum
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import typed_codes
@@ -36,6 +42,9 @@ _CODE_LETTERS = 8
 # of a code.
 _OF_ADDRESS = b"address:"
 _OF_CODE = b"code:"
+
+# What `new_handle` makes.
+_HANDLE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 # Stands in for the hash of a code in a request that has none: as long as one,
 # and equal to none, which are all hexadecimal.
@@ -57,6 +66,15 @@ def new_handle() -> str:
     return secrets.token_urlsafe(32)
 
 
+def handle_for(sent: str | None) -> str:
+    """The handle an ask for a mail is answered with: the one it sent, or a new one.
+
+    One it sent counts by its shape alone, so the answer waits for no database
+    and does not say whether such a request is on record.
+    """
+    return sent if sent is not None and _HANDLE.fullmatch(sent) else new_handle()
+
+
 def address_hash(handle: str, address: str) -> str:
     """An address as the request's row keeps it: an HMAC keyed by the handle."""
     return hmac.new(_bytes(handle), _OF_ADDRESS + _bytes(normalise_email(address)), hashlib.sha256).hexdigest()
@@ -67,44 +85,54 @@ def code_hash(handle: str, code: str) -> str:
     return hmac.new(_bytes(handle), _OF_CODE + _bytes(typed_codes.normalised(code)), hashlib.sha256).hexdigest()
 
 
-async def record(handle: str, email: str, *, now: float | None = None) -> None:
-    """Write down that a mail was asked for, before anything is known of its address.
+async def record(session: AsyncSession, handle: str, email: str, *, now: float) -> None:
+    """Write down that a mail was asked for, in the caller's transaction and
+    before anything is known of its address.
 
-    Every request writes the same row and takes the same time over it, whoever
-    the address belongs to. The rows past their expiry go in the same
-    transaction, whoever's they were, and its first statement is that write, so
-    it waits for SQLite's write lock rather than failing to take it later.
+    A first ask makes the request's row. Another with the same handle gives it a
+    new expiry and nothing else: the code already mailed stays until
+    `attach_code` replaces it, and so do the tries, since an ask that gave them
+    back would let one code be guessed at for as long as somebody asks. With no
+    tries left, or for another address, the row starts over, and without its
+    code, so that no code has more than its tries.
+
+    All of it goes the same for every address, whatever becomes of the mail. A
+    row that started over only once a link was minted would tell an address that
+    gets one from an address that does not.
+
+    The rows past their expiry go too, whoever's they were. That is the first
+    statement and a write, so called first in a transaction it takes SQLite's
+    write lock before anything is read.
     """
-    now = time.time() if now is None else now
-    async with async_session_maker() as session:
-        async with session.begin():
-            await session.execute(delete(SignInRequest).where(SignInRequest.expires_at < now))
-            session.add(
-                SignInRequest(
-                    handle_hash=_handle_hash(handle),
-                    address_hash=address_hash(handle, email),
-                    created_at=now,
-                    expires_at=now + MAGIC_LINK_EXPIRY_S,
-                )
-            )
+    handle_hash, asked_for = _handle_hash(handle), address_hash(handle, email)
+    starts_over = and_(
+        SignInRequest.handle_hash == handle_hash,
+        or_(SignInRequest.address_hash != asked_for, SignInRequest.tries >= MAX_TRIES),
+    )
+    await session.execute(delete(SignInRequest).where(or_(SignInRequest.expires_at < now, starts_over)))
+    expires_at = now + MAGIC_LINK_EXPIRY_S
+    await session.execute(
+        sqlite_insert(SignInRequest)
+        .values(handle_hash=handle_hash, address_hash=asked_for, created_at=now, expires_at=expires_at)
+        .on_conflict_do_update(index_elements=[SignInRequest.handle_hash], set_={"expires_at": expires_at})
+    )
 
 
-async def attach_code(session: AsyncSession, handle: str, link_hash: str) -> str | None:
+async def attach_code(session: AsyncSession, handle: str, link_hash: str) -> str:
     """Make the code for a request's mail, and return it as the mail shows it.
 
-    `link_hash` is the link in the same mail, which the code redeems. In the
-    transaction that mints that link, so a request never has the one without the
-    other. None, and nothing written, for a request that is not on record: its
-    code could never be checked, so the mail carries the link alone.
+    `link_hash` is the link in the same mail, which the code redeems. Called
+    after `record` in the transaction that mints that link, so the row is there,
+    and both take the place of an earlier mail's at once: a request never has
+    the code of one mail with the link of another.
     """
     code = typed_codes.make(_CODE_LETTERS)
-    attached = await session.scalar(
+    await session.execute(
         update(SignInRequest)
         .where(SignInRequest.handle_hash == _handle_hash(handle))
         .values(link_hash=link_hash, code_hash=code_hash(handle, code))
-        .returning(SignInRequest.handle_hash)
     )
-    return None if attached is None else typed_codes.shown(code)
+    return typed_codes.shown(code)
 
 
 class Result(Enum):

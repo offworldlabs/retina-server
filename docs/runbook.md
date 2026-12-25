@@ -436,7 +436,9 @@ the answer is 429. nginx's limit on `/api/auth/`, also 5 a minute
 (`deploy/nginx-security.conf`), counts asking and checking together.
 
 When somebody's code does not work, they can ask for a new mail and use the code
-in the newest one, or open the link. Wrong codes leave the link working.
+in the newest one, or open the link. Wrong codes leave the link working. Asking
+again from the same place keeps the code already mailed good until a newer one is
+mailed, and gives back no tries while any are left.
 
 ### Review sign-in
 

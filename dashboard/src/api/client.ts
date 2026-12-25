@@ -160,11 +160,16 @@ export const api = {
   // (503) — the only two failures a page may repeat back. `next` is the page
   // the mailed link opens once redeemed; omitted, it opens the console's root.
   // `request` is the handle the code in the mail has to come back with; a
-  // server that sends no codes answers without one.
-  requestMagicLink: (email, next: string | null = null): Promise<{ status: string; request?: string }> =>
+  // server that sends no codes answers without one. `held` is the handle of an
+  // earlier ask, whose code stays good until a newer one is out.
+  requestMagicLink: (
+    email,
+    next: string | null = null,
+    held: string | null = null
+  ): Promise<{ status: string; request?: string }> =>
     request("/api/auth/magic-link", {
       method: "POST",
-      body: JSON.stringify(next ? { email, next } : { email }),
+      body: JSON.stringify({ email, ...(next && { next }), ...(held && { request: held }) }),
     }),
   // Resolves {email} without spending the token; rejects 404 for unknown,
   // expired and already-redeemed alike.

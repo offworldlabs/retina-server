@@ -212,6 +212,11 @@ class MagicLinkRequest(BaseModel):
     #: "app" marks the mailed link as the app's, so the page it lands on can
     #: hand it to the app.
     client: Client = "web"
+    request: str | None = Field(
+        default=None,
+        description="When asking again for the same address, the `request` the earlier ask answered. "
+        "The code already mailed then stays good until a newer one is mailed.",
+    )
 
 
 class MagicLinkAccepted(BaseModel):
@@ -318,6 +323,10 @@ async def _mail_sign_in_link(
     server prints it whole. Only the type is logged, since what an exception
     says can quote the address, or the message and the link with it.
 
+    The request goes on record in the transaction that mints the link, first and
+    for every address alike, so a code typed for it is answered the same whether
+    or not a link was minted.
+
     A retired address signs its account in, with a link minted for and mailed
     to the address the account has now. The retired one is never mailed: it
     may be dead, or somebody else's, by now. Where it goes is read under the
@@ -335,7 +344,10 @@ async def _mail_sign_in_link(
         now = time()
         async with async_session_maker() as session:
             async with session.begin():
-                # The write lock, before where the mail goes is read.
+                # First, since it takes the write lock, and where the mail goes
+                # is read under that. With the address as it was typed, which
+                # the one the mail goes to may replace below.
+                await sign_in_requests.record(session, handle, email, now=now)
                 await sweep_magic_links(session, email, now)
                 email = await forwarding_address(session, email) or email
                 token = await create_magic_link_in(session, email, now=now)
@@ -398,28 +410,25 @@ async def request_magic_link(body: MagicLinkRequest, request: Request, backgroun
     Answers 202 identically whether or not a link was minted and queued, and the
     caller's response time must not vary with that either. The alternative is
     an oracle for which addresses own receivers. So the response goes before
-    anything looks at the address: minting the link, which writes nothing for
-    an address at its cap, and queueing its mail run after it
-    (_mail_sign_in_link). The outbox's worker (services/mail_outbox.py) calls
-    the provider, so nothing waits on the provider, slow or down.
+    anything looks at the address or touches the database: recording the
+    request, minting the link, which writes nothing for an address at its cap,
+    and queueing its mail run after it (_mail_sign_in_link). The outbox's worker
+    (services/mail_outbox.py) calls the provider, so nothing waits on the
+    provider, slow or down.
 
-    `request` in the answer is a handle for this one request. Whoever asked
-    keeps it and sends it with the code from the mail
+    `request` in the answer is a handle for what was asked. Whoever asked keeps
+    it and sends it with the code from the mail
     (`POST /api/auth/magic-link/code`), since a code signs in only with the
-    request it was mailed for. Every 202 carries a fresh one, made before
-    anything looks at the address and whether or not a mail follows, so it is as
-    silent about the address as the rest of the answer. The request is recorded
-    before the answer too, by the same write for every address.
+    request it was mailed for. Asking again, they send it here and are answered
+    the same one, so the code they have stays good until a newer one is mailed;
+    without one the answer carries a fresh one. That is decided by what was sent
+    alone, whether or not a mail follows and past the quota as well, so it is as
+    silent about the address as the rest of the answer.
     """
     landing = sign_in_landing()
-    handle = sign_in_requests.new_handle()
+    handle = sign_in_requests.handle_for(body.request)
 
     if _quota_available(_magic_link_requests, client_source(request)):
-        try:
-            await sign_in_requests.record(handle, body.email)
-        except Exception as exc:
-            # The type alone, as _mail_sign_in_link logs it and for its reason.
-            logger.error("Could not record a sign-in request (%s); its mail carries the link alone", type(exc).__name__)
         background.add_task(_mail_sign_in_link, request.receive, handle, body.email, landing, body.next, body.client)
 
     return MagicLinkAccepted(status="accepted", request=handle)
@@ -492,7 +501,8 @@ async def consume_magic_link_route(body: MagicLinkConsume, request: Request):
         400: {
             "model": CodeRefused,
             "description": "`wrong_code`: not the code mailed for this request; it may be typed again. "
-            "`expired`: the request is unknown or older than 15 minutes, or its code or link was already used. "
+            "`expired`: the request is unknown or was last asked for over 15 minutes ago, "
+            "or its code or link was already used. "
             "`too_many_tries`: the request has had its 5 tries. The last two need a new mail.",
         },
         429: {

@@ -301,20 +301,6 @@ class TestRequestMagicLink:
         for sentence in (asked, typing.split("\n")[0], expiry, ignoring):
             assert f">{html.escape(sentence)}</p>" in message.html
 
-    def test_a_mail_for_a_request_that_is_not_on_record_has_the_link_alone(self, client, sent, monkeypatch):
-        monkeypatch.setattr(sign_in_requests, "record", AsyncMock(side_effect=RuntimeError))
-        r = client.post("/api/auth/magic-link", json={"email": "owner@example.com"})
-        assert (r.status_code, _unnamed(r.content)) == (202, b'{"status":"accepted","request":"HANDLE"}')
-        (message,) = sent.delivered()
-        assert message.text == (
-            "A request has been made to sign in to RETINA with this email address.\n\n"
-            "Click this link to log in:\n"
-            f"https://app.retina.fm/auth/link/{_token(message)}\n\n"
-            "The link works once and expires in 15 minutes.\n\n"
-            "If this wasn't you, you may safely ignore this email."
-        )
-        assert " code" not in message.html
-
     def test_the_mail_goes_through_the_outbox_and_is_sent_once(self, client, sent):
         """One row, sent once by the lifespan's worker, both parts carrying the
         one live link, and nothing of the link left in the row once it is sent."""
@@ -617,6 +603,23 @@ class TestTheAnswerGoesFirst:
         (token,) = minted
         assert token is not None
         assert sent.queued() == 1
+
+    async def test_the_answer_waits_for_no_other_writer(self, client, sent):
+        """The database takes one writer at a time, and an answer that waited its
+        turn would take as long as whatever else is being written."""
+        events: list[str] = []
+        with closing(sqlite3.connect(_DB)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            asking = asyncio.create_task(_post_as_a_server_would(app, {"email": "owner@example.com"}, events))
+            # Two seconds, less than the five after which a statement gives up on the lock.
+            for _ in range(200):
+                if not events:
+                    await asyncio.sleep(0.01)
+            meanwhile = list(events)
+        _, body = await asking
+        assert meanwhile == ["answered"]
+        (message,) = sent.delivered()
+        assert _type(client, json.loads(body)["request"], _code(message)).status_code == 200
 
     @pytest.mark.parametrize("failing", ["mint", "queue"])
     async def test_a_failure_after_the_answer_is_logged_and_kept_from_the_server(
@@ -1007,9 +1010,9 @@ _TOO_MANY = (400, {"reason": "too_many_tries", "message": "Too many tries. Ask f
 _WAIT = (429, {"reason": "throttled", "message": "Too many attempts from this network. Wait a minute, then try again."})
 
 
-def _asked(client, sent) -> tuple[str, mail.Message]:
-    """A request's handle, and the mail that answers it."""
-    r = client.post("/api/auth/magic-link", json={"email": "owner@example.com"})
+def _asked(client, sent, **again) -> tuple[str, mail.Message]:
+    """A request's handle, and the newest mail there is."""
+    r = client.post("/api/auth/magic-link", json={"email": "owner@example.com", **again})
     return r.json()["request"], sent.delivered()[-1]
 
 
@@ -1062,11 +1065,30 @@ class TestSignInWithCode:
         assert (spent.status_code, spent.json()) == (400, {"detail": "That sign-in link is no longer valid"})
 
     def test_five_wrong_tries_end_a_code_and_a_new_mail_brings_another(self, client, sent):
-        handle, message = _asked(client, sent)
-        assert [_refusal(_type(client, handle, "BBBB-BBBB")) for _ in range(5)] == [_WRONG] * 4 + [_TOO_MANY]
+        handle, _ = _asked(client, sent)
+        tries = [_type(client, handle, "BBBB-BBBB") for _ in range(3)]
+        # Asking again gives none of them back.
+        handle, message = _asked(client, sent, request=handle)
+        tries += [_type(client, handle, "BBBB-BBBB") for _ in range(2)]
+        assert [_refusal(tried) for tried in tries] == [_WRONG] * 4 + [_TOO_MANY]
         assert _refusal(_type(_elsewhere(), handle, _code(message))) == _TOO_MANY
-        handle, message = _asked(client, sent)
-        assert _type(_elsewhere(), handle, _code(message)).status_code == 200
+        # Used up, it starts over without that code, also when no mail follows.
+        with patch.object(_auth, "create_magic_link_in", return_value=None):
+            _asked(client, sent, request=handle)
+        assert _refusal(_type(_elsewhere(), handle, _code(message))) == _WRONG
+        handle, newer = _asked(client, sent, request=handle)
+        assert _refusal(_type(_elsewhere(), handle, _code(message))) == _WRONG
+        assert _type(_elsewhere(), handle, _code(newer)).status_code == 200
+
+    @pytest.mark.parametrize("limit", ["address", "network"])
+    def test_asking_again_past_a_limit_leaves_the_newest_code_good(self, client, sent, limit):
+        handle = None
+        for _ in range(6):
+            if limit == "address":
+                _auth._magic_link_requests.clear()
+            handle, message = _asked(client, sent, request=handle)
+        assert len(sent.delivered()) == 5
+        assert _type(client, handle, _code(message)).status_code == 200
 
     def test_tries_at_somebody_elses_request_leave_the_owners_alone(self, client, sent):
         handle, message = _asked(client, sent)
@@ -1078,12 +1100,19 @@ class TestSignInWithCode:
         read = {}
         for kind in ("fresh", "capped", "deactivated"):
             await TestTheAnswerGoesFirst._make(kind, f"{kind}@example.com")
-            answer = client.post("/api/auth/magic-link", json={"email": f"{kind}@example.com"})
-            wrong = _type(client, answer.json()["request"], "BBBB-BBBB")
-            read[kind] = (_answer(answer), _refusal(wrong), wrong.headers.raw, wrong.content)
-        assert [message.to for message in sent.delivered()] == ["fresh@example.com"]
+            # Not one of ours, so the first answer carries a new one, which the next two asks send.
+            handle, answers, refused = "a-handle", [], []
+            for tries in (3, 2, 1):
+                _auth._magic_link_requests.clear()
+                _auth._code_checks.clear()
+                asking = {"email": f"{kind}@example.com", "request": handle}
+                answers.append(client.post("/api/auth/magic-link", json=asking))
+                handle = answers[-1].json()["request"]
+                refused += [_type(client, handle, "BBBB-BBBB") for _ in range(tries)]
+            read[kind] = [_answer(a) for a in answers], [(_refusal(r), r.headers.raw, r.content) for r in refused]
+        assert [message.to for message in sent.delivered()] == ["fresh@example.com"] * 3
         assert read["deactivated"] == read["capped"] == read["fresh"]
-        assert _refusal(wrong) == _WRONG
+        assert [_refusal(r) for r in refused] == [_WRONG] * 4 + [_TOO_MANY, _WRONG]
 
     def test_the_sixth_check_in_a_minute_from_one_source_waits_and_costs_no_try(self, client, sent):
         handle, message = _asked(client, sent)
@@ -1166,7 +1195,8 @@ class TestReviewSignIn:
 
     async def _ask(self, address: str = REVIEW) -> str:
         handle = sign_in_requests.new_handle()
-        await sign_in_requests.record(handle, address)
+        async with users.async_session_maker.begin() as session:
+            await sign_in_requests.record(session, handle, address, now=time.time())
         return handle
 
     async def test_it_is_off_until_it_is_set_up(self, printed):

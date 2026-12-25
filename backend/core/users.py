@@ -209,7 +209,8 @@ class SignInRequest(Base):
     """One asking for a sign-in mail, and what the code in that mail is checked against.
 
     Every request the sign-in route admits has a row, whatever became of its
-    mail, so a check of a code runs the same for every address.
+    mail, so a check of a code runs the same for every address. Asking again
+    with its handle keeps the row and the tries made at it, until they run out.
 
     The client that asked holds the request's handle and sends it with the code.
     The row is found by the SHA-256 of that handle, and `address_hash` and
@@ -224,12 +225,12 @@ class SignInRequest(Base):
     # The address as it was asked for, which is not where the mail went when an
     # account has retired it.
     address_hash: Mapped[str] = mapped_column(String(64))
-    # The link in the same mail, as magic_links keys it, or null when none was
+    # The link in the newest mail, as magic_links keys it, or null when none was
     # minted. The code redeems that link, so each spends the other. Not a
     # foreign key: a link's row is deleted when the link dies, and this one
     # stays to count the tries.
     link_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # Null when the mail carried no code.
+    # The code in that mail, or null with it.
     code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     tries: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[float] = mapped_column(Float)

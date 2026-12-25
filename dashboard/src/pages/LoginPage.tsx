@@ -70,9 +70,9 @@ export default function LoginPage({ message = null, isAdmin = false }: LoginPage
 
   /** Asks for a mail to `address`. Resolves what went wrong, or null once it is
    *  on its way. */
-  async function ask(address: string, resent: number): Promise<RequestFailure | null> {
+  async function ask(address: string, resent: number, held: string | null = null): Promise<RequestFailure | null> {
     try {
-      const answer = await api.requestMagicLink(address, next);
+      const answer = await api.requestMagicLink(address, next, held);
       const request = (!isAdmin && answer?.request) || null;
       if (request) keepRequest({ email: address, request });
       else forgetRequest();
@@ -117,7 +117,7 @@ export default function LoginPage({ message = null, isAdmin = false }: LoginPage
             asked={{ email: asked.email, request: asked.request }}
             resent={asked.resent > 0}
             destination={next ?? "/"}
-            onResend={() => ask(asked.email, asked.resent + 1)}
+            onResend={() => ask(asked.email, asked.resent + 1, asked.request)}
             onDifferentAddress={startOver}
           />
         ) : asked ? (

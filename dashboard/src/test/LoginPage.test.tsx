@@ -566,6 +566,18 @@ describe("the code from the mail", () => {
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
   });
 
+  it("sends the request it holds when a new mail is asked for", async () => {
+    open("/login");
+    requestLink("pilot@example.com");
+    await screen.findByLabelText("Enter the code");
+    press("Send a new mail");
+    await screen.findByRole("status");
+    expect((fetch as ReturnType<typeof vi.fn>).mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { email: "pilot@example.com" },
+      { email: "pilot@example.com", request: "handle-1" },
+    ]);
+  });
+
   it.each([
     ["another address is wanted", () => press("Use a different address")],
     ["the link signed this tab in", () => adoptSession()],
