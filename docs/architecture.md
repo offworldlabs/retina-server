@@ -294,6 +294,11 @@ are in [`arc-display.md`](arc-display.md).
 - **`routes/`** — HTTP + WebSocket endpoints (radar, streaming, auth, admin,
   analytics, nodes, test, output). No tower routes: nginx sends those to
   tower-finder-service.
+- **`services/anomaly_events.py`** — the anomaly log behind `/api/radar/anomalies`:
+  one event per anomaly type when a flag first appears on a published aircraft
+  (real or synthetic, read from the redacted feeds at flush), plus the
+  simulator's ground-truth events. Each fleet keeps its own 500 most recent;
+  keyed callers see the real events only.
 - **`services/frame_processor.py`** — frame ingest: turns detection frames into
   per-node tracks. Split satellites: `aircraft_feed.py` (combined aircraft JSON
   assembly), `track_gates.py` (per-track gates, dead-reckoning, anomaly flags,
