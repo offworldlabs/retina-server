@@ -1084,6 +1084,7 @@ class TestApiAccess:
         assert (read["access"]["entitled"], read["access"]["kind"]) == (True, "customer")
         assert read["entitlements"] == [grant]
         (logged,) = [e for e in _events(client) if e["meta"].get("entitlement_id") == grant["id"]]
+        assert logged["message"] == f"Customer access granted to account {account.id} with no end date"
         assert logged["meta"] == {
             "user_id": str(account.id),
             "entitlement_id": grant["id"],

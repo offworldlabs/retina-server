@@ -187,8 +187,8 @@ issued_at
 revoked_at
 revoked_reason
 last_used_at
-# node_reregister_approvals' record of who allowed or cancelled: written, read
-# by nobody in code.
+# node_reregister_approvals' record of who allowed or cancelled: written, and
+# matched only to be rewritten when an account is deleted.
 _.granted_by
 _.cancelled_by
 

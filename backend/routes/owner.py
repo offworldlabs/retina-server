@@ -289,7 +289,7 @@ async def allow_my_node_reregistration(
     nothing changed, when the key of the held attempt is no longer the
     `held_key` sent."""
     now = datetime.now(UTC)
-    by = mine.user["email"]
+    by = mine.user["id"]
     approval = await reregistration.allow(session, mine.node_id, role="owner", user_id=mine.user["id"], by=by, now=now)
     await _still_verified_owner(session, mine)
     await check_held_key(session, approval, body)
@@ -305,7 +305,7 @@ async def cancel_my_node_reregistration(mine: VerifiedOwned, session: AsyncSessi
     gave it, and answer with its status. With none to withdraw, nothing
     changes."""
     now = datetime.now(UTC)
-    by = mine.user["email"]
+    by = mine.user["id"]
     cancelled = await reregistration.cancel(session, mine.node_id, by=by, now=now)
     await _still_verified_owner(session, mine)
     await session.commit()

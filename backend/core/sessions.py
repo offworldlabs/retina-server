@@ -40,14 +40,14 @@ import jwt
 from fastapi import Response
 from fastapi.requests import HTTPConnection
 from jwt.utils import base64url_decode, base64url_encode
-from sqlalchemy import ColumnElement, and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from core.anomaly_alerts import delete_account_alert_data
 from core.auth import INTENT_SIGNIN, _hash_token
-from core.nodes import NodeClaim
+from core.nodes import NodeClaim, NodeLabel, NodeReregisterApproval
 from core.users import (
     JWT_SECRET,
     MagicLink,
@@ -753,6 +753,13 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     would make an account there, verified and signed in. A link does not say
     which mailbox it went to, so all of them go, and their nodes ask again.
 
+    Every name it gave a node goes as well, whoever owns the node now: a label
+    outlives the release of its node, and nobody but the account was ever shown
+    it. The approvals for a node to register again stay, as the node's record
+    of who allowed what, and name the account by its id alone. Ones saved
+    before owners were named by id hold an address the account had, which is
+    rewritten to the id.
+
     Whether a node names it is read under the write lock, so the answer holds
     to the commit. A claim that bound a node before the lock is seen, and
     raises AccountHoldsNodes having changed nothing. One that binds after the
@@ -803,6 +810,25 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
                 delete(MagicLink).where(
                     MagicLink.token_hash.in_(waiting), MagicLink.intent == account_email.INTENT_EMAIL_CHANGE
                 )
+            )
+            await db.execute(delete(NodeLabel).where(NodeLabel.user_id == user_key))
+            # By the granter's id, so an approval from before a change of
+            # address is reached too, and an administrator's is left alone.
+            await db.execute(
+                update(NodeReregisterApproval)
+                .where(
+                    NodeReregisterApproval.granted_by_role == "owner",
+                    NodeReregisterApproval.granted_by_user_id == user_key,
+                )
+                .values(granted_by=user_key)
+            )
+            # By address, in whatever case it was stored. The row does not say
+            # in which role somebody cancelled, so the account's address goes
+            # even where they cancelled as an administrator.
+            await db.execute(
+                update(NodeReregisterApproval)
+                .where(func.lower(NodeReregisterApproval.cancelled_by).in_([address, *retired]))
+                .values(cancelled_by=user_key)
             )
             await db.execute(delete(User).where(User.id == account_id))
     _wake_watches(account_id)

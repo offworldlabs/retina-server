@@ -748,7 +748,8 @@ async def admin_set_node_owner(
 def log_reregistration(node_id: str, *, role: str, by: str, expires_at: datetime | None) -> None:
     """Record that `by`, as the node's owner or an administrator (`role`),
     allowed the node to register again until `expires_at`, or withdrew that
-    approval (None). The owner's routes record theirs here too."""
+    approval (None). The owner's routes record theirs here too. `by` is an
+    owner's account id, or an administrator's Access identity."""
     if expires_at is None:
         message, until = f"Re-registration approval for {node_id} cancelled by {role}", None
     else:
