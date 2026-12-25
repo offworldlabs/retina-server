@@ -21,6 +21,9 @@ _CREDENTIAL_PREFIX = "/api/auth/"
 #: The owner's archive: under /api/auth/me, but on the public archive's limits.
 _OWNER_ARCHIVE = "/api/auth/me/archive"
 
+#: The sky route the app polls: under /api/auth/me, on the `api` zone.
+_OWNER_SKY = "/api/auth/me/sky"
+
 
 def _bodies(rendered: str, prefix: str) -> list[str]:
     return [body for header, body in locations(rendered) if header.split()[-1] == prefix]
@@ -91,6 +94,7 @@ def test_the_session_endpoints_are_still_the_only_ones_excused():
         "/api/auth/me",
         "/api/auth/logout",
         _OWNER_ARCHIVE,
+        _OWNER_SKY,
     }, excused
 
 
@@ -117,6 +121,15 @@ def test_the_owners_archive_gets_what_the_public_archive_gets():
         assert "zone=api" in body and "proxy_read_timeout 120s;" in body, body
 
 
+def test_the_sky_route_uses_the_api_zone_on_every_vhost():
+    """The app polls it every few seconds, and the session zone's 5r/s burst 20
+    would refuse a carrier-NAT address shared by many phones."""
+    bodies = _bodies(render(), _OWNER_SKY)
+    assert len(bodies) == 3
+    for body in bodies:
+        assert "zone=api" in body, body
+
+
 @pytest.mark.parametrize("tls", ["true", "false"])
 def test_the_owners_archive_sits_beside_every_session_location(tls):
     """On a vhost with /api/auth/me and no archive location, the archive would
@@ -130,5 +143,6 @@ def test_the_owners_archive_sits_beside_every_session_location(tls):
     for server in servers:
         prefixes = {header.split()[-1] for header, _ in locations(server)}
         assert ("/api/auth/me" in prefixes) == (_OWNER_ARCHIVE in prefixes), server.splitlines()[:6]
+        assert ("/api/auth/me" in prefixes) == (_OWNER_SKY in prefixes), server.splitlines()[:6]
         with_session += "/api/auth/me" in prefixes
     assert with_session == 3

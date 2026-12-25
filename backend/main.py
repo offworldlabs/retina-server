@@ -119,6 +119,7 @@ from routes.registry_sync import receiving_enabled as registry_receiving_enabled
 from routes.registry_sync import router as registry_sync_router
 from routes.sim_ingest import router as sim_ingest_router
 from routes.sim_ingest import synthetic_fleet_enabled
+from routes.sky_aircraft import router as sky_aircraft_router
 from routes.stats import router as stats_router
 from routes.streaming import router as streaming_router
 from routes.test import router as test_router
@@ -137,6 +138,7 @@ from services import (
     push_config,
     push_watcher,
     registry_mirror,
+    sky_aircraft,
 )
 from services.alerting import log_destination
 from services.archive_rate_limit import RATE_LIMITED_RESPONSES, limit_archive_read
@@ -480,6 +482,11 @@ async def lifespan(app: FastAPI):
             except Exception:
                 logging.exception("DigitalOcean client shutdown failed")
             try:
+                await sky_aircraft.aclose()
+            except Exception as exc:
+                # The class alone: an engine error can carry a position it was asked about.
+                logging.error("Sky aircraft client shutdown failed: %s", type(exc).__name__)
+            try:
                 if quiescent:
                     state.node_analytics.save_coverage_maps()
                     logging.info("Coverage maps saved to %s", state.COVERAGE_STORAGE_DIR)
@@ -617,6 +624,7 @@ for router in (
     account_router,
     owner_router,
     anomaly_alerts_router,
+    sky_aircraft_router,
     admin_router,
     admin_access_router,
     admin_infrastructure_router,

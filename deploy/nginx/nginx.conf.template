@@ -121,6 +121,13 @@ server {
         # RETINA_INCLUDE snippets/api.conf
     }
 
+    # The app polls the sky every few seconds, and a carrier-NAT address shared
+    # by many phones would trip the `session` zone first; the route's own
+    # per-account limit is what bounds one account.
+    location /api/auth/me/sky {
+        # RETINA_INCLUDE snippets/api.conf
+    }
+
     # RETINA_IF TOWER_FINDER
     # RETINA_INCLUDE snippets/towers-proxy.conf
     # RETINA_ENDIF
@@ -164,6 +171,13 @@ server {
     # zone and timeout the public one has, since a Data Explorer scan and a big
     # download would outrun the session limit.
     location /api/auth/me/archive {
+        # RETINA_INCLUDE snippets/api.conf
+    }
+
+    # The app polls the sky every few seconds, and a carrier-NAT address shared
+    # by many phones would trip the `session` zone first; the route's own
+    # per-account limit is what bounds one account.
+    location /api/auth/me/sky {
         # RETINA_INCLUDE snippets/api.conf
     }
 
@@ -281,6 +295,13 @@ server {
     # zone and timeout the public one has, since a Data Explorer scan and a big
     # download would outrun the session limit.
     location /api/auth/me/archive {
+        # RETINA_INCLUDE snippets/api.conf
+    }
+
+    # The app polls the sky every few seconds, and a carrier-NAT address shared
+    # by many phones would trip the `session` zone first; the route's own
+    # per-account limit is what bounds one account.
+    location /api/auth/me/sky {
         # RETINA_INCLUDE snippets/api.conf
     }
 
