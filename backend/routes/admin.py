@@ -30,7 +30,7 @@ from config.constants import (
 from core import state
 from core.auth import create_magic_link_in, list_node_owners, sweep_magic_links, tenure_start
 from core.node_ids import POLLED_BLAH2, system_of
-from core.nodes import Node, NodeClaim, NodeClaimChallenge
+from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeReregisterApproval
 from core.runtime_config import runtime_path, write_runtime_file
 from core.task_registry import get_stale_tasks
 from core.users import (
@@ -44,10 +44,11 @@ from core.users import (
     require_admin,
     user_to_dict,
 )
-from services import account_email, fleet_data, fleet_history, fleet_issue_rules, performance_views
+from services import account_email, fleet_data, fleet_history, fleet_issue_rules, performance_views, reregistration
 from services.fleet import build_fleet
 from services.node_claim_store import claim_status, read_owner, set_owner
 from services.node_config import carrier_hz
+from services.node_rate_limits import registration_limiter
 from services.node_refs import owner_identity, ref_to_id_map
 from services.node_report_store import all_reports
 from services.tasks import multinode_identity
@@ -739,6 +740,104 @@ async def admin_set_node_owner(
         {"node_id": node_id, "user_id": user_id, "previous_user_id": previous, "by": admin["email"]},
     )
     return {"ok": True, "node_id": node_id, "user_id": user_id}
+
+
+# ── Registering a node again ─────────────────────────────────────────────────
+
+
+def log_reregistration(node_id: str, *, role: str, by: str, expires_at: datetime | None) -> None:
+    """Record that `by`, as the node's owner or an administrator (`role`),
+    allowed the node to register again until `expires_at`, or withdrew that
+    approval (None). The owner's routes record theirs here too."""
+    if expires_at is None:
+        message, until = f"Re-registration approval for {node_id} cancelled by {role}", None
+    else:
+        message = f"Re-registration of {node_id} allowed by {role} until {expires_at.isoformat(timespec='seconds')}"
+        until = expires_at.timestamp()
+    log_event("node", message, "info", {"node_id": node_id, "role": role, "by": by, "expires_at": until})
+
+
+class AllowReregistration(BaseModel):
+    """The optional body of an approval, the owner's or an administrator's.
+    Without one, or with `held_key` left out, whatever attempt is held now is
+    the one allowed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The status's `held_key` as the page showed it, null included.
+    held_key: str | None = None
+
+
+async def check_held_key(
+    session: AsyncSession, approval: NodeReregisterApproval, body: AllowReregistration | None
+) -> None:
+    """409, with the write rolled back, when the approval was tied to another
+    key than the page showed. The owner's route checks its own here too."""
+    if body is None or "held_key" not in body.model_fields_set or body.held_key == approval.key_fingerprint:
+        return
+    await session.rollback()
+    raise HTTPException(409, "This node has tried to register again since the page was loaded.")
+
+
+async def _registered_id(session: AsyncSession, node_id: str) -> str:
+    """The node's id as its row holds it. 404 for one that never came through registration."""
+    node = await session.get(Node, node_id)
+    if node is None:
+        raise HTTPException(404, "Node not found")
+    return node.node_id
+
+
+@router.get("/nodes/{node_id}/reregistration")
+async def admin_node_reregistration(
+    node_id: str,
+    session: AsyncSession = Depends(get_async_session),
+    _admin=Depends(require_admin),
+):
+    """Whether a node waits to register again, and the approval that would let
+    it, as its owner sees them (services/reregistration.py, status)."""
+    node_id = await _registered_id(session, node_id)
+    return await reregistration.status(session, node_id, datetime.now(timezone.utc))
+
+
+@router.post("/nodes/{node_id}/reregistration", status_code=201)
+async def admin_allow_node_reregistration(
+    node_id: str,
+    body: AllowReregistration | None = None,
+    session: AsyncSession = Depends(get_async_session),
+    admin=Depends(require_admin),
+):
+    """Let a registered node register again, once, until the approval expires,
+    whoever owns it, and answer with its status. An approval the node already
+    has, its owner's included, is replaced by this one, and its registration
+    attempts start over. 409, and nothing changed, when the key of the held
+    attempt is no longer the `held_key` sent."""
+    node_id = await _registered_id(session, node_id)
+    now = datetime.now(timezone.utc)
+    approval = await reregistration.allow(
+        session, node_id, role="admin", user_id=admin.get("id"), by=admin["email"], now=now
+    )
+    await check_held_key(session, approval, body)
+    await session.commit()
+    registration_limiter.refill(node_id)
+    log_reregistration(node_id, role="admin", by=admin["email"], expires_at=approval.expires_at)
+    return await reregistration.status(session, node_id, now)
+
+
+@router.delete("/nodes/{node_id}/reregistration")
+async def admin_cancel_node_reregistration(
+    node_id: str,
+    session: AsyncSession = Depends(get_async_session),
+    admin=Depends(require_admin),
+):
+    """Withdraw a node's approval to register again, whoever gave it, and
+    answer with its status. With none to withdraw, nothing changes."""
+    node_id = await _registered_id(session, node_id)
+    now = datetime.now(timezone.utc)
+    cancelled = await reregistration.cancel(session, node_id, by=admin["email"], now=now)
+    await session.commit()
+    if cancelled:
+        log_reregistration(node_id, role="admin", by=admin["email"], expires_at=None)
+    return await reregistration.status(session, node_id, now)
 
 
 @router.get("/node-refs")

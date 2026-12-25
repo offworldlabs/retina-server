@@ -152,6 +152,8 @@ def _clean_db():
         NodeClaimChallenge,
         NodeConfig,
         NodeEvent,
+        NodeReregisterApproval,
+        NodeReregisterHold,
         NodeToken,
         PolledRadar,
         PolledRadarEndpointHistory,
@@ -179,7 +181,8 @@ def _clean_db():
             # in the session sees.
             await session.execute(delete(User))
             # Children before parent: node_events, polled_radars, node_configs,
-            # node_tokens, node_claims and node_claim_challenges all carry a
+            # node_tokens, node_claims, node_claim_challenges,
+            # node_reregister_approvals and node_reregister_holds all carry a
             # foreign key to nodes (and polled_radar_endpoint_history one to
             # polled_radars), and PRAGMA foreign_keys=ON (core/users.py)
             # enforces it on every connection.
@@ -190,6 +193,8 @@ def _clean_db():
             await session.execute(delete(NodeToken))
             await session.execute(delete(NodeClaimChallenge))
             await session.execute(delete(NodeClaim))
+            await session.execute(delete(NodeReregisterApproval))
+            await session.execute(delete(NodeReregisterHold))
             await session.execute(delete(Node))
             # The Mender mirror: no keys to anything, but a snapshot left
             # behind would make the next test's mirror fresh.
@@ -237,6 +242,7 @@ def _reset_module_state():
     from services import (
         aircraft_feed,
         alerting,
+        anomaly_events,
         archive_rate_limit,
         dark_follow,
         feed_helpers,
@@ -257,6 +263,7 @@ def _reset_module_state():
         state,
         frame_processor,
         aircraft_feed,
+        anomaly_events,
         track_gates,
         feed_helpers,
         solver,
@@ -485,10 +492,11 @@ def node_client(node_session):
 
 @pytest.fixture
 def accepted_in_mender(monkeypatch):
-    """accepted_in_mender(node_id): Mender knows the node and has accepted it."""
+    """accepted_in_mender(node_id): Mender knows the node and has accepted it,
+    with the public key given as a PEM where the test signs with its other half."""
 
-    def _accept(node_id: str) -> None:
-        auth_set = {"id": "as-1", "status": "accepted", "pubkey": _MENDER_PUBKEY}
+    def _accept(node_id: str, pubkey: str = _MENDER_PUBKEY) -> None:
+        auth_set = {"id": "as-1", "status": "accepted", "pubkey": pubkey}
         _serve_mender_devices(monkeypatch, [_mender_device(node_id, "accepted", [auth_set])])
 
     return _accept

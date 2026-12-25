@@ -176,6 +176,17 @@ class FixedWindowCounters:
                 self._counters[key] = (window_end, count + 1)
             return None
 
+    def refill(self, keys: Sequence[tuple[str, object]]) -> None:
+        """Give these keys their whole allowance back, in the window they are in.
+
+        They stay tracked: dropping them would make a caller this map knows one
+        a full `refuse_when_full` map turns away.
+        """
+        with self._lock:
+            for key in keys:
+                if key in self._counters:
+                    self._counters[key] = (self._counters[key][0], 0)
+
     def _reclaim_if_crowded(self, now: float) -> None:
         """Drop counters whose window has passed, and warn about what is left.
 
@@ -383,10 +394,10 @@ REGISTRATION_LIMITS: tuple[tuple[int, int], ...] = ((5, 3600), (20, 86400))
 class RegistrationRateLimiter:
     """Per node_id, for the one endpoint with no token to key on.
 
-    This is the only control bounding the identity-takeover path that
-    re-registration accepts: a node Mender still accepts may register again and
-    the incumbent token is revoked, so the rate at which that can be attempted is
-    the whole of the defence.
+    It bounds how often a node_id can attempt registration, held attempts
+    included. Whether an already-registered node_id may register again is
+    decided in services/reregistration.py. Allowing it gives the node_id its
+    allowance back, since a node that waited for that has been retrying.
     """
 
     def __init__(self, clock: Clock = time.monotonic, max_tracked: int = MAX_REGISTRATION_KEYS) -> None:
@@ -415,6 +426,11 @@ class RegistrationRateLimiter:
         if self._counters.admit(specs) is None:
             return None
         return Refusal(403, dict(REFUSAL_BODY), refusal_retry_after())
+
+    def refill(self, node_id: str) -> None:
+        """Give this node_id its registration attempts back, for its owner or an
+        administrator who has just allowed it to register again."""
+        self._counters.refill([(node_id, i) for i in range(len(REGISTRATION_LIMITS))])
 
 
 # The one instance, per the note above: routes/node_register.py is the caller

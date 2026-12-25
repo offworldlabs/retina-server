@@ -122,6 +122,7 @@ from routes.stats import router as stats_router
 from routes.streaming import router as streaming_router
 from routes.test import router as test_router
 from routes.tracks_archive import router as tracks_archive_router
+from routes.well_known import router as well_known_router
 from services import (
     blah2_poller,
     detection_mirror,
@@ -164,6 +165,7 @@ from services.tasks.aircraft_db_refresh import aircraft_db_refresh_task
 from services.tasks.entitlement_refresh import entitlement_refresh_task
 from services.tasks.executor import task_executor, unfinished_task_executors
 from services.tasks.fleet_history import fleet_history_task
+from services.tasks.mender_token_check import mender_token_check_task
 from services.tasks.performance_refresh import performance_refresh_task
 from services.tasks.solver import solver_workers_stopping
 from services.tasks.tower_match_refresh import tower_match_refresh_task
@@ -380,6 +382,8 @@ async def lifespan(app: FastAPI):
                 # Returns at once unless the Cloudflare mail events queue is configured.
                 mail_events.events_task,
                 health_monitor_task,
+                # Returns at once unless registration reads Mender's API with a MENDER_PAT.
+                mender_token_check_task,
                 heartbeat_task,
                 _snapshot_loop,
             ):
@@ -610,6 +614,7 @@ for router in (
     nodes_router,
     mender_sync_router,
     reference_router,
+    well_known_router,
 ):
     app.include_router(router)
 

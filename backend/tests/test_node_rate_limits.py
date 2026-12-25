@@ -389,6 +389,19 @@ def test_a_full_map_admits_a_tracked_node_whose_hourly_key_expired_but_daily_key
     assert limiter.admit("ret000000000") is None
 
 
+def test_a_refill_gives_back_the_daily_allowance_and_keeps_the_node_tracked():
+    clock = FakeClock(0.0)
+    limiter = _registration(clock, max_tracked=1)
+    for _ in range(4):
+        for _ in range(5):
+            limiter.admit("ret1a2b3c4d")
+        clock.advance(3600)
+    assert limiter.admit("ret1a2b3c4d") is not None
+    limiter.refill("ret1a2b3c4d")
+    assert limiter.admit("ret000000001") is not None  # the map is still full of the first node
+    assert [limiter.admit("ret1a2b3c4d") for _ in range(5)] == [None] * 5
+
+
 def test_a_previously_refused_node_id_is_admitted_once_its_window_is_reclaimed():
     clock = FakeClock(0.0)
     limiter = _registration(clock, max_tracked=4)
