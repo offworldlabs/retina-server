@@ -313,3 +313,9 @@ _.est_power_w
 _.country
 _.city
 _.follow_up
+
+
+# ── routes/auth.py ────────────────────────────────────────────────────────────
+# SignedIn documents the sign-in answer for generated client types; the route
+# returns its JSONResponse as built, so nothing reads the field by name.
+session_token
