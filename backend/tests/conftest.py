@@ -242,6 +242,7 @@ def _reset_module_state():
     from services import (
         aircraft_feed,
         alerting,
+        anomaly_events,
         archive_rate_limit,
         dark_follow,
         feed_helpers,
@@ -262,6 +263,7 @@ def _reset_module_state():
         state,
         frame_processor,
         aircraft_feed,
+        anomaly_events,
         track_gates,
         feed_helpers,
         solver,
