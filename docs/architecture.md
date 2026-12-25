@@ -279,7 +279,9 @@ stock blah2 ◀─GET── blah2_poller ──┘
 at once, at most four times a second per socket; a box sent sooner waits for the
 next flush. Every frame carries `viewport: {bbox, clipped}`. `MAP_VIEWPORT_MAX_KM`
 (default 500) caps the box's long side, measured on its widest parallel; a longer
-box is clipped around its centre. `aircraft-live.json?bbox=south,west,north,east` is
+box is clipped around its centre, and the aircraft in the rest of it are sampled, one
+per cell of a grid 16 cells long, so a map zoomed far out still shows some. The archive
+routes clip without a sample. `aircraft-live.json?bbox=south,west,north,east` is
 required and answers 422 without it. `/api/data/tracks`, `/api/data/adsb` and
 `/api/data/detections` require the same box, and their answers carry the same
 `viewport` field. `/api/data/tracks/availability` and `/api/data/archive*` take no

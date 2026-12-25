@@ -63,6 +63,7 @@ import { nodeLabel, groupNodesBySite, coverageLine } from "./nodeSites";
 import {
   FitBounds,
   ViewportTracker,
+  LocateControl,
   MapClickClear,
   InvalidateSizeOnResize,
   WorldWrap,
@@ -105,6 +106,8 @@ import {
   solveTrailTsS,
 } from "./archiveDisplay";
 import { releaseView, viewHeldFromHash } from "./hashHold";
+import { openingView, rememberView } from "./openingView";
+import { declutter } from "./declutter";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
 import { trailToCsv, trailsToBulkCsv, downloadCsv } from "./trailExport";
 import { toast, copyToClipboard } from "./toast";
@@ -582,6 +585,14 @@ const MlatVerificationLayer = memo(function MlatVerificationLayer({ groundTruthR
 
   return null;
 });
+
+/** Whether an aircraft is drawn as an icon at all: not one with no position,
+ *  nor one whose position is a lone node's estimate (see where they are drawn). */
+function hasIcon(ac) {
+  return validLatLon(ac.lat, ac.lon)
+    && ac.position_source !== POSITION_SOURCE_ARC_ONLY
+    && ac.position_source !== "solver_single_node";
+}
 
 /* ── AircraftMarker: memoized with custom comparator — only re-renders on visual changes
       (selection, labels, callsign, altitude band, type).  lat/lon/track/gs are updated
@@ -1221,7 +1232,7 @@ const FollowController = memo(function FollowController({ followSelected, select
       the currently-selected aircraft when toggled on — done here because
       it needs `useMap()` to access the live smoothed position via
       `smoothRef`, which other map children already pattern. ── */
-const HashSync = memo(function HashSync({ onMove, showRangeRings, selectedHex, smoothRef }) {
+const HashSync = memo(function HashSync({ mode, onMove, showRangeRings, selectedHex, smoothRef }) {
   const { LANE_MN_ADSB } = usePalette();
   const map = useMapEvents({
     moveend: () => {
@@ -1230,7 +1241,9 @@ const HashSync = memo(function HashSync({ onMove, showRangeRings, selectedHex, s
       // (hashHold.ts).
       if (viewHeldFromHash(map)) return;
       const c = map.getCenter();
-      onMove?.({ lat: c.lat, lon: c.lng, z: map.getZoom() });
+      const view = { lat: c.lat, lon: c.lng, z: map.getZoom() };
+      onMove?.(view);
+      rememberView(mode, view);
     },
   });
   // Initial fire so the hash is correct even if the user never pans.
@@ -1431,10 +1444,11 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
     () => (initialHash.layers ? decodeLayers(initialHash.layers) : null),
     [initialHash],
   );
-  // A sighting link names the place as well as the time, and the first data's
-  // fit must not move the camera off it. Decided at mount, as FitBounds reads
-  // it; a live link keeps its fit.
-  const [skipInitialFit] = useState(() => skipInitialFitFor(archive, initialHash));
+  // The public map stays where it opens, and so does a sighting link, which
+  // names the place as well as the time: the first data's fit must not move
+  // the camera off either. Decided at mount, as FitBounds reads it.
+  const [skipInitialFit] = useState(() => skipInitialFitFor(mode, ownerOnly, archive, initialHash));
+  const [opening] = useState(() => openingView(mode, initialHash));
 
   const [displayAircraft, setDisplayAircraft] = useState([]);
   const [showCoverage, setShowCoverage] = useMapPreference("layer.coverage", initialLayers?.coverage ?? false);
@@ -1974,10 +1988,22 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
     );
   }, [radarAircraft, searchQuery]);
 
-  const visibleAircraft = useMemo(
-    () => filteredAircraft.filter((ac) => ac.hex === selectedHex || isAircraftInViewport(ac, viewport)),
-    [filteredAircraft, selectedHex, viewport],
-  );
+  // Zoomed out, less the aircraft whose icons would pile onto another's. The
+  // selected and the flagged keep theirs, then those already drawn, so icons do
+  // not trade places as they fly past each other. An aircraft with no icon
+  // (hidden for the reasons given where the markers are drawn) is left as it is.
+  const drawnHexesRef = useRef(new Set());
+  const visibleAircraft = useMemo(() => {
+    const inView = filteredAircraft.filter((ac) => ac.hex === selectedHex || isAircraftInViewport(ac, viewport));
+    const now = mapNowMs(archiveClockMs);
+    return declutter(inView, viewport?.zoom, (ac) => {
+      const isSelected = ac.hex === selectedHex;
+      if (!hasIcon(ac) || drIconState(ac, now, isSelected) === "hidden") return null;
+      if (isSelected) return 0;
+      if (anomalyHexesRef.current.has(ac.ground_truth_hex || ac.hex)) return 1;
+      return drawnHexesRef.current.has(ac.hex) ? 2 : 3;
+    });
+  }, [filteredAircraft, selectedHex, viewport, archiveClockMs, anomalyHexesRef]);
   // Clock for the drift gate (hideDrIcon), read ONCE per render rather than
   // per aircraft — this component re-renders at the 2 Hz displayAircraft
   // cadence, which is also the hide/revive latency. The wall clock live, the
@@ -1989,7 +2015,10 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
   const visibleAircraftRef = useRef(visibleAircraft);
   const radarAircraftRef = useRef(radarAircraft);
   const selectedHexRef = useRef(selectedHex);
-  useEffect(() => { visibleAircraftRef.current = visibleAircraft; }, [visibleAircraft]);
+  useEffect(() => {
+    visibleAircraftRef.current = visibleAircraft;
+    drawnHexesRef.current = new Set(visibleAircraft.map((ac) => ac.hex));
+  }, [visibleAircraft]);
   useEffect(() => { radarAircraftRef.current = radarAircraft; }, [radarAircraft]);
   useEffect(() => { selectedHexRef.current = selectedHex; }, [selectedHex]);
 
@@ -2272,6 +2301,7 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setUserLoc({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+        setFollowSelected(false);
         toast("Location set", { tone: "success" });
       },
       (err) => {
@@ -2464,8 +2494,8 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
             hasArchive={archive}
           />
           <MapContainer
-            center={[initialHash.lat ?? 34.85, initialHash.lon ?? -82.39]}
-            zoom={initialHash.z ?? 9}
+            center={[opening.lat, opening.lon]}
+            zoom={opening.z}
             style={{ height: "100%", width: "100%" }}
           >
             <BasemapLayer
@@ -2482,6 +2512,7 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
             <ViewportTracker onChange={handleViewportChange} />
             <IconScaleSync />
             <HashSync
+              mode={mode}
               onMove={handleMapMove}
               showRangeRings={showRangeRings}
               selectedHex={selectedHex}
@@ -2499,6 +2530,7 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
             <WorldWrap />
             <MapClickClear onClear={handleMapClick} />
             <FitBounds aircraft={radarAircraft} nodes={nodes} selectedHex={selectedHex} focusNonce={focusNonce} skipInitialFit={skipInitialFit} />
+            <LocateControl location={userLoc} onLocate={locateMe} />
             <FollowController followSelected={followSelected} selectedHex={selectedHex} smoothRef={smoothRef} onDisengage={() => setFollowSelected(false)} />
 
             {/* Coverage zones — memoized, only re-renders on nodes/showCoverage change */}
@@ -2811,9 +2843,7 @@ function AircraftMapScope({ mode, ownerOnly, restoreSelection, auth, onOwnerChan
                  the viewport cull's selected-hex bypass.  Either way the track stays tracked
                  everywhere else, so the next real solve restores the solid icon. */}
             {visibleAircraft.map((ac) => {
-              if (!validLatLon(ac.lat, ac.lon)) return null;
-              if (ac.position_source === POSITION_SOURCE_ARC_ONLY) return null;
-              if (ac.position_source === "solver_single_node") return null;
+              if (!hasIcon(ac)) return null;
               const isSelected = ac.hex === selectedHex;
               const drState = drIconState(ac, markerNow, isSelected);
               if (drState === "hidden") return null;
