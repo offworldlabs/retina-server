@@ -117,8 +117,9 @@ def test_nodes_without_usable_figures_keep_todays_weight(request):
         "node-f": _perf_doc("node-f", 98.0, 6.0, 70.0, rows, cell=("40-60km", "20-45kft")),
     }
     s_in = _solver_input(("node-a", 18.0), *((nid, 15.0) for nid in others), ("node-b", 12.0))
-    expected = [_WEIGHTS[0], None, None, None, None, _WEIGHTS[1]]
-    assert solver_weights.measurement_weights(s_in, configs, files) == pytest.approx(expected, rel=1e-9)
+    weights = solver_weights.measurement_weights(s_in, configs, files)
+    assert weights[1:-1] == [None, None, None, None]
+    assert [weights[0], weights[-1]] == pytest.approx(_WEIGHTS, rel=1e-9)
 
 
 def test_a_lone_figured_measurement_attaches_nothing(monkeypatch, request):
