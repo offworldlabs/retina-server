@@ -122,7 +122,80 @@ export interface FleetDataSources {
   issues?: FleetIssue[] | null;
   /** The daily record's days, oldest first, where the page asked for them. */
   days?: { date: string; nodes: Record<string, Record<string, unknown>> }[] | null;
+  /** What Mender knows about each device, where the page asked for it. */
+  mender?: MenderDevice[] | null;
   failed: string[];
+}
+
+/** One device as Mender knows it, as a sender last reported it: backend
+ *  core/fleet_mender.py. Times are ISO text. */
+export interface MenderDevice {
+  mender_device_id: string;
+  node_id: string | null;
+  status: string | null;
+  last_checkin_at: string | null;
+  inventory_updated_at: string | null;
+  os_version: string | null;
+  retina_node: string | null;
+  artifact_name: string | null;
+  device_type: string | null;
+  update_poll_s: number | null;
+  inventory_poll_s: number | null;
+  deployments_failed: number | null;
+  last_deployment_artifact: string | null;
+  last_deployment_status: string | null;
+  last_deployment_at: string | null;
+  last_failure_artifact: string | null;
+  last_failure_at: string | null;
+  last_failure_reason: string | null;
+  reported_at: string;
+}
+
+/** Where a value on the page came from:
+ *  - `mender`: Mender, whose reading is the newer, or the only one.
+ *  - `node`: the node's own report, which is the newer, or the only one.
+ *  - `node-stale`, `stale`: the same two, while Mender's details for the node
+ *    have stopped arriving. */
+export type ValueSource = "mender" | "node" | "node-stale" | "stale";
+
+/** What the server holds from Mender for a node: reported recently, reported
+ *  but out of date, or nothing. */
+export type MenderState = "fresh" | "stale" | "none";
+
+/** How long after it was reported Mender's word on a device still stands. A
+ *  sender reports once a day; this allows it one late run. */
+export const MENDER_FRESH_S = 36 * 3600;
+
+/** One source's word on a value, and when the node last gave it. */
+export interface Reading {
+  value: string | null;
+  at: number | null;
+}
+
+/** The newer of Mender's reading and the node's own.
+ *
+ *  Both are the node speaking: its inventory, relayed by Mender and copied
+ *  here once a day, and its heartbeat, every minute. So neither outranks the
+ *  other, and the later one is what the node is running now. Preferring
+ *  Mender's would show the old version for up to a day after every update.
+ *  A reading with no time loses to one with a time; with no way to choose,
+ *  the node's own stands. `otherSays` is the other source's value where it
+ *  differs, for the dot's hover text: it is not an alarm. Whether the two
+ *  truly disagree is for the nightly check, once Mender's copy has had two
+ *  nights to catch up. */
+export function newerReading(
+  mender: Reading,
+  state: MenderState,
+  node: Reading,
+): { value: string | null; source: ValueSource | null; otherSays: string | null } {
+  const theirs = state === "none" ? null : mender.value;
+  const own = node.value;
+  if (!theirs && !own) return { value: null, source: null, otherSays: null };
+  const stale = state === "stale";
+  if (own && (!theirs || (node.at ?? -Infinity) >= (mender.at ?? -Infinity))) {
+    return { value: own, source: stale ? "node-stale" : "node", otherSays: theirs && theirs !== own ? theirs : null };
+  }
+  return { value: theirs, source: stale ? "stale" : "mender", otherSays: own && own !== theirs ? own : null };
 }
 
 /** How many open issues a node has at each severity. */
@@ -187,6 +260,28 @@ export interface FleetDataRow {
   /** The errors behind that count, oldest first, each with when it was. */
   errors: { at: string; message: string }[];
   osVersion: string | null;
+  /** Where that came from, as for every value that has a `…Source`. */
+  osSource: ValueSource | null;
+  /** What the other source says the OS is, where it is not the one shown. */
+  osOtherSays: string | null;
+  /** The retina-node release: the node's software, apart from its OS. */
+  retinaNode: string | null;
+  retinaNodeSource: ValueSource | null;
+  retinaNodeOtherSays: string | null;
+  /** The last update Mender sent the node: what, how it ended, and when. */
+  lastUpdate: string | null;
+  lastUpdateStatus: string | null;
+  lastUpdateAt: number | null;
+  lastUpdateSource: ValueSource | null;
+  /** How many of the node's updates have failed, and the last that did. */
+  failedUpdates: number | null;
+  lastFailure: string | null;
+  lastFailureAt: number | null;
+  /** When the node last asked Mender for an update. */
+  menderCheckin: number | null;
+  /** How often it asks for updates and sends its inventory, in seconds. */
+  updatePollS: number | null;
+  inventoryPollS: number | null;
   /** When Mender last had the node's inventory: what it reports of itself. */
   inventoryUpdated: number | null;
   /** When the node's OS was last changed. Not known to the server yet. */
@@ -255,6 +350,53 @@ function serverStatus(
     : "Offline";
 }
 
+/** ISO text as epoch seconds; null for none or for text that is not a time. */
+const epoch = (at: string | null | undefined): number | null => {
+  const ms = at ? Date.parse(at) : NaN;
+  return Number.isNaN(ms) ? null : ms / 1000;
+};
+
+/** Each node's device in Mender. Where Mender holds several under one
+ *  node_id, the accepted one it heard from last. */
+function menderByNode(devices: MenderDevice[]): Map<string, MenderDevice> {
+  const rank = (d: MenderDevice): [number, number] => [
+    d.status === "accepted" ? 1 : 0,
+    epoch(d.last_checkin_at) ?? 0,
+  ];
+  const chosen = new Map<string, MenderDevice>();
+  for (const device of devices) {
+    if (!device.node_id) continue;
+    const held = chosen.get(device.node_id);
+    const [a, b] = [rank(device), held ? rank(held) : [-1, -1]];
+    if (a[0] > b[0]! || (a[0] === b[0] && a[1] > b[1]!)) chosen.set(device.node_id, device);
+  }
+  return chosen;
+}
+
+/** The fleet row of a node only Mender knows: never heard from by the server. */
+function menderOnlyRow(nodeId: string, device: MenderDevice): AdminFleetRow {
+  return {
+    node_id: nodeId,
+    presence: "mender_only",
+    node_ref: null,
+    status: null,
+    first_seen_at: null,
+    last_seen_at: null,
+    claim_email: null,
+    claim_verified: null,
+    contact_email: null,
+    email_state: "none",
+    mender_device_id: device.mender_device_id,
+    auth_status: device.status,
+    device_type: device.device_type,
+    artifact_name: device.artifact_name,
+    inventory_updated_at: epoch(device.inventory_updated_at),
+    present: true,
+    never_registered: true,
+    snapshot_issue: null,
+  };
+}
+
 /** An empty string from a heartbeat is a version the node did not report. */
 const text = (value: string | null | undefined): string | null =>
   value ? value : null;
@@ -291,8 +433,40 @@ export function buildRows(
     (sources.performance ?? []).map((p) => [p.node_id, p]),
   );
 
-  return sources.fleet.rows.map((row, i) => {
+  const mender = menderByNode(sources.mender ?? []);
+  // A device Mender has that the server has no row for is still a node, for
+  // as long as Mender goes on reporting it. Rows are never deleted, so one
+  // that has stopped being reported is a device removed from Mender (or a
+  // sender that has stopped), and nothing else says the node exists.
+  const listed = new Set(sources.fleet.rows.map((row) => row.node_id));
+  const menderOnly = [...mender.entries()]
+    .filter(([nodeId, device]) => !listed.has(nodeId) && now - (epoch(device.reported_at) ?? 0) <= MENDER_FRESH_S)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([nodeId, device]) => menderOnlyRow(nodeId, device));
+
+  return [...sources.fleet.rows, ...menderOnly].map((row, i) => {
     const report = row.node_id ? reports.get(row.node_id) : undefined;
+    const device = row.node_id ? mender.get(row.node_id) : undefined;
+    const held: MenderState = !device
+      ? "none"
+      : now - (epoch(device.reported_at) ?? 0) <= MENDER_FRESH_S
+        ? "fresh"
+        : "stale";
+    const source = held === "none" ? null : held === "fresh" ? "mender" : "stale";
+    // When each last heard it from the node: Mender at the node's last
+    // inventory, the server at its last heartbeat.
+    const menderAt = epoch(device?.inventory_updated_at);
+    const nodeAt = epoch(report?.received_at);
+    const os = newerReading(
+      { value: text(device?.os_version), at: menderAt },
+      held,
+      { value: text(report?.versions?.owl_os), at: nodeAt },
+    );
+    const retinaNode = newerReading(
+      { value: text(device?.retina_node), at: menderAt },
+      held,
+      { value: text(report?.versions?.retina_node), at: nodeAt },
+    );
     const perf = row.node_id ? performance.get(row.node_id) : undefined;
     const node = row.node_ref ? sources.nodes?.[row.node_ref] : undefined;
     const stats = row.node_ref ? sources.analytics?.[row.node_ref] : undefined;
@@ -342,7 +516,7 @@ export function buildRows(
       account: row.claim_email ?? row.contact_email,
       serverStatus: serverStatus(row, node, sources.nodes !== null, now),
       retired: text(notes?.type) === RETIRED || row.status === "retired",
-      menderStatus: row.present === false ? "removed" : row.auth_status,
+      menderStatus: row.present === false ? "removed" : (row.auth_status ?? text(device?.status)),
       firstOnline: row.first_seen_at,
       daysSinceFirstOnline:
         row.first_seen_at === null
@@ -371,12 +545,29 @@ export function buildRows(
       worstSeverity: open ? (SEVERITIES.find((s) => open[s] > 0) ?? null) : null,
       lastError: recent?.length ? recent[recent.length - 1]!.message : null,
       errors: recent ?? [],
-      // The node's own word first; Mender's artifact once the mirror has one.
-      osVersion: text(report?.versions?.owl_os) ?? row.artifact_name,
-      inventoryUpdated: row.inventory_updated_at,
+      // The newer of Mender's word and the node's own, then the artifact the
+      // mirror last saw.
+      osVersion: os.value ?? row.artifact_name,
+      osSource: os.source ?? (row.artifact_name ? "mender" : null),
+      osOtherSays: os.otherSays,
+      retinaNode: retinaNode.value,
+      retinaNodeSource: retinaNode.source,
+      retinaNodeOtherSays: retinaNode.otherSays,
+      lastUpdate: text(device?.last_deployment_artifact),
+      lastUpdateStatus: text(device?.last_deployment_status),
+      lastUpdateAt: epoch(device?.last_deployment_at),
+      lastUpdateSource: device?.last_deployment_artifact ? source : null,
+      failedUpdates: num(device?.deployments_failed),
+      lastFailure:
+        [text(device?.last_failure_artifact), text(device?.last_failure_reason)].filter(Boolean).join(": ") || null,
+      lastFailureAt: epoch(device?.last_failure_at),
+      menderCheckin: epoch(device?.last_checkin_at),
+      updatePollS: num(device?.update_poll_s),
+      inventoryPollS: num(device?.inventory_poll_s),
+      inventoryUpdated: row.inventory_updated_at ?? epoch(device?.inventory_updated_at),
       osUpdated: null,
-      device: row.artifact_name,
-      deviceType: row.device_type,
+      device: row.artifact_name ?? text(device?.artifact_name),
+      deviceType: row.device_type ?? text(device?.device_type),
       errorsHeld: errors ?? [],
       blah2: text(report?.versions?.blah2_image),
       tracker: text(report?.versions?.retina_tracker),

@@ -319,8 +319,9 @@ export default function FleetIssuesPage() {
             label="Sync fleet check"
             className="fleet-issues-check"
             send={async (document) => {
-              const { opened, kept, closed } = await api.adminSyncFleetCheck(document);
-              return `Fleet check synced: ${opened} opened, ${kept} kept, ${closed} closed.`;
+              const { opened, kept, closed, mender } = await api.adminSyncFleetCheck(document);
+              const devices = mender === undefined ? "" : ` Mender details stored for ${mender} devices.`;
+              return `Fleet check synced: ${opened} opened, ${kept} kept, ${closed} closed.${devices}`;
             }}
             onDone={(outcome) => {
               setImported(outcome);

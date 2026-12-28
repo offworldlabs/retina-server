@@ -138,6 +138,19 @@ _arrays_are_parallel
 _tracks_name_this_frames_detections
 _omit_absent_detail
 
+# ── core/fleet_mender.py, services/fleet_mender.py ──────────────────────────
+# FleetMenderDevice's columns, and the keys of a posted device that share
+# their names: pydantic fills the keys, and services.fleet_mender sets and
+# reads the columns by name (setattr over _values, getattr over the table's
+# columns), so no attribute access names them.
+_.last_checkin_at
+_.mender_client
+_.last_deployment_name
+_.last_deployment_artifact
+_.last_failure_name
+_.last_failure_artifact
+_.last_failure_at
+
 # ── routes/mender_sync.py ───────────────────────────────────────────────────
 
 # The snapshot body's validator, called by Pydantic through its decorator.

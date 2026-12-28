@@ -449,6 +449,11 @@ th[aria-sort] .fleet-data-sort {
   gap: 0;
 }
 
+/* The same pair under a column whose values sit centred. */
+.fleet-data-who--centred {
+  align-items: center;
+}
+
 .fleet-data-who > :first-child {
   color: var(--text-primary);
 }
@@ -456,6 +461,41 @@ th[aria-sort] .fleet-data-sort {
 .fleet-data-sub {
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+/* A failed update's result, in the red a High severity has. */
+.fleet-data-sub[data-result="failure"] {
+  color: var(--error);
+}
+
+/* A value with the dot that says where it came from: green for Mender,
+   yellow for the node's own word. Orange, the colour of a Medium, once
+   Mender's details for the node are out of date, whichever is then shown. */
+.fleet-data-sourced {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fleet-data-source-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.fleet-data-source-dot[data-from="mender"] {
+  background: var(--success);
+}
+
+.fleet-data-source-dot[data-from="node"] {
+  background: color-mix(in srgb, var(--warning), yellow);
+}
+
+.fleet-data-source-dot[data-from="node-stale"],
+.fleet-data-source-dot[data-from="stale"] {
+  background: color-mix(in srgb, var(--warning) 55%, var(--error));
 }
 
 /* A cell waiting on Mender, or on something not built yet, reads fainter
