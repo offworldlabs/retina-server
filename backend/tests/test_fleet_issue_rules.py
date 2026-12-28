@@ -69,6 +69,21 @@ class TestSeverityRules:
 
         assert found[(A, rules.OFFLINE)].severity == "Low"
 
+    def test_a_labs_finding_keeps_what_it_would_rate_otherwise(self):
+        found, _ = assess({A: FINE, B: FINE}, {A: NOW - 49 * HOUR, B: NOW - 49 * HOUR}, {A: "Lab"})
+
+        assert found[(A, rules.OFFLINE)].uncapped == "Medium"
+        assert found[(B, rules.OFFLINE)].uncapped is None
+
+    def test_nothing_is_kept_where_the_cap_is_not_what_holds_it(self):
+        # In its grace period it is Info either way, and a rule for the node
+        # caps it whatever its type.
+        new, _ = assess({A: FINE | {"daysSinceFirstOnline": 3}}, {A: 0}, {A: "Lab"})
+        ruled, _ = assess({A: FINE}, {A: 0}, {A: "Lab"}, [{"nodes": [A], "max_severity": "Low"}])
+
+        assert (new[(A, rules.OFFLINE)].severity, new[(A, rules.OFFLINE)].uncapped) == ("Info", None)
+        assert (ruled[(A, rules.OFFLINE)].severity, ruled[(A, rules.OFFLINE)].uncapped) == ("Low", None)
+
     def test_a_new_node_has_two_weeks_before_a_finding_counts(self):
         found, _ = assess(
             {A: FINE | {"daysSinceFirstOnline": 13}, B: FINE | {"daysSinceFirstOnline": 14}}, {A: 0, B: 0}
@@ -257,6 +272,41 @@ class TestApplyFindings:
         fleet_data.apply_findings(DAY, {(A, "Offline"): Finding("Medium", "Silent.")}, {(A, "Check-in overdue")})
 
         assert self.issues()["t"] == tunnel
+
+    def test_what_a_labs_cap_holds_back_is_kept_with_the_issue(self):
+        fleet_data.apply_findings(DAY, {(A, "Offline"): Finding("Low", "Silent.", False, "Medium")}, set())
+        (issue,) = self.issues().values()
+        assert (issue["severity"], issue["uncapped_severity"]) == ("Low", "Medium")
+
+        # No longer a lab by the next check: rated in full, with nothing held back.
+        fleet_data.apply_findings("2026-12-09", {(A, "Offline"): Finding("Medium", "Silent.")}, set())
+        (issue,) = self.issues().values()
+        assert issue["severity"] == "Medium" and "uncapped_severity" not in issue
+
+    def test_an_issue_marked_to_follow_up_is_kept_going_and_never_closed(self, tmp_path):
+        fleet_data.apply_findings(DAY, {(A, "Offline"): Finding("Medium", "Silent.")}, set())
+        (issue,) = self.issues().values()
+        fleet_data.update_issue(issue["id"], {"status": "Needs Followup"}, "operator@example.com")
+
+        seen = fleet_data.apply_findings("2026-12-09", {(A, "Offline"): Finding("Medium", "Still silent.")}, set())
+        (issue,) = self.issues().values()
+        assert seen == {"opened": [], "closed": [], "seen": [issue["id"]]}
+        assert (issue["status"], issue["last_seen"]) == ("Needs Followup", "2026-12-09")
+
+        cleared = fleet_data.apply_findings("2026-12-10", {}, {(A, "Offline")})
+        (issue,) = self.issues().values()
+        assert cleared["closed"] == []
+        assert issue["status"] == "Needs Followup" and "closed_on" not in issue
+
+    def test_a_severity_an_operator_set_back_to_the_checks_own_still_stands(self):
+        fleet_data.apply_findings(DAY, {(A, "Offline"): Finding("Medium", "Silent.")}, set())
+        (issue,) = self.issues().values()
+        fleet_data.update_issue(issue["id"], {"severity": "Medium"}, "operator@example.com")
+
+        fleet_data.apply_findings("2026-12-09", {(A, "Offline"): Finding("High", "Silent.")}, set())
+
+        (issue,) = self.issues().values()
+        assert (issue["severity"], issue["auto_severity"]) == ("Medium", "High")
 
     def test_the_severity_follows_the_check_until_set_by_hand(self):
         fleet_data.apply_findings(DAY, {(A, "Offline"): Finding("Info", "New.")}, set())

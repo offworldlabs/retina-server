@@ -2148,7 +2148,8 @@ opened or kept going, and one open on file that the run no longer has is
 closed on the run's date. The kinds the daily check judges (Offline, Check-in
 overdue, the two Tracker kinds) on nodes the server hears from are left to it,
 both ways. An issue someone has edited on the page keeps its severity and
-known mark. A run with no issues is refused, since it would close everything.
+known mark, and a `Lab` node's are held to Low as the daily check holds its
+own. A run with no issues is refused, since it would close everything.
 
 A run may also bring what it read from Mender about each device, under
 `mender`: a batch as "Mender fleet data" below describes. It is stored with
@@ -2177,6 +2178,22 @@ node, then whatever the file's `rules` say for the node (`nodes` with
 A severity set by hand on the page is not rated again, and the follow-up and
 the known mark are never touched. A check that fails is logged and the day is
 recorded without it.
+
+**Needs Followup.** A third status beside Open and Closed, set on the page. It
+is open wherever that is asked: on the uptime grid, in the counts, and to the
+check and the sync, which keep it going. Neither of them closes it or sets it
+back to Open: only an operator moves it on.
+
+**A node's type and its issues.** Saving a node's type on Fleet Data
+(`PUT /api/admin/fleet-data/{node_id}`) rates its issues again there and then,
+the closed ones too, so the days they ran read as the type now has them. Made
+a `Lab`, they are held to Low and what each was is kept beside it
+(`uncapped_severity`); made anything else, they are given that back. The
+counts a severity in `fleet_history.json` are moved to match on the days the
+issues on file still add up to the day's total. A severity set by hand is left
+alone both ways, and a node made `Retired` keeps the ratings it went out with.
+An issue that was only ever rated under the cap (one the fleet check's
+workbook had already held to Low) has nothing to be given back.
 
 **Off.** `FLEET_HISTORY_ENABLED=0`; the issue check alone with
 `FLEET_ISSUES_ENABLED=0`.

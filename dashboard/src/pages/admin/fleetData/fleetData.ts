@@ -13,7 +13,7 @@ import type {
   AdminFleetRow,
   AdminPerformanceRow,
 } from "../../../types";
-import { SEVERITIES, type FleetIssue } from "../fleetIssues/issues";
+import { SEVERITIES, isOpen, type FleetIssue } from "../fleetIssues/issues";
 
 /** A node's last heartbeat as /api/admin/node-reports lists it. */
 export interface NodeReportRow {
@@ -476,7 +476,7 @@ export function buildRows(
       ? sources.issues.reduce<IssueCounts>(
           (counts, issue) => {
             const severity = SEVERITIES.find((s) => s === issue.severity);
-            if (severity && issue.status === "Open" && issue.node_id === row.node_id) counts[severity] += 1;
+            if (severity && isOpen(issue) && issue.node_id === row.node_id) counts[severity] += 1;
             return counts;
           },
           { High: 0, Medium: 0, Low: 0, Info: 0 },

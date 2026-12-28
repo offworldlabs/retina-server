@@ -24,6 +24,7 @@ import {
   dayState,
   figureFor,
   filterIssues,
+  isOpen,
   graphLink,
   sortIssues,
   type FleetIssue,
@@ -130,6 +131,21 @@ describe("how a day reads against its issues", () => {
   it("stays down while another issue of Low or above is not known", () => {
     expect(at([known, tuning], "down")).toBe("down");
     expect(at([known, { ...tuning, severity: "Info" }], "down")).toBe("expected");
+  });
+});
+
+describe("an issue marked to follow up", () => {
+  const marked: FleetIssue = { ...ISSUES[3]!, status: "Needs Followup" };
+
+  it("is open: it runs on, colours its days and is among the open ones", () => {
+    expect(isOpen(marked)).toBe(true);
+    expect(isOpen({ status: "Closed" })).toBe(false);
+    expect(covers(marked, "2026-12-20")).toBe(true);
+    expect(dayState([marked], "ret2222", "2026-12-20", "ok")).toBe("medium");
+    const kept = (status: IssueFilter["status"]) => filterIssues([marked, ISSUES[1]!], { ...ANY, status }).map((i) => i.id);
+    expect(kept("Open")).toEqual(["d"]);
+    expect(kept("Needs Followup")).toEqual(["d"]);
+    expect(kept("Closed")).toEqual(["b"]);
   });
 });
 
@@ -261,6 +277,28 @@ describe("the Fleet Issues page", () => {
     fireEvent.change(await screen.findByLabelText("Status of Tracker: no data"), { target: { value: "Closed" } });
     expect(api.adminUpdateFleetIssue).toHaveBeenCalledWith("d", { status: "Closed" });
     await waitFor(() => expect(screen.queryByText("Tracker: no data")).toBeNull());
+  });
+
+  it("marks an issue to follow up, and it stays among the open ones", async () => {
+    const marked = { ...ISSUES[3]!, status: "Needs Followup" };
+    vi.mocked(api.adminUpdateFleetIssue).mockResolvedValue({ issue: marked });
+    open();
+    fireEvent.change(await screen.findByLabelText("Status of Tracker: no data"), { target: { value: "Needs Followup" } });
+    expect(api.adminUpdateFleetIssue).toHaveBeenCalledWith("d", { status: "Needs Followup" });
+    await waitFor(() =>
+      expect((screen.getByLabelText("Status of Tracker: no data") as HTMLSelectElement).value).toBe("Needs Followup"),
+    );
+    expect(screen.getByLabelText("2 issues")).toBeTruthy();
+  });
+
+  it("lists only those marked to follow up when asked", async () => {
+    vi.mocked(api.adminFleetIssues).mockResolvedValue({
+      issues: ISSUES.map((issue) => (issue.id === "d" ? { ...issue, status: "Needs Followup" } : issue)),
+    });
+    open("/fleet-issues?status=Needs%20Followup");
+    expect(await screen.findByLabelText("1 issues")).toBeTruthy();
+    expect(screen.getByText("Tracker: no data")).toBeTruthy();
+    expect((screen.getByLabelText("Filter by status") as HTMLSelectElement).value).toBe("Needs Followup");
   });
 
   it("marks an issue as having a known reason, and takes the mark off", async () => {

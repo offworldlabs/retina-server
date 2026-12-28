@@ -315,3 +315,9 @@
   letter-spacing: 0;
   color: var(--text-primary);
 }
+
+/* Marked to come back to: the accent, so it stands out from one merely open. */
+.fleet-issues-severity[data-status="Needs Followup"] {
+  border-color: var(--accent, var(--text-primary));
+  color: var(--accent, var(--text-primary));
+}

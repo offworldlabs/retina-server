@@ -60,6 +60,9 @@ class Finding:
     severity: str
     detail: str
     known: bool = False
+    # What it would rate were the node not a lab, where the lab's cap is what
+    # holds it lower: kept with the issue, to give back if the type changes.
+    uncapped: str | None = None
 
 
 def _worse(a: str, b: str) -> bool:
@@ -108,16 +111,23 @@ def _rated(
     days = record.get("daysSinceFirstOnline")
     if severity != "Info" and isinstance(days, int) and days < GRACE_DAYS:
         severity, detail = "Info", f"{detail} New node (grace period)."
-    if node_type == LAB:
-        severity = _capped(severity, "Low")
     known = False
-    for rule in _node_rules(rules, node_id, kind):
-        if rule.get("severity") in SEVERITIES:
-            severity = rule["severity"]
-        if rule.get("max_severity") in SEVERITIES:
-            severity = _capped(severity, rule["max_severity"])
+    matched = _node_rules(rules, node_id, kind)
+
+    def ruled(rating: str) -> str:
+        for rule in matched:
+            if rule.get("severity") in SEVERITIES:
+                rating = rule["severity"]
+            if rule.get("max_severity") in SEVERITIES:
+                rating = _capped(rating, rule["max_severity"])
+        return rating
+
+    for rule in matched:
         known = known or rule.get("known") is True
-    return Finding(severity, detail, known)
+    if node_type != LAB:
+        return Finding(ruled(severity), detail, known)
+    rated, otherwise = ruled(_capped(severity, "Low")), ruled(severity)
+    return Finding(rated, detail, known, otherwise if otherwise != rated else None)
 
 
 def assess(

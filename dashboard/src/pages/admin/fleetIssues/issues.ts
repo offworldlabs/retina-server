@@ -9,7 +9,7 @@ export interface FleetIssue {
   node_id: string;
   issue: string;
   severity?: string;
-  /** "Open" or "Closed". */
+  /** "Open", "Closed", or "Needs Followup": open, and marked to come back to. */
   status?: string;
   detail?: string;
   follow_up?: string;
@@ -65,7 +65,16 @@ export interface FleetIssues {
   categories?: IssueCategory[];
 }
 
-export type StatusFilter = "all" | "Open" | "Closed";
+/** An issue open and marked to come back to. It is open wherever that is
+ *  asked, and only an operator moves it on. */
+export const NEEDS_FOLLOWUP = "Needs Followup";
+
+/** Whether the issue is still running: open, or open and marked to follow up. */
+export const isOpen = (issue: { status?: string }): boolean =>
+  issue.status === "Open" || issue.status === NEEDS_FOLLOWUP;
+
+/** "Open" is every issue still running, those marked to follow up included. */
+export type StatusFilter = "all" | "Open" | "Closed" | typeof NEEDS_FOLLOWUP;
 
 export interface IssueFilter {
   nodeId: string | null;
@@ -82,7 +91,7 @@ export interface IssueFilter {
  *  has no closing date. */
 export function covers(issue: FleetIssue, day: string): boolean {
   if (!issue.occurred || issue.occurred > day) return false;
-  const end = issue.closed_on ?? (issue.status === "Open" ? undefined : issue.last_seen);
+  const end = issue.closed_on ?? (isOpen(issue) ? undefined : issue.last_seen);
   return !end || day <= end;
 }
 
@@ -98,7 +107,8 @@ export function filterIssues(issues: readonly FleetIssue[], filter: IssueFilter)
     (issue) =>
       (!filter.nodeId || issue.node_id === filter.nodeId) &&
       (!filter.day || covers(issue, filter.day)) &&
-      (filter.status === "all" || issue.status === filter.status) &&
+      (filter.status === "all" ||
+        (filter.status === "Open" ? isOpen(issue) : issue.status === filter.status)) &&
       (!filter.severity || issue.severity?.toLowerCase() === filter.severity),
   );
   const newest = (a: FleetIssue, b: FleetIssue) =>

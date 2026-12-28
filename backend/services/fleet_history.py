@@ -59,7 +59,7 @@ def open_counts(issues: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, int]
     """How many issues each node has open at each severity."""
     by_node: dict[str, dict[str, int]] = {}
     for issue in issues:
-        if issue.get("status") == "Open" and issue.get("severity") in fleet_data.SEVERITIES:
+        if fleet_data.is_open(issue) and issue.get("severity") in fleet_data.SEVERITIES:
             counts = by_node.setdefault(str(issue.get("node_id")), {})
             counts[issue["severity"]] = counts.get(issue["severity"], 0) + 1
     return by_node
