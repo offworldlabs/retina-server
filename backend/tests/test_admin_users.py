@@ -971,6 +971,22 @@ class TestEventsForOneAccount:
         ]
         assert _events(client, "?user_id=LEGACY-ID") == []
 
+    def test_user_id_finds_what_the_account_did_as_a_nodes_owner(self, client, account):
+        """An owner's approval names the account in `by` alone. An administrator's
+        names their Access identity there, which is nobody's account."""
+        cookie, claimed = _sign_in(account), offer_address(FLEET_NODE, ADA)
+        assert client.post("/api/auth/claim/consume", json={"token": claimed}).status_code == 200
+        again = f"nodes/{FLEET_NODE}/reregistration"
+        assert client.post(f"/api/auth/me/{again}", headers=cookie).status_code == 201
+        assert client.delete(f"/api/auth/me/{again}", headers=cookie).status_code == 200
+        assert client.post(f"/api/admin/{again}", headers=AS_ADMIN).status_code == 201
+
+        mine = _events(client, f"?user_id={account.id}")
+
+        assert [(e["meta"]["role"], e["meta"]["by"]) for e in mine] == [("owner", str(account.id))] * 2
+        assert len(_events(client)) == 3
+        assert _events(client, f"?user_id={OPERATOR}") == []
+
     def test_without_user_id_the_whole_log_is_listed(self, client, history):
         assert len(_events(client)) == 6
 
