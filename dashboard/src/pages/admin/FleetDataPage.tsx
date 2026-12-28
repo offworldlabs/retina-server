@@ -11,7 +11,7 @@ import { createPortal } from "react-dom";
 
 import { FetchNotice, Notice, nothingLoaded } from "../../components/Notice";
 import { RelativeTime } from "../../components/RelativeTime";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { RetnodeLink } from "../../components/RetnodeLink";
 import { SEVERITIES } from "./fleetIssues/issues";
@@ -31,6 +31,7 @@ import {
   RETIRED,
   buildRows,
   errorsText,
+  menderTone,
   summarise,
   type FleetDataRow,
   type FleetDataSources,
@@ -342,7 +343,14 @@ const COLUMNS: readonly Column[] = [
     group: "Connectivity",
     source: "mender",
     value: (r) => r.menderStatus,
-    render: (r) => r.menderStatus ?? DASH,
+    render: (r) =>
+      r.menderStatus ? (
+        <span className="fleet-data-mender" data-tone={menderTone(r.menderStatus, r.retired) ?? undefined}>
+          {r.menderStatus}
+        </span>
+      ) : (
+        DASH
+      ),
     help: {
       text: "Where the device stands in Mender, which delivers its software updates.",
       options: [
@@ -1334,7 +1342,10 @@ interface Sort {
 
 export default function FleetDataPage() {
   const polled = useKeptPolling<FleetDataSources>("fleet-data", loadWithIssues, POLL_MS);
-  const [q, setQ] = useState("");
+  // A link here can ask for one system: Fleet Issues' does, by the node's id.
+  const [asked] = useSearchParams();
+  const linked = (asked.get("q") ?? "").trim().toLowerCase();
+  const [q, setQ] = useState(() => asked.get("q") ?? "");
   const [status, setStatus] = useState<ServerStatus | "all">("all");
   const [type, setType] = useState("all");
   const [showRetired, setShowRetired] = useState(false);
@@ -1396,8 +1407,13 @@ export default function FleetDataPage() {
   const rows = all
     .filter(
       (r) =>
-        // A retired node shows when asked for, by the switch or by its type.
-        (showRetired || type === RETIRED || status === "Retired" || !r.retired) &&
+        // A retired node shows when asked for: by the switch, by its type,
+        // or by a link to that one system, while the search is still its id.
+        (showRetired ||
+          type === RETIRED ||
+          status === "Retired" ||
+          !r.retired ||
+          (!!linked && linked === needle && r.nodeId.toLowerCase() === linked)) &&
         (status === "all" || r.serverStatus === status) &&
         (type === "all" ||
           (type === "none" ? r.type === null : r.type === type)) &&

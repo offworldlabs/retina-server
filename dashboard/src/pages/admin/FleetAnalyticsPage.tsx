@@ -200,7 +200,7 @@ function Uptime({
                   key={date}
                   className={monthOf(date, i, grid.dates) ? "fleet-uptime-month on" : "fleet-uptime-month"}
                 >
-                  {monthOf(date, i, grid.dates)}
+                  <span>{monthOf(date, i, grid.dates)}</span>
                 </th>
               ))}
             </tr>

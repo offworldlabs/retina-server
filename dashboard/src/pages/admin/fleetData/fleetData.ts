@@ -623,3 +623,28 @@ export function errorsText(row: FleetDataRow, takenAt: Date): string {
     "",
   ].join("\n");
 }
+
+/** How a Mender status reads, in the colours the severities have: "ok" for
+ *  the one expected, "low" for a device still on its way in, "medium" for one
+ *  Mender will not trust, "high" for one turned away or gone. A retired
+ *  node's leaving Mender is expected, so that is "quiet". Null for a status
+ *  this does not know, which is left plain. */
+export type MenderTone = "ok" | "low" | "medium" | "high" | "quiet";
+
+export function menderTone(status: string | null, retired: boolean): MenderTone | null {
+  switch (status?.toLowerCase()) {
+    case "accepted":
+      return "ok";
+    case "pending":
+    case "preauthorized":
+      return "low";
+    case "ambiguous":
+      return "medium";
+    case "rejected":
+      return "high";
+    case "removed":
+      return retired ? "quiet" : "high";
+    default:
+      return null;
+  }
+}

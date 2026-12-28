@@ -43,7 +43,7 @@ const SETTABLE = ["Open", "Closed"] as const;
 const COLUMNS: { label: string; sub?: string; sort?: SortKey }[] = [
   { label: "Occurred", sort: "occurred" },
   { label: "Owner", sub: "System Name", sort: "node" },
-  { label: "Contact" },
+  { label: "Contact Email/Discord", sub: "Account" },
   { label: "Type", sort: "type" },
   { label: "Severity", sort: "severity" },
   { label: "Status", sort: "status" },
@@ -116,7 +116,7 @@ function FollowUp({ issue, onSave }: { issue: FleetIssue; onSave: (text: string)
         aria-label={`Edit the follow-up on ${issue.issue}`}
         onClick={() => setDraft(issue.follow_up ?? "")}
       >
-        {issue.follow_up || <span className="fleet-issues-sub">Add a follow-up</span>}
+        {issue.follow_up ?? ""}
       </button>
     );
   }
@@ -481,16 +481,28 @@ export default function FleetIssuesPage() {
                     <tr key={issue.id}>
                       <td>{issue.occurred ?? DASH}</td>
                       <td title={issue.node_id} className="fleet-issues-owner">
-                        {node?.owner ?? node?.systemName ?? issue.node_id}
-                        <span className="fleet-issues-sub">
-                          {node?.owner && node.systemName
-                            ? node.systemName
-                            : node?.owner || node?.systemName
-                              ? issue.node_id
-                              : ""}
-                        </span>
+                        <Link
+                          className="fleet-issues-system"
+                          to={`/fleet-data?q=${encodeURIComponent(issue.node_id)}`}
+                          aria-label={`Fleet Data for ${node?.owner ?? node?.systemName ?? issue.node_id}`}
+                        >
+                          {node?.owner ?? node?.systemName ?? issue.node_id}
+                          <span className="fleet-issues-sub">
+                            {node?.owner && node.systemName
+                              ? node.systemName
+                              : node?.owner || node?.systemName
+                                ? issue.node_id
+                                : ""}
+                          </span>
+                        </Link>
                       </td>
-                      <td className="fleet-issues-contact">{node?.contact ?? DASH}</td>
+                      <td
+                        className="fleet-issues-contact"
+                        title={[node?.contact, node?.account].filter(Boolean).join("\n") || undefined}
+                      >
+                        {node?.contact ?? DASH}
+                        {node?.account && <span className="fleet-issues-sub">{node.account}</span>}
+                      </td>
                       <td>{node?.type ?? DASH}</td>
                       <td>
                         <select
