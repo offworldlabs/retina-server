@@ -666,16 +666,28 @@ describe("the Fleet Data page", () => {
     vi.clearAllMocks();
   });
 
-  const open = async (listed = true) => {
+  const open = async (listed = "ret1111") => {
     render(
       <MemoryRouter>
         <FleetDataPage />
       </MemoryRouter>,
     );
-    if (listed) await screen.findByText("ret1111");
+    await screen.findByText(listed);
   };
 
-  const bodyRows = () => screen.getAllByRole("row").filter((row) => within(row).queryAllByRole("cell").length > 0);
+  const tableBody = () => within(screen.getAllByRole("rowgroup")[1]!);
+  const bodyRows = () => tableBody().getAllByRole("row") as HTMLTableRowElement[];
+
+  // `screen.getByRole(role, { name })` works out the name of everything of that
+  // role on the page, and the table alone has some sixty headers and twice
+  // as many buttons. So a button is found by its label or text, then asked for by
+  // role and name where it stands, and the headers are matched on their text.
+  const button = (name: string | RegExp) => {
+    const found = screen.queryByLabelText(name) ?? screen.getByText(name, { selector: "button, button *" });
+    return within(found.closest("button")!.parentElement!).getByRole("button", { name });
+  };
+  const headerTexts = (name = /^/) =>
+    screen.getAllByRole("columnheader").map((th) => th.textContent!).filter((text) => name.test(text));
 
   it("marks a value with where it came from, and explains the dots under the column's ?", async () => {
     vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111")] });
@@ -691,7 +703,7 @@ describe("the Fleet Data page", () => {
     expect(version.closest("td")!.hasAttribute("data-source")).toBe(false);
     const quiet = screen.getByText("ret2222").closest("tr")!;
     expect(quiet.querySelectorAll("td[data-source='mender']").length).toBeGreaterThan(0);
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "About OS Version" }));
+    fireEvent.mouseEnter(button("About OS Version"));
     const about = screen.getByRole("tooltip").textContent;
     expect(about).toContain("Green dotFrom Mender: its reading is the newer, or the node has not said.");
     expect(about).toContain("Yellow dotFrom the node itself: its reading is the newer, or Mender has nothing for this node.");
@@ -777,7 +789,7 @@ describe("the Fleet Data page", () => {
 
   it("explains only the dots a column can show", async () => {
     await open();
-    fireEvent.mouseEnter(screen.getByRole("button", { name: /^About Last Update/ }));
+    fireEvent.mouseEnter(button(/^About Last Update/));
     const about = screen.getByRole("tooltip").textContent;
     expect(about).toContain("Green dot");
     expect(about).toContain("Orange dot");
@@ -803,11 +815,10 @@ describe("the Fleet Data page", () => {
   it("lists every node under the workbook's column groups", async () => {
     await open();
     expect(bodyRows()).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "Retired nodes" }));
+    fireEvent.click(button("Retired nodes"));
     expect(bodyRows()).toHaveLength(3);
-    for (const group of ["System", "Connectivity", "Issues", "Node Settings", "Tracker", "Software", "Location"]) {
-      expect(screen.getByRole("columnheader", { name: group })).toBeTruthy();
-    }
+    const groups = within(screen.getAllByRole("row")[0]!).getAllByRole("columnheader");
+    expect(groups.map((th) => th.textContent)).toEqual(["System", "Connectivity", "Issues", "Node Settings", "Tracker", "Software", "Location"]);
     expect(screen.getByText("WGBY-TV")).toBeTruthy();
   });
 
@@ -831,7 +842,9 @@ describe("the Fleet Data page", () => {
     await open();
     const row = screen.getByText("ret1111").closest("tr")!;
     fireEvent.mouseEnter(within(row).getByRole("button", { name: /1 errors on ret1111/ }));
-    const list = within(screen.getByRole("dialog", { name: /Errors on ret1111/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-label")).toMatch(/Errors on ret1111/);
+    const list = within(dialog);
     expect(list.getByText("POST unreachable")).toBeTruthy();
     expect(list.getByRole("button", { name: "Save .txt" })).toBeTruthy();
   });
@@ -846,7 +859,7 @@ describe("the Fleet Data page", () => {
 
   it("explains the summary's counts from the ? in its corner", async () => {
     await open();
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "About Fleet summary" }));
+    fireEvent.mouseEnter(button("About Fleet summary"));
     const tip = within(screen.getByRole("tooltip"));
     expect(tip.getByText("Every system in service. Retired ones are left out.")).toBeTruthy();
     expect(tip.getByText("Every node on the radar server's list, retired ones included.")).toBeTruthy();
@@ -863,10 +876,10 @@ describe("the Fleet Data page", () => {
 
   it("shows each node's open issues as a count a severity, and its worst", async () => {
     await open();
-    const link = screen.getByRole("link", { name: "Open issues for ret1111: 1 Medium, 2 Low" });
+    const row = screen.getByText("ret1111").closest("tr")!;
+    const link = within(row).getByRole("link", { name: "Open issues for ret1111: 1 Medium, 2 Low" });
     expect(link.getAttribute("href")).toBe("/fleet-issues?node=ret1111");
     expect(Array.from(link.querySelectorAll("[data-severity]"), (chip) => chip.getAttribute("data-severity"))).toEqual(["Medium", "Low"]);
-    const row = screen.getByText("ret1111").closest("tr")!;
     expect(within(row).getByText("Medium").getAttribute("data-severity")).toBe("Medium");
   });
 
@@ -908,7 +921,7 @@ describe("the Fleet Data page", () => {
     fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "Lab" } });
     expect(bodyRows()).toHaveLength(1);
     expect(screen.getByText("ret2222")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retired nodes" }));
+    fireEvent.click(button("Retired nodes"));
     fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "none" } });
     expect(bodyRows()).toHaveLength(1);
     expect(screen.getByText("ret3333")).toBeTruthy();
@@ -916,7 +929,7 @@ describe("the Fleet Data page", () => {
 
   it("saves an edit to that node alone, then reads the fleet again", async () => {
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.click(button("Edit Birchwood B"));
     const dialog = screen.getByRole("dialog");
     expect((within(dialog).getByLabelText("Owner") as HTMLInputElement).value).toBe("Ada");
     fireEvent.change(within(dialog).getByLabelText("System name"), { target: { value: "Birchwood C" } });
@@ -934,7 +947,7 @@ describe("the Fleet Data page", () => {
 
   it("sends a field cleared, and one put back as it was not at all", async () => {
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.click(button("Edit Birchwood B"));
     const dialog = screen.getByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("City"), { target: { value: "" } });
     fireEvent.change(within(dialog).getByLabelText("Owner"), { target: { value: "Grace" } });
@@ -946,7 +959,7 @@ describe("the Fleet Data page", () => {
 
   it("saves nothing and closes when nothing was changed", async () => {
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.click(button("Edit Birchwood B"));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
 
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -957,7 +970,7 @@ describe("the Fleet Data page", () => {
   it("keeps the form open and says why when a save is refused", async () => {
     vi.mocked(api.adminUpdateFleetData).mockRejectedValue(new Error("type must be one of Field Test, Customer, Lab, TBD"));
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+    fireEvent.click(button("Edit Birchwood B"));
     fireEvent.change(within(screen.getByRole("dialog")).getByLabelText("Owner"), { target: { value: "Grace" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
 
@@ -969,19 +982,19 @@ describe("the Fleet Data page", () => {
     const errors = Array.from({ length: 64 }, () => ({ at: recent, message: "x" }));
     vi.mocked(api.adminNodeReports).mockResolvedValue([{ ...SOURCES.reports![0]!, errors }]);
     await open();
-    expect(screen.getByRole("button", { name: /^64 errors on ret1111/ }).textContent).toBe("64+");
+    expect(tableBody().getByRole("button", { name: /^64 errors on ret1111/ }).textContent).toBe("64+");
   });
 
   it("puts what the Excel file covers right beside its button", async () => {
     await open();
-    const button = screen.getByRole("button", { name: "Download Excel" });
-    expect(button.nextElementSibling).toBe(screen.getByLabelText("What the Excel file covers"));
+    const excel = button("Download Excel");
+    expect(excel.nextElementSibling).toBe(screen.getByLabelText("What the Excel file covers"));
   });
 
   describe("retiring a node", () => {
     const retire = async () => {
       await open();
-      fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+      fireEvent.click(button("Edit Birchwood B"));
       const dialog = screen.getByRole("dialog");
       fireEvent.click(within(dialog).getByRole("button", { name: "Retire node" }));
       return dialog;
@@ -1012,17 +1025,16 @@ describe("the Fleet Data page", () => {
     });
 
     it("is left out of the list and the counts until asked for", async () => {
-      await open(false);
-      await screen.findByRole("button", { name: "Retired nodes" });
+      await open("ret2222");
       expect(screen.queryByText("Birchwood B")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Retired nodes" }));
+      fireEvent.click(button("Retired nodes"));
       expect(screen.getByText("Birchwood B")).toBeTruthy();
     });
 
     it("is offered no second retirement", async () => {
-      await open(false);
-      fireEvent.click(await screen.findByRole("button", { name: "Retired nodes" }));
-      fireEvent.click(screen.getByRole("button", { name: "Edit Birchwood B" }));
+      await open("ret2222");
+      fireEvent.click(button("Retired nodes"));
+      fireEvent.click(button("Edit Birchwood B"));
       const dialog = screen.getByRole("dialog");
       expect(within(dialog).queryByRole("button", { name: "Retire node" })).toBeNull();
       expect(within(dialog).getByText(/Give it another type/)).toBeTruthy();
@@ -1037,7 +1049,7 @@ describe("the Fleet Data page", () => {
       clicked.push(this.download);
     });
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "Download Excel" }));
+    fireEvent.click(button("Download Excel"));
 
     expect(clicked).toEqual(["fleet_data_2026-12-07_1200.xlsx"]);
     expect(blobs[0]!.type).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -1048,22 +1060,22 @@ describe("the Fleet Data page", () => {
   it("offers no Edit when the hand-kept details could not be read", async () => {
     vi.mocked(api.adminFleetData).mockRejectedValue(new Error("boom"));
     await open();
-    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(tableBody().queryByRole("button", { name: /^Edit / })).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain("the hand-kept details");
   });
 
   it("hides a group's columns when its switch is turned off", async () => {
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "Location" }));
-    expect(screen.queryByRole("columnheader", { name: /Latitude/ })).toBeNull();
-    expect(screen.queryByRole("columnheader", { name: "Location" })).toBeNull();
+    fireEvent.click(button("Location"));
+    expect(headerTexts(/Latitude/)).toEqual([]);
+    expect(headerTexts(/^Location$/)).toEqual([]);
   });
 
   it("keeps the node and its owner when their own group is turned off", async () => {
     await open();
-    fireEvent.click(screen.getByRole("button", { name: "System" }));
-    expect(screen.queryByRole("columnheader", { name: /Contact/ })).toBeNull();
-    expect(screen.getByRole("columnheader", { name: /Owner\s*System Name/ })).toBeTruthy();
+    fireEvent.click(button("System"));
+    expect(headerTexts(/Contact/)).toEqual([]);
+    expect(headerTexts(/Owner\s*System Name/)).toHaveLength(1);
     expect(screen.getByText("ret1111")).toBeTruthy();
     expect(screen.getByText("Birchwood B")).toBeTruthy();
   });
@@ -1072,13 +1084,13 @@ describe("the Fleet Data page", () => {
     await open();
     const cell = screen.getByText("N/A").closest("td")!;
     expect(within(cell).getByText("ada@example.com")).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: /Contact Email\/Discord\s*Account/ })).toBeTruthy();
-    expect(screen.queryByRole("columnheader", { name: /^Account/ })).toBeNull();
+    expect(headerTexts(/Contact Email\/Discord\s*Account/)).toHaveLength(1);
+    expect(headerTexts(/^Account/)).toEqual([]);
   });
 
   it("puts the Edit column under the first group, with no header cell of its own", async () => {
     await open();
-    const system = screen.getByRole("columnheader", { name: "System" }) as HTMLTableCellElement;
+    const system = screen.getAllByRole("columnheader").find((th) => th.textContent === "System") as HTMLTableCellElement;
     // Edit, the node, owner and name, contact and account, type.
     expect(system.colSpan).toBe(5);
     expect(system.parentElement!.firstElementChild).toBe(system);
@@ -1086,7 +1098,7 @@ describe("the Fleet Data page", () => {
 
   it("puts the connectivity columns in the order they are read", async () => {
     await open();
-    const names = screen.getAllByRole("columnheader").map((th) => th.textContent ?? "");
+    const names = headerTexts();
     const at = (label: string) => names.findIndex((name) => name.startsWith(label));
     const order = ["Mender Status", "Server Status", "Cloudflare Status", "Node State", "First Online"].map(at);
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -1103,8 +1115,8 @@ describe("the Fleet Data page", () => {
 
     it("starts in miles and feet, as the workbook reads", async () => {
       await open();
-      expect(screen.getByRole("button", { name: "Imperial" }).getAttribute("aria-pressed")).toBe("true");
-      expect(screen.getByRole("columnheader", { name: /^Altitude \(ft\)/ })).toBeTruthy();
+      expect(button("Imperial").getAttribute("aria-pressed")).toBe("true");
+      expect(headerTexts(/^Altitude \(ft\)/)).toHaveLength(1);
       // 318.2 ft, 50.1 °C.
       const row = screen.getByText("ret1111").closest("tr")!;
       expect(within(row).getByText("318")).toBeTruthy();
@@ -1113,9 +1125,9 @@ describe("the Fleet Data page", () => {
 
     it("turns the areas, heights and temperatures metric, and remembers it", async () => {
       await open();
-      fireEvent.click(screen.getByRole("button", { name: "Metric" }));
-      expect(screen.getByRole("columnheader", { name: /^Altitude \(m\)/ })).toBeTruthy();
-      expect(screen.getByRole("columnheader", { name: /^Coverage Seen \(all time, km²\)/ })).toBeTruthy();
+      fireEvent.click(button("Metric"));
+      expect(headerTexts(/^Altitude \(m\)/)).toHaveLength(1);
+      expect(headerTexts(/^Coverage Seen \(all time, km²\)/)).toHaveLength(1);
       const row = screen.getByText("ret1111").closest("tr")!;
       expect(within(row).getByText("97")).toBeTruthy();
       expect(within(row).getByText("50")).toBeTruthy();
@@ -1125,7 +1137,7 @@ describe("the Fleet Data page", () => {
 
   it("sets the last 24 hours of tracker figures first, then the daily averages, then the totals", async () => {
     await open();
-    const names = screen.getAllByRole("columnheader").map((th) => th.textContent ?? "");
+    const names = headerTexts();
     const at = (label: string) => names.findIndex((name) => name.startsWith(label));
     const order = ["Tracks (24 h)", "Detections (24 h)", "Coverage (24 h", "Furthest Track (24 h", "Furthest Detection (24 h", "Tracks / Day", "Detections / Day", "Tracks (all time)", "Detections (all time)", "Coverage Seen (all time"].map(at);
     expect(order.every((i) => i >= 0)).toBe(true);
@@ -1135,7 +1147,7 @@ describe("the Fleet Data page", () => {
   describe("a column's explanation", () => {
     it("opens from the ? beside its name and says what each state means", async () => {
       await open();
-      const help = screen.getByRole("button", { name: "About Node State" });
+      const help = button("About Node State");
       expect(screen.queryByRole("tooltip")).toBeNull();
       fireEvent.mouseEnter(help);
       const panel = screen.getByRole("tooltip");
@@ -1148,7 +1160,7 @@ describe("the Fleet Data page", () => {
 
     it("opens on focus too, and closes on Escape", async () => {
       await open();
-      const help = screen.getByRole("button", { name: "About Server Status" });
+      const help = button("About Server Status");
       fireEvent.focus(help);
       expect(within(screen.getByRole("tooltip")).getByText("Offline")).toBeTruthy();
       fireEvent.keyDown(help, { key: "Escape" });
@@ -1157,18 +1169,19 @@ describe("the Fleet Data page", () => {
 
     it("says where a column that is not the server's comes from", async () => {
       await open();
-      fireEvent.mouseEnter(screen.getByRole("button", { name: "About Mender Status" }));
+      fireEvent.mouseEnter(button("About Mender Status"));
       expect(screen.getByRole("tooltip").textContent).toContain("Blank until Mender's details reach the server");
-      fireEvent.mouseLeave(screen.getByRole("button", { name: "About Mender Status" }));
-      fireEvent.mouseEnter(screen.getByRole("button", { name: "About Owner / System Name" }));
+      fireEvent.mouseLeave(button("About Mender Status"));
+      fireEvent.mouseEnter(button("About Owner / System Name"));
       expect(screen.getByRole("tooltip").textContent).toContain("Kept by hand");
     });
 
     it("is there for every column", async () => {
       await open();
-      const headers = screen.getAllByRole("columnheader").filter((th) => within(th).queryByRole("button", { name: /^About / }));
+      const headers = screen.getAllByRole("columnheader");
+      const explained = headers.filter((th) => th.querySelector('button[aria-label^="About "]'));
       // Every column header but the Edit column's and the seven group names.
-      expect(headers).toHaveLength(screen.getAllByRole("columnheader").length - 8);
+      expect(explained).toHaveLength(headers.length - 8);
     });
   });
 
@@ -1176,7 +1189,7 @@ describe("the Fleet Data page", () => {
     await open();
     const cell = screen.getByText("Birchwood B").closest("td")!;
     expect(within(cell).getByText("Ada")).toBeTruthy();
-    expect(screen.queryByRole("columnheader", { name: /^System Name/ })).toBeNull();
+    expect(headerTexts(/^System Name/)).toEqual([]);
   });
 
   it("filters by server status and by search", async () => {
@@ -1191,8 +1204,8 @@ describe("the Fleet Data page", () => {
 
   it("sorts on a header, unknown values last both ways", async () => {
     await open();
-    const ids = () => bodyRows().map((row) => within(row).getAllByRole("cell")[1]!.textContent!.slice(0, 7));
-    const header = screen.getByRole("button", { name: /^Tracks \(all time\)/ });
+    const ids = () => bodyRows().map((row) => row.cells[1]!.textContent!.slice(0, 7));
+    const header = button("Tracks (all time)");
     fireEvent.click(header);
     expect(ids()[0]).toBe("ret1111");
     fireEvent.click(header);
