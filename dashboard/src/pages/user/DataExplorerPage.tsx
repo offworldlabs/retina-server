@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useHref, useSearchParams } from "react-router-dom";
 
+import { AccessRequired } from "../../components/AccessRequired";
 import { ClaimPathNote } from "../../components/ClaimPath";
 import { Notice } from "../../components/Notice";
 import { ScopeSwitch } from "../../components/ScopeSwitch";
@@ -49,8 +50,8 @@ import { rememberPrivate, withheldFrom } from "./dataExplorer/withheld";
 
 import "./dataExplorer/dataExplorer.css";
 
-/** What the header says the page lists. A visitor's, and an account's with no
- *  nodes, is the archive as it always was. */
+/** What the header says the page lists. An account's with no nodes is the
+ *  archive as it always was. */
 function description(scope: Scope, hasNodes: boolean, hasPrivate: boolean): string {
   if (!hasNodes) return "Browse and download the detection archive";
   if (scope === "mine") {
@@ -144,9 +145,11 @@ function DataExplorer({ viewer }: { viewer: string }) {
     [setSearch],
   );
 
-  // Whose archive this is. The owner's own, by default, where there is one; a
-  // visitor, an account with no nodes and one whose list did not load read
-  // the network's, whatever the link asks for.
+  // Whose archive this is. The owner's own, by default, where there is one;
+  // an account with no nodes and one whose list did not load read the
+  // network's, whatever the link asks for. The network's answers only an
+  // account with API access (scan.refusal below); the owner's own answers
+  // any owner.
   const owned = useOwnedNodes();
   const ready = owned.status === "ready";
   const hasNodes = ready && owned.nodes.length > 0;
@@ -444,24 +447,60 @@ function DataExplorer({ viewer }: { viewer: string }) {
       </Notice>
     );
   } else if (owned.status === "ready" && owned.nodes.length === 0) {
-    ownerNote = <ClaimPathNote lead="No nodes on your account yet, so this is the whole network's archive." />;
+    // Refused the network's archive, there is nothing here to call it.
+    ownerNote = (
+      <ClaimPathNote
+        lead={
+          scan.refusal === null
+            ? "No nodes on your account yet, so this is the whole network's archive."
+            : "No nodes on your account yet."
+        }
+      />
+    );
+  }
+
+  const header = hasNodes ? (
+    <div className="page-header de-header">
+      <div className="de-heading">{title}</div>
+      <ScopeSwitch
+        value={scope}
+        onChange={switchScope}
+        mineCount={owned.nodes.length}
+        label="Show archive files from"
+      />
+    </div>
+  ) : (
+    <div className="page-header">{title}</div>
+  );
+
+  const basketBar = (
+    <DownloadBasket
+      files={basket}
+      manifestOpen={manifestOpen}
+      onToggleManifest={toggleManifest}
+      onClear={clearBasket}
+      focusWhenEmptied={treeHeading}
+    />
+  );
+
+  // The network's archive is closed to this account: nothing it lists can be
+  // shown, so the filters and the results give way to why, and to the way to
+  // ask for access. The switch stays, since an owner's own archive is not
+  // behind that gate, and so does the basket, which may hold files of theirs.
+  if (scan.refusal !== null) {
+    return (
+      <>
+        {header}
+        {ownerNote}
+        <AccessRequired message={scan.refusal} />
+        {basketBar}
+      </>
+    );
   }
 
   return (
     <>
-      {hasNodes ? (
-        <div className="page-header de-header">
-          <div className="de-heading">{title}</div>
-          <ScopeSwitch
-            value={scope}
-            onChange={switchScope}
-            mineCount={owned.nodes.length}
-            label="Show archive files from"
-          />
-        </div>
-      ) : (
-        <div className="page-header">{title}</div>
-      )}
+      {header}
 
       {ownerNote}
 
@@ -601,13 +640,7 @@ function DataExplorer({ viewer }: { viewer: string }) {
         />
       </div>
 
-      <DownloadBasket
-        files={basket}
-        manifestOpen={manifestOpen}
-        onToggleManifest={toggleManifest}
-        onClear={clearBasket}
-        focusWhenEmptied={treeHeading}
-      />
+      {basketBar}
 
       <FilePreviewDrawer
         file={activeFile}

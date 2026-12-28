@@ -13,7 +13,7 @@ Why this exists
 ---------------
 services/parquet_writer.py writes the PUBLISHED receiver coordinate into every
 new archive file.  Files written before that are still sitting in the object store with the
-true one, and /api/data/archive hands them to anyone who asks — a Parquet file
+true one, and /api/data/archive hands them to every account with API access — a Parquet file
 pins a receiver forever and, unlike a live feed, cannot be taken back once
 someone has a copy.  This walks the existing archive and moves them.
 

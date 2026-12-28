@@ -9,7 +9,7 @@ import { PHONE } from "../../../styles/breakpoints";
 import { DASH, fmt, formatBytes, formatMHz } from "../../../utils/format";
 import { filePath, PUBLIC_REFERRER } from "./archive";
 import { hhmm } from "./dates";
-import { curlScript, downloadUrl, needsSession, type RoutedFile, SESSION_COOKIE } from "./download";
+import { curlScript, downloadUrl, KEY_HEADER, KEY_VAR, needsSession, type RoutedFile, SESSION_COOKIE } from "./download";
 import { JSON_FACTOR } from "./keys";
 import type { Positions, RegistryNode } from "./nodes";
 import { isoUTC, PREVIEW_ROWS, type PreviewSummary, summarisePreview } from "./preview";
@@ -47,8 +47,8 @@ function FetchBlock({ file }: { file: RoutedFile }) {
   return (
     <>
       <div className="de-sec">Fetch</div>
-      {/* The whole text, prompt for the session included, so what is copied
-          from here runs as it stands. */}
+      {/* The whole text, the check for the key or the prompt for the session
+          included, so what is copied from here runs as it stands. */}
       <pre className="de-codeblock">{curlScript([file])}</pre>
       <div className="de-hint">
         The download route answers <code className="mono">application/json</code> and sets no{" "}
@@ -56,6 +56,15 @@ function FetchBlock({ file }: { file: RoutedFile }) {
         <code className="mono">-O</code> or <code className="mono">-J</code> would misname it.
         Parquet, CSV and zip bundles are not served yet.
       </div>
+      {!needsSession(file) && (
+        <div className="de-hint" data-testid="de-drawer-key">
+          <b>This link is the network&apos;s archive</b> and answers only an account with API
+          access. It opens in this browser as it is while you are signed in. The curl above sends
+          an API key as the <code className="mono">{KEY_HEADER}</code> header from{" "}
+          <code className="mono">${KEY_VAR}</code>, and stops if that is not set: create a key on
+          the console&apos;s API access page and set the variable to it first.
+        </div>
+      )}
       {needsSession(file) && (
         <div className="de-hint" data-testid="de-drawer-session">
           <b>This link is your own archive</b> and answers only your signed-in session. The curl

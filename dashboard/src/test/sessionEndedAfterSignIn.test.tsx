@@ -182,7 +182,7 @@ function OwnedPage() {
   return (
     <>
       <output aria-label="owned">{`${owned.status} ${owned.nodes.map((n) => n.name).join(",")}`.trim()}</output>
-      <Link to="/auth/link/tok?next=%2Fdata">the sign-in link</Link>
+      <Link to="/auth/link/tok?next=%2Fleaderboard">the sign-in link</Link>
       <Link to="/auth/claim/tok">the claim link</Link>
     </>
   );
@@ -234,7 +234,7 @@ function renderConsole(entry: string) {
                 <RequireAuth isAdmin={false}>
                   <DashboardLayout isAdmin={false}>
                     <Routes>
-                      <Route path="data" element={<OwnedPage />} />
+                      <Route path="leaderboard" element={<OwnedPage />} />
                       <Route path="overview" element={<OwnedPage />} />
                       <Route path="map" element={<h1>Map</h1>} />
                     </Routes>
@@ -264,12 +264,12 @@ async function signOut() {
   fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
 }
 
-/** Ada on the Data Explorer with her nodes listed, and the minute's refresh of
+/** Ada on an open page with her nodes listed, and the minute's refresh of
  *  that list out and held under her session. */
 async function adaWithListOut() {
   const ada = open(ADA);
-  const loc = stubLocation("/data");
-  renderConsole(`/data?from=${DAY}&to=${DAY}`);
+  const loc = stubLocation("/leaderboard");
+  renderConsole("/leaderboard");
   await waitFor(() => expect(owned()).toHaveTextContent("ready Roof,Mast"));
   const answerList = holdNextList();
   await elapse(60_000);

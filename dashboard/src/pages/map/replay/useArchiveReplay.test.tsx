@@ -1620,7 +1620,8 @@ describe("errors (R4)", () => {
     [new HttpError(400, "Bad Request", { detail: "to must be after from" }), { kind: "refused", status: 400, message: "to must be after from", retryable: false }],
     [new HttpError(503, "Service Unavailable", null), { kind: "unavailable", status: 503, message: "This service is unavailable right now. Try again later.", retryable: true }],
     [new HttpError(500, "", null), { kind: "server", status: 500, message: "The server ran into a problem (HTTP 500). Try again in a moment.", retryable: true }],
-    [new UnauthorizedError(), { kind: "unauthorized", status: 401, message: "Your session has ended. Sign in again.", retryable: false }],
+    // A 401 is the archive refusing a visitor with no session, which closes the replay (archiveAccess.test.tsx).
+    [new UnauthorizedError(), { kind: "unauthorized", status: 401, message: "Archive replay needs a signed-in account with API access.", retryable: false }],
     [new DOMException("No response within 30000 ms", "TimeoutError"), { kind: "timeout", status: null, message: "The server did not answer in time. Try again.", retryable: true }],
     [new TypeError("Failed to fetch"), { kind: "unreachable", status: null, message: "Could not reach the server. Check your connection, then try again.", retryable: true }],
     [new Error("boom"), { kind: "unexpected", status: null, message: "Something went wrong. Try again.", retryable: true }],

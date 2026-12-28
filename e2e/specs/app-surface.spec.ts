@@ -30,12 +30,12 @@ test.describe("the consolidated app surface", () => {
     await expect(page).toHaveURL(new RegExp(`^${ORIGIN}/login/?$`));
   });
 
-  test("opens the explorer on the filters its link carries", async ({ page }) => {
+  // The explorer reads the archive, which answers only a key or a session
+  // with API access, so its page is one of the private ones: a link to it
+  // opened with no session ends on the login card like any other.
+  test("sends the explorer to the login card", async ({ page }) => {
     await page.goto(`${APP}/data?from=2026-09-01&to=2026-09-03`, { waitUntil: "domcontentloaded" });
-    // The page renders its shareable link from the filters it read, so this
-    // needs the bundle to have run.
-    await expect(page.getByTestId("de-share")).toContainText("from=2026-09-01&to=2026-09-03", {
-      timeout: 30_000,
-    });
+    await expect(page.locator(".login-card")).toBeVisible({ timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`^${ORIGIN}/login/?$`));
   });
 });

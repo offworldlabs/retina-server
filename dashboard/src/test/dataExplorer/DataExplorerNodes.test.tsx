@@ -7,7 +7,10 @@ import { timelineProps } from "../stubs/edscTimeline";
 
 const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }));
 vi.mock("@retina/shared", () => ({ request: requestMock }));
-// A visitor: the page as it is to anyone signed out, with no owner calls.
+// No session, so no owner calls: the page as it lists the network's archive.
+// The console's guard keeps a visitor off /data, whose archive answers only an
+// account with API access (DataExplorerAccess.test.tsx); the page on its own
+// still reads the network's when it has no owner to ask.
 // DataExplorerOwner.test.tsx has the signed-in owner's.
 vi.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: null, loading: false }) }));
 

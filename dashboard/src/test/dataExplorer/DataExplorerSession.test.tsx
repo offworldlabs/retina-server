@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { BrowserRouter } from "react-router-dom";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import DashboardLayout from "../../components/DashboardLayout";
@@ -13,10 +13,11 @@ import { stubMatchMedia } from "../matchMedia";
 
 /**
  * The Data Explorer in the console as App mounts it: the real AuthProvider,
- * client, guard and layout, with fetch stubbed. The layout remounts the page
- * on a change of user, which is what the explorer's own memory of private
- * nodes has to outlive; and an owner route's 401 has to end the session on
- * the page at once, whichever owner route it was.
+ * client, guard and layout, with fetch stubbed. The page is no open one: the
+ * archive it lists answers only an account, so signing out leaves it for the
+ * map, and nothing it held of the session (a private node selected, its
+ * files) may reach a network-wide route on the way out. What an owner route's
+ * 401 does there is the client's, in sessionEnded.test.tsx.
  */
 
 const DAY = "2026-09-17";
@@ -99,20 +100,31 @@ function referrerOf(init?: RequestInit): string {
 const publicSent = () => sent.filter((s) => !s.url.startsWith("/api/auth/"));
 const told = (ref: string) => publicSent().filter((s) => s.url.includes(ref) || s.referrer.includes(ref));
 const sentWhileNamed = (ref: string) => publicSent().filter((s) => s.page.includes(ref));
-const ownerAsks = () => sent.filter((s) => s.url.startsWith("/api/auth/me/")).length;
 
-/** The console on /data, with the page's address set to `query`. */
+/** The console on /data, with the page's address set to `query`, and the map
+ *  a signed-out caller is taken to beside it. */
 function renderConsole(query: string) {
   window.history.replaceState(null, "", `/data?${query}`);
   return render(
     <BrowserRouter>
       <ThemeProvider>
         <AuthProvider>
-          <RequireAuth isAdmin={false}>
-            <DashboardLayout isAdmin={false}>
-              <DataExplorerPage />
-            </DashboardLayout>
-          </RequireAuth>
+          <Routes>
+            <Route path="/login" element={<h1>Sign in to RETINA</h1>} />
+            <Route
+              path="/*"
+              element={
+                <RequireAuth isAdmin={false}>
+                  <DashboardLayout isAdmin={false}>
+                    <Routes>
+                      <Route path="data" element={<DataExplorerPage />} />
+                      <Route path="map" element={<h1>Map</h1>} />
+                    </Routes>
+                  </DashboardLayout>
+                </RequireAuth>
+              }
+            />
+          </Routes>
         </AuthProvider>
       </ThemeProvider>
     </BrowserRouter>,
@@ -153,44 +165,22 @@ afterEach(() => {
 });
 
 describe("the Data Explorer in the console, a session ending", () => {
-  it("tells no public route of the private node selected when signed out from the account menu", async () => {
+  it("leaves for the map when signed out from the account menu, and tells no network-wide route of the private node selected", async () => {
     renderConsole(`node=${ROOF_REF}&${RANGE}`);
     await waitFor(() => expect(files()).toHaveTextContent("1"));
     expect(publicSent()).toEqual([]);
 
     await signOut();
-    expect(await screen.findByRole("link", { name: "Sign in" })).toBeInTheDocument();
-    // Remounted by the layout as a visitor's page, on the network's archive.
-    await waitFor(() => expect(files()).toHaveTextContent("2"));
+    expect(await screen.findByRole("heading", { name: "Map" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toBeInTheDocument();
+    // Not redrawn as a visitor's page on the way: the network's archive
+    // answers no visitor, and is not asked.
+    expect(screen.queryByTestId("de-stat-files")).not.toBeInTheDocument();
+    expect(sent.filter((s) => s.url.startsWith("/api/data/archive"))).toEqual([]);
 
     expect(told(ROOF_REF)).toEqual([]);
     expect(sentWhileNamed(ROOF_REF)).toEqual([]);
-    expect(window.location.search).toBe(`?${RANGE}`);
-  });
-
-  it("ends the session at once when the owner's archive answers 401, not at the next ask for the list", async () => {
-    renderConsole(RANGE);
-    expect((await screen.findAllByText(/part-roof/)).length).toBeGreaterThan(0);
-
-    // Ended elsewhere. The next filter change lists the owner's archive again,
-    // most of a minute before the list of nodes would next be asked for.
-    server.live = false;
-    const before = sent.length;
-    fireEvent.click(screen.getByRole("button", { name: "7d" }));
-
-    expect(await screen.findByRole("link", { name: "Sign in" })).toBeInTheDocument();
-    // What met the 401 was the owner's archive, not the list of nodes.
-    const since = sent.slice(before);
-    expect(since.some((s) => s.url.startsWith("/api/auth/me/archive?"))).toBe(true);
-    expect(since.filter((s) => s.url === "/api/auth/me/nodes")).toEqual([]);
-    await waitFor(() => expect(screen.queryAllByText(/part-roof/)).toHaveLength(0));
-    await waitFor(() => expect(screen.queryAllByText(/part-hill/).length).toBeGreaterThan(0));
-    expect(told(ROOF_REF)).toEqual([]);
-
-    const asksAfter = ownerAsks();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
-    });
-    expect(ownerAsks()).toBe(asksAfter);
+    expect(window.location.pathname).toBe("/map");
+    expect(window.location.search).toBe("");
   });
 });

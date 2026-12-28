@@ -115,8 +115,8 @@ server {
     }
 
     # Longer again than /api/auth/me: the owner's own archive gets the `api`
-    # zone and timeout the public one has, since a Data Explorer scan and a big
-    # download would outrun the session limit.
+    # zone and timeout /api/data/archive has, since a Data Explorer scan and a
+    # big download would outrun the session limit.
     location /api/auth/me/archive {
         # RETINA_INCLUDE snippets/api.conf
     }
@@ -168,8 +168,8 @@ server {
     }
 
     # Longer again than /api/auth/me: the owner's own archive gets the `api`
-    # zone and timeout the public one has, since a Data Explorer scan and a big
-    # download would outrun the session limit.
+    # zone and timeout /api/data/archive has, since a Data Explorer scan and a
+    # big download would outrun the session limit.
     location /api/auth/me/archive {
         # RETINA_INCLUDE snippets/api.conf
     }
@@ -292,8 +292,8 @@ server {
     }
 
     # Longer again than /api/auth/me: the owner's own archive gets the `api`
-    # zone and timeout the public one has, since a Data Explorer scan and a big
-    # download would outrun the session limit.
+    # zone and timeout /api/data/archive has, since a Data Explorer scan and a
+    # big download would outrun the session limit.
     location /api/auth/me/archive {
         # RETINA_INCLUDE snippets/api.conf
     }

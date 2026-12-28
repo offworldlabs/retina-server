@@ -408,10 +408,10 @@ _READS = [
     ("/api/data/archive?node_ref={priv}", None, True),
     ("/api/data/archive/{priv_key}", None, True),
     ("/api/data/archive/{pub_key}", "{pub}", True),
-    ("/api/data/tracks?from=2026-10-12T09:00:00Z&to=2026-10-12T10:00:00Z&fleet=all&bbox=52,0,53,1", "{pub}", True),
-    ("/api/data/tracks/availability?from=2026-10-12&to=2026-10-12&fleet=all", None, True),
-    ("/api/data/detections?from=2026-10-12T09:25:00Z&to=2026-10-12T09:35:00Z&fleet=all&bbox=52,0,53,1", "{pub}", True),
-    ("/api/data/adsb?from=2026-10-12T09:00:00Z&to=2026-10-12T10:00:00Z&fleet=all&bbox=52,0,53,1", PUB_HEX, True),
+    ("/api/data/tracks?from=2026-10-12T09:00:00Z&to=2026-10-12T10:00:00Z&fleet=real&bbox=52,0,53,1", "{pub}", True),
+    ("/api/data/tracks/availability?from=2026-10-12&to=2026-10-12&fleet=real", None, True),
+    ("/api/data/detections?from=2026-10-12T09:25:00Z&to=2026-10-12T09:35:00Z&fleet=real&bbox=52,0,53,1", "{pub}", True),
+    ("/api/data/adsb?from=2026-10-12T09:00:00Z&to=2026-10-12T10:00:00Z&fleet=real&bbox=52,0,53,1", PUB_HEX, True),
     ("/api/simulation/config", None, True),
     ("/api/custody/status", "{pub}", True),
     ("/api/custody/chain/{priv}", None, True),
@@ -449,6 +449,13 @@ _KEYED = {
 # The keyed data API's own reads (routes/data_v1.py), read with a key too;
 # tests/test_data_v1_routes.py holds their refusals.
 _DATA_API = {"/api/v1/aircraft", "/api/v1/lookup", "/api/v1/history"}
+# The archive reads, behind the gate as well and read with a key; their
+# refusals are tests/test_archive_access_gate.py's.
+_ARCHIVE = {
+    *("/api/data/archive", "/api/data/archive/{key:path}", "/api/data/tracks", "/api/data/tracks/availability"),
+    *("/api/data/detections", "/api/data/adsb"),
+}
+_WITH_A_KEY = _KEYED | _DATA_API | _ARCHIVE
 
 
 def _filled(template: str, world: World) -> str:
@@ -490,7 +497,7 @@ def _both(api, world: World, path: str, keyed: bool = False):
 @pytest.mark.parametrize(("template", "control", "same"), _READS, ids=[r[0] for r in _READS])
 def test_neither_the_owner_nor_anyone_else_is_shown_the_private_node(api, world, template, control, same):
     path = _filled(template, world)
-    anonymous, owner = _both(api, world, path, _route_of(template) in _KEYED | _DATA_API)
+    anonymous, owner = _both(api, world, path, _route_of(template) in _WITH_A_KEY)
 
     for who, response in (("anonymous", anonymous), ("owner", owner)):
         _assert_withheld(world, response.text, f"{path} ({who})")
@@ -503,8 +510,8 @@ def test_neither_the_owner_nor_anyone_else_is_shown_the_private_node(api, world,
 
 
 def test_the_adsb_archive_serves_the_public_nodes_aircraft_and_no_others(api, world):
-    path = "/api/data/adsb?from=2026-10-12T09:00:00Z&to=2026-10-12T10:00:00Z&fleet=all&bbox=52,0,53,1"
-    for response in _both(api, world, path):
+    path = "/api/data/adsb?from=2026-10-12T09:00:00Z&to=2026-10-12T10:00:00Z&fleet=real&bbox=52,0,53,1"
+    for response in _both(api, world, path, keyed=True):
         assert response.status_code == 200, response.text
         assert PUB_HEX in response.text
         assert PRIV_HEX not in response.text
@@ -522,14 +529,15 @@ def test_a_private_ref_answers_as_an_unknown_one_for_its_owner_too(api, world):
 
 
 def test_the_owners_archive_listing_by_its_own_ref_is_empty(api, world):
-    for response in _both(api, world, f"/api/data/archive?node_ref={world.refs[PRIV]}"):
+    for response in _both(api, world, f"/api/data/archive?node_ref={world.refs[PRIV]}", keyed=True):
         assert response.json() == {"files": [], "count": 0, "total": 0}
 
 
 def test_the_private_archive_file_is_the_missing_files_404(api, world):
     missing = world.published_key(PUB).replace(world.refs[PUB], node_auth.mint_node_ref())
-    for response in _both(api, world, f"/api/data/archive/{world.published_key(PRIV)}"):
-        assert (response.status_code, response.content) == (404, api.get(f"/api/data/archive/{missing}").content)
+    unknown = api.get(f"/api/data/archive/{missing}", headers=world.stranger_key)
+    for response in _both(api, world, f"/api/data/archive/{world.published_key(PRIV)}", keyed=True):
+        assert (response.status_code, response.content) == (404, unknown.content)
 
 
 def test_a_public_row_anchored_on_a_private_node_keeps_the_id_in_its_file_and_out_of_every_read(api, world, request):
@@ -543,8 +551,11 @@ def test_a_public_row_anchored_on_a_private_node_keeps_the_id_in_its_file_and_ou
     assert written.column("rx_site_id").to_pylist() == [PRIV]
 
     key = world.published_key(PUB)
-    window = "from=2026-10-12T09:25:00Z&to=2026-10-12T09:35:00Z&fleet=all&bbox=52,0,53,1"
-    reads = [*_both(api, world, f"/api/data/archive/{key}"), *_both(api, world, f"/api/data/detections?{window}")]
+    window = "from=2026-10-12T09:25:00Z&to=2026-10-12T09:35:00Z&fleet=real&bbox=52,0,53,1"
+    reads = [
+        *_both(api, world, f"/api/data/archive/{key}", keyed=True),
+        *_both(api, world, f"/api/data/detections?{window}", keyed=True),
+    ]
     for response in [*reads, _both(api, world, f"/api/auth/me/archive/{key}")[1]]:
         assert response.status_code == 200, response.text
         assert world.refs[PUB] in response.text and "20.0" in response.text

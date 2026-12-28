@@ -6,6 +6,7 @@ import {
   curlLine,
   curlScript,
   downloadUrl,
+  keyCheck,
   manifest,
   type RoutedFile,
   SESSION_READ,
@@ -45,7 +46,7 @@ describe("curlLine", () => {
     // Byte-significant: the route sets no Content-Disposition, so the explicit
     // -o is what stops a JSON body being written as part-000001.parquet.
     expect(curlLine(file("ret-a", "part-000001.parquet", 6), ORIGIN)).toBe(
-      'curl -sS -o ret-a-part-000001.json "https://app.retina.fm/api/data/archive/year=2026/month=09/day=17/node_ref=ret-a/part-000001.parquet"',
+      'curl -sS -H "x-apikey: $RETINA_API_KEY" -o ret-a-part-000001.json "https://app.retina.fm/api/data/archive/year=2026/month=09/day=17/node_ref=ret-a/part-000001.parquet"',
     );
   });
 
@@ -63,8 +64,14 @@ describe("manifest and curlScript", () => {
     );
   });
 
-  it("is one curl per line, in the order given", () => {
-    expect(curlScript(files, ORIGIN)).toBe(`${curlLine(files[0], ORIGIN)}\n${curlLine(files[1], ORIGIN)}`);
+  it("is one curl per line, in the order given, after the check for the key", () => {
+    expect(curlScript(files, ORIGIN).split("\n")).toEqual([
+      "{",
+      keyCheck(ORIGIN),
+      curlLine(files[0], ORIGIN),
+      curlLine(files[1], ORIGIN),
+      "}",
+    ]);
   });
 
   it("is empty for an empty basket", () => {
@@ -82,15 +89,50 @@ describe("curlExcerpt", () => {
   it("shows the first few and says how many the copy takes", () => {
     const files = ["a", "b", "c", "d", "e"].map((n, i) => file(`ret-${n}`, `${n}.parquet`, 6 + i));
     const lines = curlExcerpt(files, ORIGIN).split("\n");
-    expect(lines).toHaveLength(CURL_EXCERPT_LINES + 1);
-    expect(lines.slice(0, CURL_EXCERPT_LINES)).toEqual(
-      files.slice(0, CURL_EXCERPT_LINES).map((f) => curlLine(f, ORIGIN)),
-    );
-    expect(lines[CURL_EXCERPT_LINES]).toBe("# … 2 more; Copy curl takes all 5");
+    expect(lines).toEqual([
+      "{",
+      keyCheck(ORIGIN),
+      ...files.slice(0, CURL_EXCERPT_LINES).map((f) => curlLine(f, ORIGIN)),
+      "# … 2 more; Copy curl takes all 5",
+      "}",
+    ]);
   });
 
   it("is empty for an empty basket", () => {
     expect(curlExcerpt([], ORIGIN)).toBe("");
+  });
+});
+
+describe("a file from the network's archive", () => {
+  const files = [file("ret-a", "a.parquet", 6), file("ret-b", "b.parquet", 7)];
+
+  // The route answers no request that says nothing of who asks, and a script
+  // has no session to send.
+  it("sends an API key from a shell variable, so no key is ever written into the line", () => {
+    for (const f of files) {
+      expect(curlLine(f, ORIGIN)).toContain(' -H "x-apikey: $RETINA_API_KEY" ');
+      expect(curlLine({ ...f, source: "public" }, ORIGIN)).toBe(curlLine(f, ORIGIN));
+    }
+    expect(curlScript(files, ORIGIN)).not.toMatch(/RETINA_API_KEY=/);
+  });
+
+  it("stops before the first download when the variable is empty, and says where a key comes from", () => {
+    expect(keyCheck(ORIGIN)).toBe(
+      ': "${RETINA_API_KEY:?Set RETINA_API_KEY to an API key from https://app.retina.fm/api-access}"',
+    );
+    const lines = curlScript(files, ORIGIN).split("\n");
+    expect(lines[0]).toBe("{");
+    expect(lines[1]).toBe(keyCheck(ORIGIN));
+    expect(lines.filter((line) => line === keyCheck(ORIGIN))).toHaveLength(1);
+  });
+
+  it("holds no comment line, which zsh as installed would run as a command", () => {
+    const lines = curlScript(files, ORIGIN).split("\n");
+    expect(lines.filter((line) => line.trimStart().startsWith("#"))).toEqual([]);
+  });
+
+  it("lists its URL in the manifest as it is, with nothing of the key", () => {
+    expect(manifest(files, ORIGIN)).not.toMatch(/apikey|RETINA_API_KEY/i);
   });
 });
 
@@ -109,18 +151,22 @@ describe("a file from the owner's own archive", () => {
       'curl -sS -b "auth_token=$RETINA_SESSION" -o nde-roof-part-000001.json "https://app.retina.fm/api/auth/me/archive/year=2026/month=09/day=17/node_ref=nde-roof/part-000001.parquet"',
     );
     expect(curlLine(pub, ORIGIN)).not.toContain("-b ");
+    // Its own session answers it: no key is asked for on its account.
+    expect(curlLine(own, ORIGIN)).not.toContain("x-apikey");
+    expect(curlScript([own], ORIGIN)).not.toContain("RETINA_API_KEY");
   });
 
   it("asks for the session first and forgets it last, once, and only when a line needs it", () => {
     expect(curlScript([pub, own], ORIGIN).split("\n")).toEqual([
       "{",
+      keyCheck(ORIGIN),
       SESSION_READ,
       curlLine(pub, ORIGIN),
       curlLine(own, ORIGIN),
       SESSION_UNSET,
       "}",
     ]);
-    expect(curlScript([pub], ORIGIN)).toBe(curlLine(pub, ORIGIN));
+    expect(curlScript([pub], ORIGIN)).not.toContain("RETINA_SESSION");
     expect(curlExcerpt([own], ORIGIN).split("\n")).toEqual([
       "{",
       SESSION_READ,

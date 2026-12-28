@@ -54,9 +54,10 @@ function renderConsole(entry: string, isAdmin = false) {
               element={
                 <RequireAuth isAdmin={isAdmin}>
                   <Header title="Console" isAdmin={isAdmin} />
-                  <Link to="/data">Open data</Link>
+                  <Link to="/leaderboard">Open leaderboard</Link>
                   <Routes>
                     <Route path="map" element={<h1>Map</h1>} />
+                    <Route path="leaderboard" element={<h1>Leaderboard</h1>} />
                     <Route path="data" element={<h1>Data</h1>} />
                     <Route path="overview" element={<h1>Overview</h1>} />
                     <Route path="nodes" element={<h1>Nodes</h1>} />
@@ -89,12 +90,23 @@ describe("signing out", () => {
   });
 
   it("leaves an open page where it was, signed out", async () => {
-    renderConsole("/data?day=2026-09-17");
+    renderConsole("/leaderboard?sort=detections");
     await signOut();
 
     expect(await screen.findByRole("link", { name: "Sign in" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Data" })).toBeInTheDocument();
-    expect(screen.getByLabelText("location")).toHaveTextContent("POP /data?day=2026-09-17");
+    expect(screen.getByRole("heading", { name: "Leaderboard" })).toBeInTheDocument();
+    expect(screen.getByLabelText("location")).toHaveTextContent("POP /leaderboard?sort=detections");
+  });
+
+  // Its archive answers only an account, so it is no open page to be left on.
+  it("takes the Data Explorer to the map, as any page that wants a session", async () => {
+    renderConsole("/data?from=2026-09-17&to=2026-09-17");
+    await signOut();
+
+    expect(await screen.findByRole("heading", { name: "Map" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Data" })).toBeNull();
+    expect(screen.getByLabelText("location")).toHaveTextContent("REPLACE /map");
+    expect(signInCard).not.toHaveBeenCalled();
   });
 
   it("takes a page that wants a session to the map, never past the sign-in card", async () => {
@@ -114,11 +126,11 @@ describe("signing out", () => {
     renderConsole("/overview");
     await signOut();
 
-    fireEvent.click(screen.getByRole("link", { name: "Open data" }));
+    fireEvent.click(screen.getByRole("link", { name: "Open leaderboard" }));
     answer();
 
     expect(await screen.findByRole("link", { name: "Sign in" })).toBeInTheDocument();
-    expect(screen.getByLabelText("location")).toHaveTextContent("PUSH /data");
+    expect(screen.getByLabelText("location")).toHaveTextContent("PUSH /leaderboard");
     expect(signInCard).not.toHaveBeenCalled();
   });
 

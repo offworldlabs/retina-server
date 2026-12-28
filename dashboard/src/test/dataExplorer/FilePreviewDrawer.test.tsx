@@ -3,7 +3,7 @@ import { UnauthorizedError } from "@retina/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { onSessionEnded } from "../../api/client";
-import { curlLine, downloadUrl, SESSION_READ, SESSION_UNSET } from "../../pages/user/dataExplorer/download";
+import { curlLine, downloadUrl, keyCheck, SESSION_READ, SESSION_UNSET } from "../../pages/user/dataExplorer/download";
 import {
   FilePreviewDrawer,
   PREVIEW_TIMEOUT_MS,
@@ -102,12 +102,22 @@ describe("FilePreviewDrawer", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("no published position");
   });
 
-  it("links the JSON and shows the curl line", () => {
+  // The network's archive answers only an account with API access: the link
+  // rides the browser's session, and a script has to send a key.
+  it("links the JSON and shows the curl line, which sends an API key and says where one comes from", () => {
     setup();
     expect(screen.getByRole("link", { name: "Open JSON" })).toHaveAttribute("href", downloadUrl(FILE));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      `curl -sS -o ret-a-part-000001.json "${downloadUrl(FILE)}"`,
+    expect(screen.getByRole("dialog").querySelector(".de-codeblock")?.textContent).toBe(
+      [
+        "{",
+        keyCheck(),
+        `curl -sS -H "x-apikey: $RETINA_API_KEY" -o ret-a-part-000001.json "${downloadUrl(FILE)}"`,
+        "}",
+      ].join("\n"),
     );
+    expect(keyCheck()).toContain("/api-access");
+    expect(screen.getByTestId("de-drawer-key")).toHaveTextContent("API access page");
+    expect(screen.queryByTestId("de-drawer-session")).not.toBeInTheDocument();
   });
 
   it("downloads the file only on request, with a long timeout, and summarises it", async () => {

@@ -3,16 +3,25 @@
  * necessity: the no-date path caps out and is not newest-first, so it cannot
  * answer "what is there lately?".
  *
- * Two archives answer the same question. The public one lists every public
- * node; the owner's lists only the signed-in owner's nodes, private ones
- * included, and wants the session. Same parameters, same shape, same paging.
- * The owner's is asked through the console's client, as every owner route
- * is, so a 401 from it ends the session on the page at once.
+ * Two archives answer the same question. The network's lists every public
+ * node, and answers only an account with API access: a contributor whose
+ * node reports data, one an administrator granted it, or an administrator.
+ * Any other account is refused with a 403 that names why. The owner's lists
+ * only the signed-in owner's nodes, private ones included, and wants no more
+ * than the session. Same parameters, same shape, same paging. The owner's is
+ * asked through the console's client, as every owner route is, so a 401 from
+ * it ends the session on the page at once.
+ *
+ * The network's listing spends the account's requests-a-minute budget, which
+ * every gated read the console makes shares, and a range costs a request per
+ * page per day. A 429 is therefore waited out and the same page asked again,
+ * rather than failing the day.
  */
 
 import { request } from "@retina/shared";
 
 import { api, ownerArchivePath } from "../../../api/client";
+import { describeFailure, retryDelayMs } from "../../../utils/requestFailure";
 import { type ArchiveFile, parseKey, type RowFacts } from "./keys";
 
 /** The route's hard cap on a page. */
@@ -23,17 +32,21 @@ export const MAX_OFFSET = 50_000;
  *  ten-second default, and the loop pays it once per page. The owner's route
  *  pages the same store the same way, and nginx gives it the same budget. */
 export const LISTING_TIMEOUT_MS = 30_000;
+/** How many times one page is asked again after a 429 before its day is
+ *  reported as failed: a limit that never lifts must not hold a day loading
+ *  for good. Each wait is the one the answer named (retryDelayMs). */
+export const THROTTLE_RETRIES = 5;
 
 /** Which archive a listing reads. */
 export type ArchiveSource = "public" | "owner";
 
 const PUBLIC_ARCHIVE = "/api/data/archive";
 
-/** What a request to a public route sends as its Referer: the origin alone.
- *  The console's policy sends the page's whole address with a request to its
- *  own origin, and the explorer's address can name a node no public route may
- *  be told of: a private one a link brought in before any owner's list could
- *  say it was private. */
+/** What a request to a network-wide route sends as its Referer: the origin
+ *  alone. The console's policy sends the page's whole address with a request
+ *  to its own origin, and the explorer's address can name a node no
+ *  network-wide route may be told of: a private one a link brought in before
+ *  any owner's list could say it was private. */
 export const PUBLIC_REFERRER: ReferrerPolicy = "strict-origin";
 
 /** Where one file is served, relative to the page's origin. The key goes on
@@ -48,8 +61,8 @@ export type Listed = Record<ArchiveSource, ReadonlySet<string>>;
 /**
  * Which route serves a file to this viewer. Only an archive that listed the
  * key can be trusted to serve it, so `prefer` is taken when it did. Otherwise
- * the public route, which needs no session, then the owner's, which needs
- * one. A key neither has listed goes to `prefer`, the archive being read.
+ * the network's route, then the owner's. A key neither has listed goes to
+ * `prefer`, the archive being read.
  */
 export function routeFor(key: string, listed: Listed, prefer: ArchiveSource): ArchiveSource {
   if (listed[prefer].has(key)) return prefer;
@@ -80,6 +93,40 @@ export function cacheKey(day: string, nodeRef: string | null): string {
   return `${day}|${nodeRef || "*"}`;
 }
 
+/** Resolves after `ms`, or rejects as an aborted request does once `signal` aborts. */
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const aborted = () => reject(new DOMException("The listing was cancelled.", "AbortError"));
+    if (signal?.aborted) {
+      aborted();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      aborted();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** One page, asked again after each 429 once the wait it named is over, at
+ *  most THROTTLE_RETRIES times. Any other failure, and a 429 past that, is
+ *  the caller's. */
+async function unthrottled<T>(ask: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let waits = 0; ; waits += 1) {
+    try {
+      return await ask();
+    } catch (e) {
+      if (waits >= THROTTLE_RETRIES || describeFailure(e).kind !== "throttled") throw e;
+      await wait(retryDelayMs(e), signal);
+    }
+  }
+}
+
 export async function fetchDayListing(
   day: string,
   nodeRef: string | null,
@@ -90,14 +137,12 @@ export async function fetchDayListing(
   const date = day.replace(/-/g, "/");
   const opts = { signal, timeoutMs: LISTING_TIMEOUT_MS };
   for (let offset = 0; ; offset += PAGE) {
-    let page: { files?: unknown[]; total?: number };
-    if (source === "owner") {
-      page = await api.myArchive({ date, nodeRef, limit: PAGE, offset }, opts);
-    } else {
+    const page: { files?: unknown[]; total?: number } = await unthrottled(() => {
+      if (source === "owner") return api.myArchive({ date, nodeRef, limit: PAGE, offset }, opts);
       const params = new URLSearchParams({ date, limit: String(PAGE), offset: String(offset) });
       if (nodeRef) params.set("node_ref", nodeRef);
-      page = await request(`${PUBLIC_ARCHIVE}?${params}`, { ...opts, referrerPolicy: PUBLIC_REFERRER });
-    }
+      return request(`${PUBLIC_ARCHIVE}?${params}`, { ...opts, referrerPolicy: PUBLIC_REFERRER });
+    }, signal);
 
     const rows = page.files || [];
     for (const row of rows as ({ key: string; size_bytes: unknown; modified: string } & RowFacts)[]) {

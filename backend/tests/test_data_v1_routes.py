@@ -109,6 +109,12 @@ def test_the_committed_data_contract_is_what_the_gated_routes_generate():
 
     assert DATA_CONTRACT_PATH.read_text() == render(document)
     assert {(method, path) for path, operations in document["paths"].items() for method in operations} == {
+        ("get", "/api/data/adsb"),
+        ("get", "/api/data/archive"),
+        ("get", "/api/data/archive/{key}"),
+        ("get", "/api/data/detections"),
+        ("get", "/api/data/tracks"),
+        ("get", "/api/data/tracks/availability"),
         ("get", "/api/radar/accuracy"),
         ("get", "/api/radar/analytics"),
         ("get", "/api/radar/analytics/{node_ref}"),
@@ -132,5 +138,12 @@ def test_the_committed_data_contract_is_what_the_gated_routes_generate():
         {"401", "403", "429"} <= set(op["responses"]) for ops in document["paths"].values() for op in ops.values()
     )
     # Every tag an operation carries is declared, the gated public reads' included.
-    assert [tag["name"] for tag in document["tags"]] == ["keyed data", "aircraft", "radar", "analytics", "stats"]
+    assert [tag["name"] for tag in document["tags"]] == [
+        "keyed data",
+        "aircraft",
+        "radar",
+        "analytics",
+        "archive",
+        "stats",
+    ]
     assert set(document["components"]["securitySchemes"]) == {"ApiKeyHeader", "ApiKeyBearer"}

@@ -8,7 +8,7 @@ describe("the routes a visitor reaches without signing in", () => {
   });
 
   it("admits a deeper path under a public one", () => {
-    expect(isPublicRoute("/data/2026/09/17", false)).toBe(true);
+    expect(isPublicRoute("/knowledge/getting-started", false)).toBe(true);
   });
 
   it("admits a public path spelled with a trailing slash", () => {
@@ -18,7 +18,14 @@ describe("the routes a visitor reaches without signing in", () => {
   // The match is per segment, not per prefix: a route added later whose name
   // merely starts with a public one must not inherit its openness.
   it("refuses a path that only starts like a public one", () => {
-    expect(isPublicRoute("/datasets", false)).toBe(false);
+    expect(isPublicRoute("/mapping", false)).toBe(false);
+  });
+
+  // The archive it lists answers only an account with API access, or an owner
+  // reading their own nodes' files: there is nothing in it for a visitor.
+  it.each(["/data", "/data/", "/data/2026/09/17"])("refuses the Data Explorer at %s", (path) => {
+    expect(PUBLIC_PATHS).not.toContain("/data");
+    expect(isPublicRoute(path, false)).toBe(false);
   });
 
   it("refuses a route that is not on the list", () => {

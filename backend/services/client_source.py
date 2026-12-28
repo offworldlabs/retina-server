@@ -1,7 +1,7 @@
 """Which client a request counts as, for the limits kept per caller.
 
 One rule for every in-process limit keyed on the caller's address: the
-magic-link quota (routes/auth.py) and the public archive reads
+magic-link quota (routes/auth.py) and the map's archive reads
 (services/archive_rate_limit.py). A limit keyed on anything a caller can
 choose bounds nothing, so the address is the transport peer as the ASGI server
 hands it over, never a header read here.

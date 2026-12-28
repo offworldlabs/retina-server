@@ -73,7 +73,7 @@ function renderConsole(entry = "/overview", isAdmin = false) {
                   <Header title="Console" isAdmin={isAdmin} />
                   <Routes>
                     <Route path="map" element={<h1>Map</h1>} />
-                    <Route path="data" element={<h1>Data</h1>} />
+                    <Route path="leaderboard" element={<h1>Leaderboard</h1>} />
                     <Route path="overview" element={<h1>Overview</h1>} />
                     <Route path="nodes" element={<h1>Nodes</h1>} />
                   </Routes>
@@ -188,11 +188,11 @@ describe("a sign-out the server does not confirm", () => {
 
   it("shows on the open page the caller stays on", async () => {
     stubServer(status(500));
-    renderConsole("/data");
+    renderConsole("/leaderboard");
     await signOut();
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Data" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Leaderboard" })).toBeInTheDocument();
   });
 
   // The admin console has no open pages: RequireAuth sends the caller to the

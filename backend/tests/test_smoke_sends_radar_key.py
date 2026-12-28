@@ -6,6 +6,10 @@ request to /api/test/ in the smoke suites and the E2E specs carries the key, and
 each suite is handed its own environment's key. The one deliberate exception is
 the check that an anonymous read is refused, which each suite makes on both
 hosts that route /api/ to the app.
+
+The archive reads under /api/data/ answer only a key or a session, so the
+staging suite, which is the one that reads them, sends the key there too and
+asserts that each read is refused without it.
 """
 
 import os
@@ -27,6 +31,9 @@ _E2E_SPECS = sorted((_REPO / "e2e" / "specs").glob("*.spec.ts"))
 # `${hosts.api}`) or written out; a path named in a label or a message is not a
 # request.
 _TEST_ROUTER_URL = re.compile(r"(?:\$\{?[\w.]+\}?|https?://[\w.-]+)/api/test/")
+
+# The archive reads, matched the same way, and the route each request names.
+_ARCHIVE_URL = re.compile(r"(?:\$\{?[\w.]+\}?|https?://[\w.-]+)(/api/data/[\w/]+)")
 
 # check_status's expected code closes the command.
 _EXPECTS_REFUSAL = re.compile(r'"401"\s*$')
@@ -87,6 +94,20 @@ def test_each_smoke_suite_asserts_an_anonymous_read_is_refused_on_both_hosts(nam
     ]
     hosts = {("app" if re.search(r"APP_URL|app\.retina\.fm", c) else "api") for c in refusals}
     assert hosts == {"api", "app"}, f"{name} asserts the anonymous refusal on {sorted(hosts) or 'no host'}"
+
+
+def test_every_archive_read_in_the_staging_suite_sends_the_key_and_is_refused_without_it() -> None:
+    requests = [c for c in _shell_commands(_STAGING_SMOKE.read_text()) if _ARCHIVE_URL.search(c)]
+    assert requests, "staging-smoke-test.sh no longer reads the archive, so this check guards nothing"
+
+    def route(command: str) -> str:
+        return _ARCHIVE_URL.search(command).group(1)
+
+    keyed = {route(c) for c in requests if "RADAR_KEY_HEADER" in c}
+    refused = {route(c) for c in requests if "RADAR_KEY_HEADER" not in c and _EXPECTS_REFUSAL.search(c)}
+    anonymous = [c.strip() for c in requests if "RADAR_KEY_HEADER" not in c and not _EXPECTS_REFUSAL.search(c)]
+    assert not anonymous, f"staging-smoke-test.sh reads the archive without the radar key: {anonymous}"
+    assert refused == keyed, f"no anonymous refusal is asserted for {sorted(keyed - refused)}"
 
 
 @pytest.mark.parametrize("spec", _E2E_SPECS, ids=lambda p: p.name)

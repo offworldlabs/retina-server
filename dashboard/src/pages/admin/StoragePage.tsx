@@ -34,7 +34,7 @@ export default function StoragePage() {
     () => api.archive(PAGE_SIZE, page * PAGE_SIZE).then((listing) => ({ page, listing })),
     page,
   );
-  // The listing is the public route's, which names each file by its node_ref;
+  // The listing is the network archive's, which names each file by its node_ref;
   // the scan above is keyed on node_id, so a file's node is shown as that too.
   const nodeIds = useNodeIds();
   const { pending: loading } = archiveFetch;
