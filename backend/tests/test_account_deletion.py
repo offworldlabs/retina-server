@@ -12,6 +12,7 @@ link minted before the deletion signs nobody in after it.
 """
 
 import asyncio
+import re
 import sqlite3
 import time
 from collections import deque
@@ -25,10 +26,12 @@ from sqlalchemy import delete, event, select
 
 from config.constants import EVENT_LOG_MAX
 from core import sessions, users
+from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
 from core.api_access import ApiKey, Entitlement
 from core.auth import create_magic_link, peek_magic_link
 from core.mail_outbox import MailOutbox
 from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
+from core.push import NodePushMute, NotificationPreference, PushToken
 from core.rate_counters import RateCounter
 from core.sessions import COOKIE_NAME, LEGACY_TOKEN_LIFETIME
 from core.users import (
@@ -41,11 +44,12 @@ from core.users import (
     async_session_maker,
 )
 from routes import admin
-from services import accounts, blah2_poller, claim_links, node_auth, node_claiming
+from services import account_email, accounts, blah2_poller, claim_links, node_auth, node_claiming, push_preferences
+from services.mail_outbox import run_once
 from services.node_claim_store import put_challenge, set_claim_address
 from services.node_claiming import ClaimOutcome, complete_claim
 from services.polled_radars import create_polled_radar
-from tests.claim_mail_helpers import configure_mail
+from tests.claim_mail_helpers import Transport, configure_mail
 from tests.owner_helpers import real_sessions
 from tests.ownership_helpers import get_node_owner, own_registered_node, register_node_row
 from tests.test_polled_radars import _args as _radar_args
@@ -481,6 +485,17 @@ class TestWhatGoes:
         assert await claim_links.peek(own) is not None
         assert await claim_links.peek(bobs) is not None
 
+    async def test_the_used_links_of_every_address_it_had_go_with_it(self, client, claim_mail):
+        claimed = await _claim_link(ADA, NODES[0])
+        cookie = _set_cookies(client.post("/api/auth/claim/consume", json={"token": claimed}))[0].value
+        await account_email.request_change(await _id_of(), NEW)
+        transport = Transport()
+        await run_once(owner="test-worker", transport=transport)
+        await account_email.confirm(re.findall(r"/auth/email/([\w-]+)", transport.sent[0].text)[0])
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 1}
+        assert [(link.email, link.intent) for link in await _rows(MagicLink)] == []
+
     async def test_a_node_whose_challenge_is_another_link_by_now_keeps_it(self, client, claim_mail):
         """Only a challenge still naming a link that dies goes with it. A node
         that has offered another address since holds that address's link, and
@@ -636,6 +651,47 @@ class TestDeleteAccount:
         assert await _account() is None
         assert await get_node_owner(NODES[0]) is None
         assert admin._events[0]["meta"]["by"] == "admin@example.com"
+
+    async def test_the_accounts_push_tokens_choices_and_mutes_go_with_it(self):
+        ada = await users.get_or_create_magic_link_user(ADA)
+        ada_id = str(ada.id)
+        _, app_session = await sessions.open_session(ada, user_agent=None, ip=None, app=True)
+        await own_registered_node(NODES[0], ada_id)
+        assert await push_preferences.register_token(ada_id, app_session.id, "ExpoPushToken[ada]", "android")
+        await push_preferences.change_preferences(ada_id, node_offline=False, node_online=None)
+        assert await push_preferences.set_muted(ada_id, NODES[0], True)
+
+        assert await accounts.delete_account(ada_id, by="admin@example.com") == 1
+
+        for model in (PushToken, NotificationPreference, NodePushMute):
+            assert await _rows(model) == []
+
+    async def test_the_accounts_alert_settings_location_and_alerts_go_with_it(self):
+        ada = await users.get_or_create_magic_link_user(ADA)
+        ada_id = str(ada.id)
+        _, app_session = await sessions.open_session(ada, user_agent=None, ip=None, app=True)
+        now = datetime.now(UTC)
+        fixed = {"enabled": True, "mode": "fixed", "fixed_lat": -30.0, "fixed_lon": -140.0, "updated_at": now}
+        fix = {"lat": -30.0, "lon": -140.0, "accuracy_m": 10.0, "observed_at": now, "received_at": now}
+        sent = {
+            "object_id": "ab12cd",
+            "status": "sent",
+            "episode_started_at": now,
+            "created_at": now,
+            "first_t": now,
+            "last_t": now,
+        }
+        prediction = {"first_az_deg": 45.0, "first_el_deg": 30.0, "first_range_m": 5000.0, "path_json": "[]"}
+        async with async_session_maker() as db:
+            async with db.begin():
+                db.add(AnomalyAlertSetting(user_id=ada_id, **fixed))
+                db.add(AnomalyAlertLocation(user_id=ada_id, session_id=app_session.id, **fix))
+                db.add(AnomalyAlert(id="alert-ada", user_id=ada_id, **sent, **prediction))
+
+        assert await accounts.delete_account(ada_id, by="admin@example.com") == 0
+
+        for model in (AnomalyAlertSetting, AnomalyAlertLocation, AnomalyAlert):
+            assert await _rows(model) == []
 
     async def test_deleting_again_finds_nothing_and_changes_nothing(self):
         ada = await users.get_or_create_magic_link_user(ADA)

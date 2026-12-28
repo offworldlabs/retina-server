@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,7 @@ vi.hoisted(() => {
 import type { Map as LeafletMap } from "leaflet";
 import { MapContainer, useMap } from "../../lib/leaflet";
 import { viewHeldFromHash } from "./hashHold";
-import { FitBounds } from "./MapControls";
+import { FitBounds, LocateControl } from "./MapControls";
 
 // FitBounds in a real lib/leaflet MapContainer: when the map moves on its
 // own, and when a deep link's view is left where the link put it.
@@ -175,5 +175,31 @@ describe("FitBounds", () => {
     update({ nodes: OWN });
     expect(moves()).toBe(1);
     expect(viewHeldFromHash(map)).toBe(true);
+  });
+});
+
+describe("LocateControl", () => {
+  const onLocate = vi.fn();
+  const at = (location: object | null, zoom: number) => (
+    <MapContainer center={[40, -100]} zoom={zoom}>
+      <Probe />
+      <LocateControl location={location} onLocate={onLocate} />
+    </MapContainer>
+  );
+
+  it("asks when pressed, and leaves the map alone until a location comes", () => {
+    render(at(null, 7));
+    fireEvent.click(screen.getByRole("button", { name: "Centre on my location" }));
+    settle();
+    expect(onLocate).toHaveBeenCalledTimes(1);
+    expect(where()).toEqual(LINKED);
+  });
+
+  it.each([[7, 9], [11, 11]])("from zoom %i, centres at zoom %i on the location to about a kilometre", (from, to) => {
+    const shown = render(at(null, from));
+    shown.rerender(at({ lat: 33.123456, lon: -84.987654 }, from));
+    settle();
+    expect(setView).toHaveBeenCalledWith([33.12, -84.99], to);
+    expect(map.getZoom()).toBe(to);
   });
 });

@@ -22,7 +22,9 @@ since ids differ between databases. A claim's owner travels as an address and
 is bound to the receiver's account at that address, made if missing, so the
 owner signing in there finds their nodes. Edits made on the receiver stand
 until production changes that row or the next full push: production wins, and
-nothing flows back.
+nothing flows back. A node whose active configuration a push replaces is
+registered with the running pipeline again (`_reload_pipeline`), so the map and
+the solver follow a receiver that moved without waiting for a restart.
 
 Sign-in sessions go the same way, owner as address, so a person signed in on
 production is signed in on a receiver by the same cookie: user_sessions holds
@@ -40,7 +42,9 @@ user_sessions. Not copied: node_tokens (credentials), node_claim_challenges
 third-party radars, and their secrets are encrypted under production's key),
 node_contacts (personal details beyond an owner's address) and
 retired_legacy_tokens (the JWT cookies from before sessions are signed with
-production's key, which no receiver holds).
+production's key, which no receiver holds). Nor is nodes.proved_key_fingerprint:
+a node registers with each server on its own, and production's row would
+overwrite the key it proved to a receiver.
 
 Columns are read from each side's own table metadata: the sender sends the
 columns it has, the receiver writes the ones it has, so two environments a
@@ -84,7 +88,7 @@ from config.constants import (
 )
 from core.nodes import Node, NodeClaim, NodeConfig, NodeEvent, NodeReport
 from core.users import UserSession
-from services import detection_mirror
+from services import detection_mirror, node_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -104,14 +108,15 @@ class Table:
     # bound to the receiver's account at that address.
     owned: bool = False
     # Columns kept off the wire: surrogate keys, which mean nothing in another
-    # database. A session's id is a uuid the account's session list names it
-    # by, so it travels, and a revocation on either side names the same one.
+    # database, and the key a node proved to this server alone. A session's id is
+    # a uuid the account's session list names it by, so it travels, and a
+    # revocation on either side names the same one.
     skipped: frozenset[str] = frozenset({"id"})
 
 
 # In foreign-key order: upserts run down this list and deletes up it.
 TABLES = (
-    Table("nodes", Node, ("node_id",)),
+    Table("nodes", Node, ("node_id",), skipped=frozenset({"proved_key_fingerprint"})),
     Table("node_configs", NodeConfig, ("node_id", "version")),
     Table("node_claims", NodeClaim, ("node_id",), owned=True),
     Table("node_reports", NodeReport, ("node_id",)),
@@ -469,7 +474,51 @@ async def apply(chunk: dict) -> dict:
     upserts = chunk.get("upserts") or {}
     owned = (row for table in TABLES if table.owned for row in upserts.get(table.name, []))
     owners = await _owners({row[_OWNER] for row in owned if row.get(_OWNER)})
-    return await asyncio.to_thread(_apply, chunk, owners)
+    result = await asyncio.to_thread(_apply, chunk, owners)
+    await _reload_pipeline(upserts)
+    return result
+
+
+async def _reload_pipeline(upserts: dict[str, list[dict]]) -> None:
+    """Hand the running pipeline the nodes this chunk wrote, where their configuration moved.
+
+    The write tells nobody. The pipeline reads the registry when the process
+    starts (services.node_pipeline.prime_pipeline) and after that only when a
+    node registers or replaces its configuration through this process's own
+    routes, which a mirrored node never does here. So a configuration
+    production replaced sat in this database unread: the map drew the receiver
+    at its old site, and the solver worked its detections against the old
+    tower and frequency, until the next restart.
+
+    Every node the chunk names in `nodes` or `node_configs` is offered, since
+    either row can be the one that moves the active configuration, and
+    reregister_changed registers only those the pipeline holds from the
+    registry under a configuration that is no longer the active one. A push
+    split across chunks therefore settles on its last: a node caught between a
+    superseded configuration and its replacement is named again by the chunk
+    that carries the rest.
+
+    Never fails the push. The rows are committed by now, and a refusal here
+    would have production resend them whole every minute for a fault a resend
+    cannot fix. What is left stale is logged, and the next push that names the
+    node tries again.
+    """
+    named = {row.get("node_id") for name in ("nodes", "node_configs") for row in upserts.get(name, [])}
+    named.discard(None)
+    if not named:
+        return
+    from core.users import async_session_maker
+
+    try:
+        async with async_session_maker() as session:
+            changed = await node_pipeline.reregister_changed(session, named)
+    except Exception:
+        logger.exception("registry mirror could not reload the pipeline for %s", ", ".join(sorted(named)))
+        return
+    if changed:
+        # WARNING for the reason prime_pipeline gives: this is the one line
+        # that says a node's geometry moved under the running process.
+        logger.warning("registry mirror reloaded the pipeline for %s", ", ".join(changed))
 
 
 def _apply(chunk: dict, owners: dict[str, str | None]) -> dict:

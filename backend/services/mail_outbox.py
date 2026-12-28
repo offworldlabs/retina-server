@@ -80,7 +80,17 @@ KIND_CLAIM = "claim"
 KIND_ADDRESS_CHANGE = "address_change"
 KIND_ADDRESS_NOTICE = "address_notice"
 KIND_ADDRESS_TAKEN = "address_taken"
-_KINDS = (KIND_SIGN_IN, KIND_CLAIM, KIND_ADDRESS_CHANGE, KIND_ADDRESS_NOTICE, KIND_ADDRESS_TAKEN)
+# The mail a node's verified owner gets when the node asks to register again and
+# is held until they allow it.
+KIND_REREGISTER_HELD = "reregister_held"
+_KINDS = (
+    KIND_SIGN_IN,
+    KIND_CLAIM,
+    KIND_ADDRESS_CHANGE,
+    KIND_ADDRESS_NOTICE,
+    KIND_ADDRESS_TAKEN,
+    KIND_REREGISTER_HELD,
+)
 
 #: Sends of one message before it settles as failed.
 MAX_ATTEMPTS = 8

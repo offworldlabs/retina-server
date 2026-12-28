@@ -13,14 +13,22 @@ logged, or put in an exception's message, and neither is its hash.
 A key is never deleted here. A revoked key keeps its row, and so does a key
 whose owner is not entitled: core/data_access.py refuses it.
 
+An account holds at most MAX_LIVE_KEYS keys that are not revoked. The limits a
+caller works under are counted by the account (core/data_access.py), so a key
+more is no allowance more; the bound is on the rows, and the caches keyed on
+them, that one account can make this server keep.
+
 Public:
 
 - KEY_NAME_MAX: the longest name a key may have.
+- MAX_LIVE_KEYS: the most keys an account holds at once, revoked ones aside.
+- KeyLimitReached: create_key's refusal of an account that holds that many.
 - KeyRecord: what checking a key needs of its row, the hash left out of its repr.
 - create_key(user_id, name, now=): a new key for the account; returns the row
   and the full key. ValueError for a name that is blank or longer than
-  KEY_NAME_MAX, LookupError for an id that names no account. Whether the
-  account may hold a key is the caller's check.
+  KEY_NAME_MAX, LookupError for an id that names no account, KeyLimitReached
+  for an account already holding MAX_LIVE_KEYS live keys. Whether the account
+  may hold a key at all is the caller's check.
 - list_keys(user_id): the account's keys, newest first, revoked ones included.
 - revoke_key(key_id, user_id=, now=): stamp the key revoked. With `user_id`,
   only a key of that account: another account's key is None, as an unknown id
@@ -46,26 +54,36 @@ import logging
 import re
 import secrets
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import literal_column, select, update
+from sqlalchemy import func, insert, literal, literal_column, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from core.api_access import ApiKey
+from core.timestamps import UTCDateTime
 from core.users import User, async_session_maker, parse_account_id
 
 logger = logging.getLogger(__name__)
 
 KEY_NAME_MAX = 100
+# Room for a key per script, machine and environment, and for the old and the
+# new to overlap while one is rotated.
+MAX_LIVE_KEYS = 20
 TOUCH_INTERVAL = timedelta(minutes=1)
 
 _KEY_SHAPE = re.compile(r"rtk_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 # Two keys drawing the same 8-hex prefix is about one in four billion a pair;
 # a few draws make a refusal for that reason all but impossible.
 _PREFIX_DRAWS = 5
+
+
+class KeyLimitReached(Exception):
+    """The account already holds MAX_LIVE_KEYS keys that are not revoked."""
 
 
 @dataclass(frozen=True)
@@ -138,15 +156,39 @@ async def create_key(user_id: str, name: str, *, now: datetime | None = None) ->
     account = parse_account_id(user_id)
     if account is None:
         raise LookupError(f"No account {user_id!r}")
+    owner = str(account)
+    live = (
+        select(func.count())
+        .select_from(ApiKey)
+        .where(ApiKey.user_id == owner, ApiKey.revoked_at.is_(None))
+        .scalar_subquery()
+    )
     for _ in range(_PREFIX_DRAWS):
-        prefix, secret = secrets.token_hex(4), secrets.token_urlsafe(32)
-        row = ApiKey(user_id=str(account), name=name, prefix=prefix, secret_hash=_digest(secret), created_at=now)
+        key_id, prefix, secret = str(uuid.uuid4()), secrets.token_hex(4), secrets.token_urlsafe(32)
         try:
             async with async_session_maker() as db:
                 async with db.begin():
                     if await db.get(User, account) is None:
                         raise LookupError(f"No account {user_id!r}")
-                    db.add(row)
+                    # One statement, so the count and the write cannot be split
+                    # by another create: of several at once at the bound, only
+                    # as many as there is room for write a row.
+                    written = await db.execute(
+                        insert(ApiKey).from_select(
+                            ["id", "user_id", "name", "prefix", "secret_hash", "created_at"],
+                            select(
+                                literal(key_id),
+                                literal(owner),
+                                literal(name),
+                                literal(prefix),
+                                literal(_digest(secret)),
+                                literal(now, UTCDateTime()),
+                            ).where(live < MAX_LIVE_KEYS),
+                        )
+                    )
+                    if cast(CursorResult, written).rowcount != 1:
+                        raise KeyLimitReached(f"Account {owner} holds {MAX_LIVE_KEYS} live keys")
+                    row = await db.get_one(ApiKey, key_id)
         except IntegrityError:
             # The prefix is taken, or the account went since the read above,
             # which the next draw's read reports.

@@ -1,7 +1,9 @@
+import L from "leaflet";
 import { useEffect, useRef } from "react";
 import { useMap, useMapEvents } from "../../lib/leaflet";
 import { buildViewportSnapshot, getFocus } from "./geo";
-import { holdViewForFit, releaseViewOnNavigation } from "./hashHold";
+import { holdViewForFit, releaseView, releaseViewOnNavigation } from "./hashHold";
+import { DEFAULT_VIEW } from "./openingView";
 import { isOwnerEntry } from "./nodeListing";
 import { clearWorldCopy, installWorldWrap, syncWorldCopy } from "./worldWrap";
 
@@ -12,9 +14,9 @@ import { clearWorldCopy, installWorldWrap, syncWorldCopy } from "./worldWrap";
  *   (b) an explicit `focusNonce` bump — the Toolbar "Fit" button and the
  *       owner-mode switch, both of which are a request about the viewport.
  *
- * `skipInitialFit` drops (a), for a map opened on a deep link whose hash names
- * the view: the first data would otherwise move the camera off the view the
- * link was sent for. It is read once, at mount, like the hash itself; a later
+ * `skipInitialFit` drops (a), for a map that opens on a view of its own: the
+ * public one, and one opened on a deep link whose hash names the view. The first
+ * data would otherwise move the camera off it. It is read once, at mount, like the hash itself; a later
  * change of the prop does nothing. (b) still fits.
  *
  * Everything else that re-runs this effect — a feed update, and above all a
@@ -75,14 +77,62 @@ export function MapClickClear({ onClear }) {
 
 export function ViewportTracker({ onChange }) {
   const map = useMapEvents({
-    moveend: () => onChange(buildViewportSnapshot(map.getBounds())),
-    zoomend: () => onChange(buildViewportSnapshot(map.getBounds())),
-    resize: () => onChange(buildViewportSnapshot(map.getBounds())),
+    moveend: () => onChange({ ...buildViewportSnapshot(map.getBounds()), zoom: map.getZoom() }),
+    zoomend: () => onChange({ ...buildViewportSnapshot(map.getBounds()), zoom: map.getZoom() }),
+    resize: () => onChange({ ...buildViewportSnapshot(map.getBounds()), zoom: map.getZoom() }),
   });
 
   useEffect(() => {
-    onChange(buildViewportSnapshot(map.getBounds()));
+    onChange({ ...buildViewportSnapshot(map.getBounds()), zoom: map.getZoom() });
   }, [map, onChange]);
+
+  return null;
+}
+
+const LOCATE_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M14 2 2 7l5.2 1.8L9 14z"/></svg>';
+
+/**
+ * The arrow button under the zoom buttons that asks for the visitor's
+ * location, and the move onto it once `location` arrives, whichever control
+ * asked.
+ *
+ * The map centres on the location rounded to a hundredth of a degree, about a
+ * kilometre: the centre goes into the URL hash, and a link copied from this
+ * view should not carry the visitor's address.
+ */
+export function LocateControl({ location, onLocate }) {
+  const map = useMap();
+  const onLocateRef = useRef(onLocate);
+  useEffect(() => { onLocateRef.current = onLocate; }, [onLocate]);
+
+  useEffect(() => {
+    const control = new L.Control({ position: "topleft" });
+    control.onAdd = () => {
+      const bar = L.DomUtil.create("div", "leaflet-bar leaflet-control map-locate");
+      const button = L.DomUtil.create("a", "", bar);
+      button.href = "#";
+      button.title = "Centre on my location";
+      button.setAttribute("role", "button");
+      button.setAttribute("aria-label", "Centre on my location");
+      button.innerHTML = LOCATE_ICON;
+      L.DomEvent.disableClickPropagation(bar);
+      L.DomEvent.on(button, "click", (e) => {
+        L.DomEvent.preventDefault(e);
+        onLocateRef.current();
+      });
+      return bar;
+    };
+    control.addTo(map);
+    return () => { control.remove(); };
+  }, [map]);
+
+  useEffect(() => {
+    if (!location) return;
+    releaseView(map);
+    const near = (deg) => Math.round(deg * 100) / 100;
+    map.setView([near(location.lat), near(location.lon)], Math.max(map.getZoom(), DEFAULT_VIEW.z));
+  }, [map, location]);
 
   return null;
 }

@@ -1,6 +1,7 @@
 """Tests for users.db daily backup to the object store + retention pruning."""
 
 import sqlite3
+import struct
 import tempfile
 import unittest
 import unittest.mock
@@ -85,6 +86,62 @@ class TestUsersBackup(_UsersBackupBase):
             self.assertEqual(rows, [("hello",)])
         finally:
             restored_path.unlink(missing_ok=True)
+
+    def test_the_uploaded_copy_carries_no_location_or_alert_and_the_live_db_keeps_them(self):
+        _make_bucket()
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+
+        from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertObject, AnomalyAlertSetting
+        from core.users import Base
+        from services.object_store import download_bytes
+        from services.tasks.users_backup import run_users_db_backup
+
+        fixed, live = (-41.2345, -132.4567), (-38.7654, -127.8912)
+        at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        user_id = "00000000-0000-4000-8000-000000000001"
+        # The live users.db runs in WAL mode (core/users.py).
+        conn = sqlite3.connect(str(self._db_path))
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+        engine = create_engine(f"sqlite:///{self._db_path}")
+        models = (AnomalyAlertSetting, AnomalyAlertLocation, AnomalyAlert, AnomalyAlertObject)
+        Base.metadata.create_all(engine, tables=[model.__table__ for model in models])
+        choice = {"enabled": True, "mode": "fixed", "max_distance_km": 12.5, "updated_at": at}
+        fix = {"accuracy_m": 10.0, "observed_at": at, "received_at": at}
+        sent = {
+            "object_id": "ab12cd",
+            "status": "sent",
+            "episode_started_at": at,
+            "created_at": at,
+            "first_t": at,
+            "last_t": at,
+        }
+        prediction = {"first_az_deg": 45.0, "first_el_deg": 30.0, "first_range_m": 5000.0, "path_json": "[]"}
+        with Session(engine) as db, db.begin():
+            db.add(AnomalyAlertSetting(user_id=user_id, fixed_lat=fixed[0], fixed_lon=fixed[1], **choice))
+            db.add(AnomalyAlertLocation(user_id=user_id, session_id="s1", lat=live[0], lon=live[1], **fix))
+            db.add(AnomalyAlert(id="alert-1", user_id=user_id, **sent, **prediction))
+        engine.dispose()
+
+        blob = download_bytes(run_users_db_backup()["uploaded"])
+        # A rollback-journal copy: no scrubbed write is left in a -wal file the upload would not carry.
+        self.assertEqual(blob[18:20], b"\x01\x01")
+
+        for value in (*fixed, *live):
+            self.assertNotIn(struct.pack(">d", value), blob)
+            self.assertNotIn(str(value).encode(), blob)
+        restored = Path(self._tmpdir.name) / "restored.db"
+        restored.write_bytes(blob)
+        read = (
+            "SELECT (SELECT count(*) FROM anomaly_alert_locations), (SELECT count(*) FROM anomaly_alerts),"
+            " enabled, mode, fixed_lat, fixed_lon, max_distance_km FROM anomaly_alert_settings"
+        )
+        for path, expected in ((restored, (0, 0, 0, "fixed", None, None)), (self._db_path, (1, 1, 1, "fixed", *fixed))):
+            conn = sqlite3.connect(str(path))
+            rows = conn.execute(read).fetchall()
+            conn.close()
+            self.assertEqual(rows, [(*expected, 12.5)])
 
     def test_retention_drops_old_backups(self):
         """Anything older than RETENTION_DAYS (counted from the date in the

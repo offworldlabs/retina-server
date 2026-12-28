@@ -139,6 +139,15 @@ function showMap(props: { feed?: "real" | "synthetic"; ownerView?: boolean } = {
   render(<MapThemeProvider><LiveAircraftMap {...props} /></MapThemeProvider>);
 }
 
+/** The public map opened, its first answers in, and Fit pressed: it stays where
+ *  it opens until asked. */
+async function showFitted() {
+  showMap();
+  await advance();
+  fireEvent.click(screen.getByRole("button", { name: /Fit/ }));
+  await advance();
+}
+
 /** The view the hash holds, as written. */
 function hashView() {
   const p = new URLSearchParams(window.location.hash.slice(1));
@@ -242,12 +251,11 @@ describe("the deep-link hash on a signed-in owner's map", () => {
 
   it.each([
     ["the link it was opened with", LINK, LINKED],
-    ["the view it opened on, with no link", "/map", { lat: "34.8500", lon: "-82.3900", z: "9" }],
-  ])("keeps %s when the first fit lands on the owner's private node", async (_, url, kept) => {
+    ["the view it opened on, with no link", "/map", { lat: "33.7500", lon: "-84.3900", z: "9" }],
+  ])("keeps %s when a fit lands on the owner's private node", async (_, url, kept) => {
     window.history.replaceState(null, "", url);
     onlyTheShed();
-    showMap();
-    await advance();
+    await showFitted();
 
     // The fit ran, onto the shed's true position, and the hash never had it.
     expect(centredOn(SHED_AT)).toBe(true);
@@ -258,8 +266,7 @@ describe("the deep-link hash on a signed-in owner's map", () => {
   it("holds the fit through a resize and a layer toggle, writes where the owner drags to, and holds an explicit Fit again", async () => {
     window.history.replaceState(null, "", LINK);
     onlyTheShed();
-    showMap();
-    await advance();
+    await showFitted();
     expect(centredOn(SHED_AT)).toBe(true);
     const fitted = mapView();
 
@@ -301,13 +308,12 @@ describe("the deep-link hash on a signed-in owner's map", () => {
   it.each([
     ["buttons", LINK, byButton, LINKED],
     ["keys", LINK, byKey, LINKED],
-    ["buttons", "/map", byButton, { lat: "34.8500", lon: "-82.3900", z: "9" }],
-    ["keys", "/map", byKey, { lat: "34.8500", lon: "-82.3900", z: "9" }],
+    ["buttons", "/map", byButton, { lat: "33.7500", lon: "-84.3900", z: "9" }],
+    ["keys", "/map", byKey, { lat: "33.7500", lon: "-84.3900", z: "9" }],
   ])("holds the fit through a zoom in and out with the +/- %s, which keep its centre, opened at %s", async (_, url, [zoomIn, zoomOut], kept) => {
     window.history.replaceState(null, "", url);
     onlyTheShed();
-    showMap();
-    await advance();
+    await showFitted();
     expect(centredOn(SHED_AT)).toBe(true);
     const fitted = mapView();
 
@@ -337,8 +343,7 @@ describe("the deep-link hash on a signed-in owner's map", () => {
   ])("writes where the owner pans the held fit to: %s", async (_, zoomFirst, pan) => {
     window.history.replaceState(null, "", LINK);
     onlyTheShed();
-    showMap();
-    await advance();
+    await showFitted();
     if (zoomFirst) {
       fireEvent.click(zoomButton("in"));
       await advance(1000);
@@ -356,8 +361,7 @@ describe("the deep-link hash on a signed-in owner's map", () => {
   it("holds every fit on the owner's nodes, before and after they pick My nodes only", async () => {
     window.history.replaceState(null, "", LINK);
     besideAnother();
-    showMap();
-    await advance();
+    await showFitted();
     // Somebody else's public node and the owner's two true ones, framed together.
     const all = mapView();
     expect(all.lat).not.toBe(LINKED.lat);
@@ -376,8 +380,7 @@ describe("the deep-link hash on a signed-in owner's map", () => {
   it("writes a later fit on aircraft, which holds nothing of the owner's", async () => {
     window.history.replaceState(null, "", LINK);
     onlyTheShed();
-    showMap();
-    await advance();
+    await showFitted();
     expect(hashView()).toEqual(LINKED);
 
     sendAircraft(50.5, 2.25);
@@ -393,8 +396,7 @@ describe("the deep-link hash on a signed-in owner's map", () => {
   it("writes the view Follow centres on an aircraft", async () => {
     window.history.replaceState(null, "", LINK);
     onlyTheShed();
-    showMap();
-    await advance();
+    await showFitted();
     expect(hashView()).toEqual(LINKED);
 
     sendAircraft(50.5, 2.25);
@@ -414,12 +416,11 @@ describe("the deep-link hash where no owner's node is on the map", () => {
   beforeEach(setUp);
   afterEach(tearDown);
 
-  it("writes the first fit for a visitor, as it always has", async () => {
+  it("writes a visitor's fit, as it always has", async () => {
     auth.current = { user: null, loading: false, syntheticFleet: false };
     besideAnother();
-    showMap();
-    await advance();
-    expect(mapView().lat).not.toBe("34.8500");
+    await showFitted();
+    expect(mapView().lat).not.toBe("33.7500");
     expect(hashView()).toEqual(mapView());
   });
 

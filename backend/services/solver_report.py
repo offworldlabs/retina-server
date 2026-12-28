@@ -6,6 +6,7 @@ funnel/error/ghost/consensus picture that ``/api/test/solver-stats`` and
 ``/api/test/mlat-history`` serve.  No routing lives here.
 """
 
+import math
 import time
 from collections.abc import Iterable
 from types import SimpleNamespace
@@ -501,6 +502,145 @@ def _consensus() -> dict:
     }
 
 
+def _percentiles(values: Iterable[float], points: tuple[int, ...]) -> dict | None:
+    """Nearest-rank percentiles of ``values``, keyed "p50" and so on; None
+    when there are none.
+
+    The textbook rank, ceil(q/100 * n): the smallest value with at least q %
+    of the sample at or below it, never interpolated.  Not _median_p90's rank,
+    which rounds the index down and so reads a small sample's tail low — and
+    the tail is what a gate is set from.
+    """
+    xs = sorted(values)
+    if not xs:
+        return None
+    return {f"p{q}": round(xs[max(0, math.ceil(q / 100.0 * len(xs)) - 1)], 2) for q in points}
+
+
+def _crosscheck_residuals(pairs: list[tuple[float, float]], points: tuple[int, ...]) -> dict:
+    """One population of per-node (delay, Doppler) residual magnitudes."""
+    return {
+        "nodes": len(pairs),
+        "delay_us": _percentiles((d for d, _ in pairs), points),
+        "doppler_hz": _percentiles((f for _, f in pairs), points),
+    }
+
+
+def _crosscheck(window_records: list[dict]) -> dict:
+    """The delay-and-Doppler cross-check (solver.py's _crosscheck_shadow).
+
+    ``since_boot`` are its counters, cumulative regardless of mode like the
+    consensus block's.  Everything under ``window`` is read off the history
+    records in the window that carry a crosscheck_meta, and is there to answer
+    the two questions shadow mode is run for:
+
+    ``vs_contamination`` — is its verdict right?  Over DARK records that
+    matched ground truth and so carry the foreign-node stamp
+    (solve_history._stamp_foreign_nodes): of the contaminated ones, how many
+    it would have solved without any of the foreign nodes (foreign_excluded)
+    or passed with one still in (foreign_kept); and of the clean ones, how
+    many it would have left alone (unchanged) or cost a node (node_dropped).
+    The two verdicts that agree on no set are counted on both sides and kept
+    apart, because they are not the same refusal: no_agreement says no three
+    nodes fit one aircraft, while uncorroborated says only that a two-node
+    candidate found too few supporters to be widened — it is still a
+    two-node candidate.  The stamp is a ground-footprint test, not an
+    identity, so this is the same approximation the contamination block
+    makes.
+
+    ``residuals`` — what should its gates be?  Each population is the
+    magnitude of a node's delay and Doppler residual against the position and
+    velocity the agreeing set fitted, whether or not that node made the set.
+    ``genuine`` and ``foreign`` split the stamped nodes of GT-matched dark
+    records, taken only where the agreeing set holds no foreign node, so the
+    reference is not itself contaminated: a gate has to sit above genuine's
+    tail and below foreign's low percentiles.  Ground truth exists for
+    simulated nodes only, so real receivers are read from ``adsb_real`` —
+    the contributing real-world nodes of ADS-B-lane records, the one
+    population whose node set something other than this stage vouches for —
+    with ``adsb_sim`` beside it to show how far the two worlds differ.
+    """
+    stage = [r for r in window_records if isinstance(r.get("crosscheck_meta"), dict)]
+    outcomes: dict[str, int] = {}
+    would_strip = would_adopt = 0
+    elapsed: list[float] = []
+    contaminated = {"records": 0, "foreign_excluded": 0, "foreign_kept": 0, "uncorroborated": 0, "no_agreement": 0}
+    clean = {"records": 0, "unchanged": 0, "node_dropped": 0, "uncorroborated": 0, "no_agreement": 0}
+    genuine: list[tuple[float, float]] = []
+    foreign: list[tuple[float, float]] = []
+    adsb_real: list[tuple[float, float]] = []
+    adsb_sim: list[tuple[float, float]] = []
+    for r in stage:
+        meta = r["crosscheck_meta"]
+        outcome = meta.get("outcome") or "unknown"
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        if meta.get("elapsed_ms") is not None:
+            elapsed.append(float(meta["elapsed_ms"]))
+        if outcome not in ("agreed", "pair_uncorroborated", "no_agreement"):
+            continue  # abstained or raised: no verdict to score
+        agreed = outcome == "agreed"
+        kept = set(meta.get("node_ids") or [])
+        if agreed:
+            would_strip += bool(meta.get("dropped_node_ids"))
+            would_adopt += bool(meta.get("adopted_node_ids"))
+        residuals = meta.get("node_residuals") or {}
+        lane = _record_lane(r)
+        if lane == "adsb":
+            for nid in r.get("contributing_node_ids") or []:
+                if nid in residuals:
+                    pair = (abs(residuals[nid][0]), abs(residuals[nid][1]))
+                    (adsb_sim if state.node_world(nid) == "sim" else adsb_real).append(pair)
+        stamp = r.get("foreign_node_ids")
+        if lane != "dark" or stamp is None:
+            continue
+        stamped_foreign = set(stamp)
+        side = contaminated if stamped_foreign else clean
+        side["records"] += 1
+        if not agreed:
+            side["uncorroborated" if outcome == "pair_uncorroborated" else "no_agreement"] += 1
+        elif stamped_foreign:
+            contaminated["foreign_kept" if kept & stamped_foreign else "foreign_excluded"] += 1
+        else:
+            clean["node_dropped" if meta.get("dropped_node_ids") else "unchanged"] += 1
+        if kept & stamped_foreign:
+            continue
+        judged = list(r.get("contributing_node_ids") or [])
+        judged += [nid for nid in (r.get("trimmed_node_ids") or []) if nid not in judged]
+        for nid in judged:
+            if nid in residuals:
+                pair = (abs(residuals[nid][0]), abs(residuals[nid][1]))
+                (foreign if nid in stamped_foreign else genuine).append(pair)
+    return {
+        "mode": solver_mod._CROSSCHECK_MODE,
+        "delay_gate_us": solver_mod._CROSSCHECK_DELAY_GATE_US,
+        "doppler_gate_hz": solver_mod._CROSSCHECK_DOPPLER_GATE_HZ,
+        "min_widen": solver_mod._CROSSCHECK_MIN_WIDEN,
+        "since_boot": {
+            "runs": state.solver_crosscheck_runs,
+            "agreed": state.solver_crosscheck_agreed,
+            "would_strip": state.solver_crosscheck_would_strip,
+            "would_adopt": state.solver_crosscheck_would_adopt,
+            "uncorroborated": state.solver_crosscheck_uncorroborated,
+            "no_agreement": state.solver_crosscheck_no_agreement,
+            "fallback": state.solver_crosscheck_fallback,
+        },
+        "window": {
+            "records": len(stage),
+            "outcomes": dict(sorted(outcomes.items())),
+            "would_strip": would_strip,
+            "would_adopt": would_adopt,
+            "elapsed_ms": _percentiles(elapsed, (50, 95)),
+            "vs_contamination": {"contaminated": contaminated, "clean": clean},
+            "residuals": {
+                "genuine": _crosscheck_residuals(genuine, (50, 90, 99)),
+                "foreign": _crosscheck_residuals(foreign, (10, 50)),
+                "adsb_real": _crosscheck_residuals(adsb_real, (50, 90, 99)),
+                "adsb_sim": _crosscheck_residuals(adsb_sim, (50, 90, 99)),
+            },
+        },
+    }
+
+
 def _claiming() -> dict:
     """Top-down claiming, since boot — same "cumulative regardless of mode"
     convention as consensus.  rounds/matched/conflicts/anchored_inputs/
@@ -990,7 +1130,8 @@ def _solver_window_stats(minutes: float) -> dict:
     """
     cutoff_ms = int((time.time() - minutes * 60.0) * 1000)
     merged = _merged_solve_history()
-    lane_split, dark_records, known_records = _split_lanes([r for r in merged if r["ts_ms"] >= cutoff_ms])
+    window_records = [r for r in merged if r["ts_ms"] >= cutoff_ms]
+    lane_split, dark_records, known_records = _split_lanes(window_records)
     published_records = [r for r in dark_records if r.get("outcome") == "published"]
     snap = _counter_snapshot()
 
@@ -1020,6 +1161,9 @@ def _solver_window_stats(minutes: float) -> dict:
         "resolve_skips": _resolve_skips(cutoff_ms, minutes, len(dark_records)),
         "ghosts": _ghosts(published_records),
         "consensus": _consensus(),
+        # Every lane of the regular pipeline, not the dark lane alone: the
+        # ADS-B lane's records are where a real receiver's residuals are read.
+        "crosscheck": _crosscheck(window_records),
         "claiming": _claiming(),
         "fov": _fov(),
         "known_lane": _known_lane(snap, known_records, minutes),

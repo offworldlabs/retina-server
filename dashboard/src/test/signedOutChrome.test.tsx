@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 
+import App from "../App";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import LoginPage from "../pages/LoginPage";
@@ -78,11 +79,13 @@ describe("the sidebar shown to a caller with no session", () => {
   });
 
   // Read off the guard's own list, so opening a route and making its entry
-  // live are the same edit.
+  // live are the same edit. The account deletion page is the one open route
+  // the nav leaves out: the app stores link to it.
   it("leaves every open route live, pointing at its own page", () => {
     renderSidebar();
     const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
-    for (const path of PUBLIC_PATHS) expect(hrefs).toContain(path);
+    for (const path of PUBLIC_PATHS.filter((p) => p !== "/delete-account")) expect(hrefs).toContain(path);
+    expect(hrefs).not.toContain("/delete-account");
     for (const label of ["Map", "Data Explorer", "Leaderboard", "Knowledge Base"]) {
       expect(screen.getByRole("link", { name: label })).not.toHaveClass("locked");
     }
@@ -257,5 +260,29 @@ describe("signing in from an open page and going through with it", () => {
   it("asks for a link back to the page the header's Sign in was on", async () => {
     const body = await requestFrom(<Header title="Leaderboard" />, "Sign in");
     expect(body).toEqual({ email: "ada@example.com", next: "/leaderboard" });
+  });
+});
+
+// The address the app stores give for deleting an account, so it has to open
+// for somebody who has no session and may no longer have the app.
+describe("the account deletion page, opened with no session", () => {
+  function Where() {
+    return <output aria-label="location">{useLocation().pathname}</output>;
+  }
+
+  it("shows the way to delete an account, through the account page, rather than the sign-in card", async () => {
+    stubMatchMedia();
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/delete-account"]}>
+          <App />
+          <Where />
+        </MemoryRouter>
+      </ThemeProvider>
+    );
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Delete your RETINA account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to your Account page" })).toHaveAttribute("href", "/account");
+    expect(screen.getByLabelText("location").textContent).toBe("/delete-account");
   });
 });

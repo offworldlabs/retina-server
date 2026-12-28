@@ -6,7 +6,7 @@ import NodeDetailPage from "../pages/user/NodeDetailPage";
 import { api } from "../api/client";
 import { POSITION_STATUS_EXPLANATION } from "../components/PositionStatusBadge";
 import stylesheet from "../pages/user/nodeDetail/nodeDetail.css?raw";
-import type { NodePerformance, OwnedNode, OwnerEvent, OwnerSummary } from "../types";
+import type { NodePerformance, OwnedNode, OwnerEvent, OwnerSummary, ReregistrationStatus } from "../types";
 import { ownedNode } from "./fixtures/ownedNode";
 import { declarations } from "./paletteTokens";
 
@@ -19,11 +19,15 @@ vi.mock("../api/client", () => ({
     myNodeAnalytics: vi.fn(),
     updateMyNode: vi.fn(),
     releaseNode: vi.fn(),
+    myNodeReregistration: vi.fn(),
+    allowMyNodeReregistration: vi.fn(),
+    cancelMyNodeReregistration: vi.fn(),
     myNodeReport: vi.fn(),
     myNodeConfigHistory: vi.fn(),
     myNodeEvents: vi.fn(),
     adminNodeRefs: vi.fn(),
     adminNodeClaim: vi.fn(),
+    adminNodeReregistration: vi.fn(),
   },
 }));
 vi.mock("recharts", async (importOriginal) => ({
@@ -133,6 +137,7 @@ beforeEach(() => {
   vi.mocked(api.myNodeReport).mockResolvedValue(null);
   vi.mocked(api.myNodeConfigHistory).mockResolvedValue({ versions: [] });
   vi.mocked(api.myNodeEvents).mockResolvedValue({ events: [] });
+  vi.mocked(api.myNodeReregistration).mockRejectedValue(new HttpError(404, "Not Found", { detail: "Node not found" }));
   // usePolling logs every failure it keeps; the tests below fail on purpose.
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -1008,5 +1013,102 @@ describe("another node's page when the data API is closed to the account", () =>
     expect(screen.getByRole("link", { name: "API access" })).toHaveAttribute("href", "/api-access");
     expect(screen.queryByText(/Could not load this node/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "What this node detects" })).not.toBeInTheDocument();
+  });
+});
+
+/** A node that was held when it tried to register again, and then allowed. */
+const HELD: ReregistrationStatus = { node_id: ID, held_at: 1_790_000_000, held_proof: "same_key", held_key: "key-shown", needs_proof: false, approval: null };
+const ALLOWED: ReregistrationStatus = {
+  ...HELD,
+  approval: { created_at: 1_790_000_100, expires_at: 1_790_086_500, granted_by: "owner", for_held: true },
+};
+
+describe("registering again, on the owner's page", () => {
+  it("lets the owner allow the node to register again", async () => {
+    own(mine());
+    vi.mocked(api.myNodeReregistration).mockResolvedValue(HELD);
+    vi.mocked(api.allowMyNodeReregistration).mockResolvedValue(ALLOWED);
+    renderPage();
+
+    expect(await screen.findByText(/This node tried to register again at/)).toBeInTheDocument();
+    expect(screen.getByText(/If you reflash this node, allow it here/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
+
+    expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel approval" })).toHaveFocus();
+    expect(api.allowMyNodeReregistration).toHaveBeenCalledWith(ID, "key-shown");
+  });
+
+  it("says whether the held attempt proved the node's key, and when its software has to be updated", async () => {
+    own(mine());
+    const update = "This node has to prove its key to register. Update its software first.";
+    for (const [held_proof, needs_proof, line, updates] of [
+      ["same_key", true, "It proved the key it registered with before.", false],
+      ["new_key", true, "It proved a new key, as after a reflash.", false],
+      ["none", false, "It did not prove its key, as with older node software.", false],
+      ["none", true, "It did not prove its key, as with older node software.", true],
+    ] as const) {
+      vi.mocked(api.myNodeReregistration).mockResolvedValue({ ...HELD, held_proof, needs_proof });
+      const { unmount } = renderPage();
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      expect(screen.queryByText(update) !== null).toBe(updates);
+      unmount();
+    }
+  });
+
+  it("offers to allow the held attempt where the approval is for an earlier one", async () => {
+    own(mine());
+    vi.mocked(api.myNodeReregistration).mockResolvedValue({ ...ALLOWED, approval: { ...ALLOWED.approval!, for_held: false } });
+    vi.mocked(api.allowMyNodeReregistration).mockResolvedValue(ALLOWED);
+    renderPage();
+
+    expect(await screen.findByText("The approval is for an earlier attempt, not this one.")).toBeInTheDocument();
+    const cancel = screen.getByRole("button", { name: "Cancel approval" });
+    fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
+    await waitFor(() => expect(cancel).toHaveFocus());
+    expect(api.allowMyNodeReregistration).toHaveBeenCalledWith(ID, "key-shown");
+  });
+
+  it("shows the attempt made since the page was loaded, and allows that one next", async () => {
+    const detail = "This node has tried to register again since the page was loaded.";
+    own(mine());
+    vi.mocked(api.myNodeReregistration)
+      .mockResolvedValueOnce(HELD)
+      .mockResolvedValue({ ...HELD, held_proof: "new_key", held_key: "key-since" });
+    vi.mocked(api.allowMyNodeReregistration)
+      .mockRejectedValueOnce(new HttpError(409, "Conflict", { detail }))
+      .mockResolvedValue(ALLOWED);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Allow re-registration" }));
+    expect(await screen.findByText("It proved a new key, as after a reflash.")).toBeInTheDocument();
+    expect(screen.getByRole("alert").textContent).toBe(detail);
+    expect(api.allowMyNodeReregistration).toHaveBeenLastCalledWith(ID, "key-shown");
+    fireEvent.click(screen.getByRole("button", { name: "Allow re-registration" }));
+    expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
+    expect(api.allowMyNodeReregistration).toHaveBeenLastCalledWith(ID, "key-since");
+  });
+
+  it("lets the owner cancel an approval", async () => {
+    own(mine());
+    vi.mocked(api.myNodeReregistration).mockResolvedValue(ALLOWED);
+    vi.mocked(api.cancelMyNodeReregistration).mockResolvedValue(HELD);
+    renderPage();
+
+    expect(await screen.findByText(/Re-registration allowed until/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel approval" }));
+
+    expect(await screen.findByRole("button", { name: "Allow re-registration" })).toBeInTheDocument();
+    expect(screen.queryByText(/Re-registration allowed until/)).not.toBeInTheDocument();
+    expect(api.cancelMyNodeReregistration).toHaveBeenCalledWith(ID);
+  });
+
+  it("shows nothing of it to a caller the server does not answer for", async () => {
+    own(mine());
+    renderPage();
+
+    await screen.findByRole("button", { name: /release this node/i });
+    await settle();
+    expect(api.myNodeReregistration).toHaveBeenCalledWith(ID);
+    expect(screen.queryByRole("heading", { name: "Registering again" })).not.toBeInTheDocument();
   });
 });

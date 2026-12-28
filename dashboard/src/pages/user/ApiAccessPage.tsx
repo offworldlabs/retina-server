@@ -345,7 +345,8 @@ function KeysCard({ entitled }: { entitled: boolean }) {
       <div className="card-body api-access-body">
         <p className="api-access-text">
           Send a key as the <code>x-apikey</code> header or as <code>Authorization: Bearer &lt;key&gt;</code>; websockets
-          take <code>?apikey=&lt;key&gt;</code>. A key works only while your access is active.
+          take <code>?apikey=&lt;key&gt;</code>. A key works only while your access is active. Your keys share your
+          limits: another key adds no allowance.
         </p>
         {error && !data ? (
           <Notice tone="error" onRetry={refresh}>

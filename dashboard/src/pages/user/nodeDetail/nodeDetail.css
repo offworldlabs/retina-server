@@ -119,3 +119,15 @@
     position: relative;
   }
 }
+
+/* ── Registering again ───────────────────────────────────────────────────── */
+
+/* The announced lines stay on the page while there are none, so that the first
+   one is read out. Empty, they take no room in the column. */
+.node-reregistration [role="status"]:empty {
+  margin-top: -12px;
+}
+
+.node-reregistration .notice {
+  margin-bottom: 0;
+}

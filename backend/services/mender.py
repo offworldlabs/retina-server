@@ -318,21 +318,14 @@ async def _compare_with_mirror(node_id: str, api: MenderDeviceRecord | None, ses
         )
 
 
-async def _lookup_api(node_id: str) -> MenderDeviceRecord | None:
-    """Resolve node_id against the live management API. None means Mender does not know it.
+async def _get_devices(per_page: int) -> httpx.Response:
+    """One page of the management API's device list, whatever its status.
 
-    The filtering is client side because deviceauth has no identity filter:
-    GET /devices declares status, id, page and per_page and ignores any other
-    query parameter rather than rejecting it, so a filter that looks right
-    returns the whole first page instead of nothing. The identity check before
-    the return is what makes that fail closed, and it is the part to keep
-    whatever the query becomes.
-
-    No status filter either, deliberately. Asking only for accepted devices
-    collapses "Mender has never heard of this board" and "this board is enrolled
-    and waiting to be accepted" into the same None, and those want different
-    operator actions. The wire cannot tell them apart (both are the shared 403),
-    but the log can, and during bring-up most of the fleet is pending.
+    Shared by registration's lookup and the scheduled token check
+    (services/tasks/mender_token_check.py), so the two cannot disagree about
+    which server, which token or which endpoint "Mender" means. Raises
+    MenderUnreachable when there is no answer at all; an answer of any status
+    is the caller's to read.
     """
     # Read per call, not at import: backend/main.py calls load_dotenv() after its
     # service imports, so a module-level read here would see an empty MENDER_PAT
@@ -352,8 +345,8 @@ async def _lookup_api(node_id: str) -> MenderDeviceRecord | None:
     headers = {"Authorization": f"Bearer {mender_pat}"}
     try:
         async with httpx.AsyncClient(base_url=mender_server, timeout=mender_timeout_s, transport=_transport) as client:
-            response = await client.get(
-                "/api/management/v2/devauth/devices", params={"per_page": _PER_PAGE}, headers=headers
+            return await client.get(
+                "/api/management/v2/devauth/devices", params={"per_page": per_page}, headers=headers
             )
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         # A malformed MENDER_SERVER does not necessarily raise httpx.HTTPError:
@@ -364,6 +357,35 @@ async def _lookup_api(node_id: str) -> MenderDeviceRecord | None:
         # anything HTTPError already covers, and must not escape as an
         # uncaught exception.
         raise MenderUnreachable(str(exc)) from exc
+
+
+async def token_status() -> int:
+    """The HTTP status Mender answers MENDER_PAT with, on the endpoint registration reads.
+
+    For the scheduled token check, which reads 401 and 403 as a token Mender no
+    longer takes. One device is asked for, since the answer is about the token
+    and not the fleet. Raises MenderUnreachable when there is no answer at all.
+    """
+    return (await _get_devices(1)).status_code
+
+
+async def _lookup_api(node_id: str) -> MenderDeviceRecord | None:
+    """Resolve node_id against the live management API. None means Mender does not know it.
+
+    The filtering is client side because deviceauth has no identity filter:
+    GET /devices declares status, id, page and per_page and ignores any other
+    query parameter rather than rejecting it, so a filter that looks right
+    returns the whole first page instead of nothing. The identity check before
+    the return is what makes that fail closed, and it is the part to keep
+    whatever the query becomes.
+
+    No status filter either, deliberately. Asking only for accepted devices
+    collapses "Mender has never heard of this board" and "this board is enrolled
+    and waiting to be accepted" into the same None, and those want different
+    operator actions. The wire cannot tell them apart (both are the shared 403),
+    but the log can, and during bring-up most of the fleet is pending.
+    """
+    response = await _get_devices(_PER_PAGE)
     if response.status_code != 200:
         # A 401 lands here too, per the module docstring: it blocks the whole fleet.
         raise MenderUnreachable(f"status {response.status_code}")

@@ -19,12 +19,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
-from core import sessions
+from core import sessions, state
 from core.auth import get_user_tenures
 from core.nodes import Node, NodeClaim, NodeConfig, NodeEvent, NodeReport
 from core.users import User, async_session_maker, get_or_create_magic_link_user
 from routes import registry_sync
-from services import registry_mirror
+from services import node_pipeline, node_registration, registry_mirror
 from tests.ownership_helpers import own_registered_node
 
 KEY = "receiver-key-for-the-registry-mirror"
@@ -417,6 +417,156 @@ async def test_a_push_that_lands_records_what_the_target_holds(node_session):
     assert len(seen) == 1, "nothing changed, so the second minute sends nothing"
     assert target.full_at == 100.0
     assert target.stats()["rows_held"] == sum(len(rows) for rows in registry.values())
+
+
+# ── The running pipeline ─────────────────────────────────────────────────────
+
+NODE = "ret1a2b3c4d"
+MOVED = dict(rx_lat=42.3152, rx_lon=-71.3353, fc_hz=195e6)
+
+
+async def _landed(node_session) -> registry_mirror.Target:
+    """Production's registry pushed in full and primed, as a receiver stands after a restart."""
+    target = _target()
+    registry = await registry_mirror.read_registry(node_session)
+    await _push(registry, target, full=True)
+    target.accepted = {n: {k: registry_mirror._digest(r) for k, r in rows.items()} for n, rows in registry.items()}
+    async with async_session_maker() as session:
+        await node_pipeline.prime_pipeline(session)
+    return target
+
+
+async def _replace_config(node_session, node_id: str, version: int, **kw) -> None:
+    """Production replaces a node's active configuration, as PUT /config does there."""
+    active = await node_session.scalar(
+        select(NodeConfig).where(NodeConfig.node_id == node_id, NodeConfig.superseded_at.is_(None))
+    )
+    active.superseded_at = T0 + timedelta(hours=1)
+    (await node_session.get(Node, node_id)).active_config_version = version
+    node_session.add(_config(node_id, version, **kw))
+    await node_session.commit()
+
+
+def _geometry(node_id: str = NODE) -> tuple:
+    config = state.connected_nodes[node_id]["config"]
+    return config["rx_lat"], config["rx_lon"], config["fc_hz"]
+
+
+async def test_a_configuration_production_replaced_reaches_the_running_pipeline(node_session):
+    await _seed_source(node_session)
+    target = await _landed(node_session)
+    # Built from the configuration primed above, as the node's first frame builds it.
+    state.node_pipelines[NODE] = object()
+    assert _geometry() == (34.79, -82.35, 599e6)
+
+    await _replace_config(node_session, NODE, 3, **MOVED)
+    await _push(await registry_mirror.read_registry(node_session), target, full=False)
+
+    assert _geometry() == (42.3152, -71.3353, 195e6)
+    assert NODE not in state.node_pipelines
+
+
+async def test_a_node_named_again_with_its_configuration_unchanged_keeps_its_pipeline(node_session):
+    await _seed_source(node_session)
+    target = await _landed(node_session)
+    built = state.node_pipelines[NODE] = object()
+    entry = state.connected_nodes[NODE]
+
+    # Production hearing from the node is all that moves its row, most minutes.
+    (await node_session.get(Node, NODE)).last_seen_at = T0 + timedelta(minutes=1)
+    await node_session.commit()
+    registry = await registry_mirror.read_registry(node_session)
+    landed = await _push(registry, target, full=False)
+    # And the six-hourly full push names every row there is.
+    await _push(registry, _target(), full=True)
+
+    assert landed["written"] == {"nodes": 1}
+    assert state.node_pipelines[NODE] is built
+    assert state.connected_nodes[NODE] is entry
+
+
+@pytest.mark.parametrize("peer", ["http-bulk", "http"])
+async def test_a_node_heard_from_another_way_keeps_the_configuration_it_declared(node_session, peer):
+    await _seed_source(node_session)
+    target = await _landed(node_session)
+    entry = {"config_hash": "declared", "config": {"rx_lat": 1.0}, "status": "active", "peer": peer}
+    with state.connected_nodes_lock:
+        state.connected_nodes[NODE] = entry
+
+    await _replace_config(node_session, NODE, 3, **MOVED)
+    await _push(await registry_mirror.read_registry(node_session), target, full=False)
+
+    assert state.connected_nodes[NODE] is entry
+    assert entry["config"] == {"rx_lat": 1.0}
+
+
+async def test_a_node_the_pipeline_does_not_hold_is_left_to_its_first_frame(node_session):
+    await _seed_source(node_session)
+
+    await _push(await registry_mirror.read_registry(node_session), _target(), full=True)
+
+    assert NODE not in state.connected_nodes
+
+
+async def test_a_node_production_blocked_is_not_registered_again(node_session):
+    await _seed_source(node_session)
+    target = await _landed(node_session)
+    entry = state.connected_nodes[NODE]
+
+    (await node_session.get(Node, NODE)).status = "blocked"
+    await _replace_config(node_session, NODE, 3, **MOVED)
+    await _push(await registry_mirror.read_registry(node_session), target, full=False)
+
+    assert state.connected_nodes[NODE] is entry
+    assert _geometry() == (34.79, -82.35, 599e6)
+
+
+async def test_a_reload_that_fails_leaves_the_push_landed(node_session, monkeypatch, caplog):
+    await _seed_source(node_session)
+    target = await _landed(node_session)
+
+    async def _refuse(session, node_ids):
+        raise RuntimeError("no session to read with")
+
+    monkeypatch.setattr(node_pipeline, "reregister_changed", _refuse)
+    await _replace_config(node_session, NODE, 3, **MOVED)
+    source = await registry_mirror.read_registry(node_session)
+    await _push(source, target, full=False)
+
+    assert await _receiver_registry() == source
+    assert f"could not reload the pipeline for {NODE}" in caplog.text
+
+
+async def test_a_node_that_cannot_be_registered_is_tried_again_and_holds_up_no_other(node_session, monkeypatch, caplog):
+    await _seed_source(node_session)
+    node_session.add(Node(node_id="retdeadbeef", node_ref="ndebbbbbbbb0002"))
+    await node_session.flush()
+    node_session.add(_config("retdeadbeef", 1))
+    await node_session.commit()
+    target = await _landed(node_session)
+    register = node_registration.register_node
+
+    async def _refuse_one(node_id, config):
+        if node_id == NODE:
+            raise RuntimeError("no overlap grid")
+        await register(node_id, config)
+
+    monkeypatch.setattr(node_registration, "register_node", _refuse_one)
+    for node_id in (NODE, "retdeadbeef"):
+        await _replace_config(node_session, node_id, 3, **MOVED)
+    registry = await registry_mirror.read_registry(node_session)
+    await _push(registry, target, full=False)
+
+    assert _geometry("retdeadbeef") == (42.3152, -71.3353, 195e6)
+    # Back as it stood, rather than a new hash over stores that never took it.
+    assert _geometry() == (34.79, -82.35, 599e6)
+    assert f"{NODE} could not be registered again" in caplog.text
+
+    # The fault clears, and the next push that names the node is enough.
+    monkeypatch.setattr(node_registration, "register_node", register)
+    await _push(registry, _target(), full=True)
+
+    assert _geometry() == (42.3152, -71.3353, 195e6)
 
 
 # ── The receiving route ──────────────────────────────────────────────────────

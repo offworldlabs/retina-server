@@ -103,13 +103,22 @@ describe("Open archive", () => {
 });
 
 describe("the first-data fit", () => {
-  it("gives way only to an archive link that names a centre", () => {
-    expect(skipInitialFit(true, { lat: 34.85, lon: -82.39 })).toBe(true);
-    expect(skipInitialFit(true, { lat: 0, lon: 0 })).toBe(true);
-    expect(skipInitialFit(true, { lat: 34.85 })).toBe(false);
-    expect(skipInitialFit(true, { lon: -82.39 })).toBe(false);
-    expect(skipInitialFit(true, {})).toBe(false);
-    expect(skipInitialFit(false, { lat: 34.85, lon: -82.39 })).toBe(false);
+  it("gives way off the public map only to an archive link that names a centre", () => {
+    expect(skipInitialFit("all", false, true, { lat: 34.85, lon: -82.39 })).toBe(true);
+    expect(skipInitialFit("all", false, true, { lat: 0, lon: 0 })).toBe(true);
+    expect(skipInitialFit("all", false, true, { lat: 34.85 })).toBe(false);
+    expect(skipInitialFit("all", false, true, { lon: -82.39 })).toBe(false);
+    expect(skipInitialFit("all", false, true, {})).toBe(false);
+    expect(skipInitialFit("all", false, false, { lat: 34.85, lon: -82.39 })).toBe(false);
+  });
+
+  it("is never made on the public map, which opens on a view of its own", () => {
+    expect(skipInitialFit("real", false, false, {})).toBe(true);
+    expect(skipInitialFit("real", false, true, {})).toBe(true);
+  });
+
+  it("is made when an owner switches to their own nodes", () => {
+    expect(skipInitialFit("real", true, false, { lat: 34.85, lon: -82.39 })).toBe(false);
   });
 });
 

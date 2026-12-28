@@ -8,6 +8,7 @@ import { RelativeTime } from "../../../components/RelativeTime";
 import { useFetch } from "../../../hooks/usePolling";
 import type { AdminClaim, AdminClaimChallenge } from "../../../types";
 import { DASH } from "../../../utils/format";
+import { ReregistrationCard } from "../../user/nodeDetail/ReregistrationCard";
 import { challengeExpired, claimBadge, describeChallenge } from "./claimState";
 import { OwnerReassignDialog, type OwnerChange, type OwnerDialogMode } from "./OwnerReassignDialog";
 import "./claims.css";
@@ -233,26 +234,32 @@ export default function ClaimCard({ name }: { name: string }) {
   }
 
   return (
-    <section ref={root} className="card admin-claim" aria-labelledby={headingId}>
-      <div className="card-header">
-        <h3 ref={heading} id={headingId} className="admin-claim-heading" tabIndex={-1}>
-          Claim
-        </h3>
-        {badge && <span className={`badge ${badge.tone}`}>{badge.label}</span>}
-      </div>
-      <div className="card-body card-stack">
-        {body}
-      </div>
-      {dialog && (
-        <OwnerReassignDialog
-          mode={dialog.mode}
-          nodeId={dialog.claim.node_id}
-          nodeName={name}
-          owner={dialog.claim.owner}
-          onClose={close}
-          onChanged={changed}
-        />
+    <>
+      <section ref={root} className="card admin-claim" aria-labelledby={headingId}>
+        <div className="card-header">
+          <h3 ref={heading} id={headingId} className="admin-claim-heading" tabIndex={-1}>
+            Claim
+          </h3>
+          {badge && <span className={`badge ${badge.tone}`}>{badge.label}</span>}
+        </div>
+        <div className="card-body card-stack">
+          {body}
+        </div>
+        {dialog && (
+          <OwnerReassignDialog
+            mode={dialog.mode}
+            nodeId={dialog.claim.node_id}
+            nodeName={name}
+            owner={dialog.claim.owner}
+            onClose={close}
+            onChanged={changed}
+          />
+        )}
+      </section>
+      {/* Keyed on the owner too: an owner's approval lapses when the node changes hands. */}
+      {claim && (
+        <ReregistrationCard key={`${claim.node_id}:${claim.owner?.user_id}`} nodeId={claim.node_id} surface="admin" />
       )}
-    </section>
+    </>
   );
 }

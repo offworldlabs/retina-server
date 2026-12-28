@@ -687,6 +687,24 @@ class TestApiKeyRoutes:
         assert refused.json() == {"detail": "API access is not active on this account, so it cannot create keys."}
         assert client.get("/api/auth/me/keys").json() == []
 
+    def test_an_account_at_its_bound_of_keys_makes_another_only_after_revoking_one(self, client, monkeypatch):
+        from services import entitlements
+        from services.api_keys import MAX_LIVE_KEYS
+
+        asyncio.run(entitlements.grant_customer(_signed_in_account(client, monkeypatch)))
+        made = [client.post("/api/auth/me/keys", json={"name": f"script {n}"}) for n in range(MAX_LIVE_KEYS)]
+        assert {response.status_code for response in made} == {201}
+
+        refused = client.post("/api/auth/me/keys", json={"name": "one more"})
+
+        assert (refused.status_code, refused.json()) == (
+            409,
+            {"detail": "This account already has 20 keys. Revoke one you no longer use to create another."},
+        )
+        assert len(client.get("/api/auth/me/keys").json()) == MAX_LIVE_KEYS
+        assert client.delete(f"/api/auth/me/keys/{made[0].json()['id']}").status_code == 200
+        assert client.post("/api/auth/me/keys", json={"name": "one more"}).status_code == 201
+
     def test_a_key_is_revoked_by_its_owner_and_not_by_another_account(self, client, monkeypatch):
         from services import entitlements
 

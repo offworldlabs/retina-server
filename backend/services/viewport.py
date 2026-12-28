@@ -5,6 +5,9 @@ box it shows, south, west, north and east in degrees (west > east crosses the
 antimeridian), and gets only the aircraft and detection arcs inside it. A box
 longer than MAP_VIEWPORT_MAX_KM on its long side is cut down around its centre
 first, and every frame says which box it was cut to and whether it had to be.
+Around a cut box the reader still gets a sample of the aircraft in the rest of
+the box it asked for, one per cell of a coarse grid, so a map zoomed out to the
+country shows some aircraft wherever there are any (_sample).
 
 An aircraft is inside when any point the map draws it at is: its ambiguity arc
 when that has two points or more, else its position, else the arc's one point
@@ -48,6 +51,13 @@ VIEWPORT_MESSAGE_MAX_BYTES = 1024
 # frame. The map names a box at most every 300 ms (VIEWPORT_SETTLE_MS in
 # dashboard/src/pages/map/hooks.ts), so this never holds it back.
 VIEWPORT_ANSWER_INTERVAL_S = 0.25
+# How many cells the long side of a box past the cap is divided into for the
+# sample outside the cut (_sample). On a map 1100 px wide a cell is about 70 px,
+# so the sampled icons stand apart.
+SAMPLE_CELLS = 16
+# The position sources the map draws no icon for (LiveAircraftMap.tsx). A cell's
+# sample is one of these only when the cell holds nothing else.
+_NO_ICON_SOURCES = frozenset({"single_node_ellipse_arc", "solver_single_node"})
 # The clock that interval is measured on.
 _clock = time.monotonic
 
@@ -128,14 +138,15 @@ def clip_bbox(box: BBox) -> tuple[BBox, bool]:
 
 
 class View(NamedTuple):
-    """A box as served: clipped to the cap, and whether it had to be."""
+    """A box as served: clipped to the cap, whether it had to be, and as asked."""
 
     box: BBox
     clipped: bool
+    asked: BBox
 
 
 def view_of(box: BBox) -> View:
-    return View(*clip_bbox(box))
+    return View(*clip_bbox(box), box)
 
 
 def viewport_from_message(text: str | None) -> BBox | None:
@@ -213,6 +224,40 @@ def _inside(box: BBox, points: tuple[tuple[float, float], ...]) -> bool:
     return False
 
 
+class _Entry(NamedTuple):
+    """One aircraft of a flush: its bytes, the points it is drawn at, and its
+    rank among the aircraft of a sampling cell, the least of which stands for it."""
+
+    raw: bytes
+    points: tuple[tuple[float, float], ...]
+    rank: tuple[bool, str]
+
+
+def _entry(ac: dict) -> _Entry:
+    # By hex after that, so a cell keeps its aircraft from one flush to the next.
+    rank = (ac.get("position_source") in _NO_ICON_SOURCES, str(ac.get("hex") or ""))
+    return _Entry(orjson.dumps(ac, option=_NUMPY), _aircraft_points(ac), rank)
+
+
+def _sample(asked: BBox, entries: list[_Entry]) -> list[_Entry]:
+    """At most one of ``entries`` per cell of a grid over ``asked``.
+
+    The grid is anchored to the globe rather than to the box, so a pan leaves
+    the cells, and the aircraft standing for them, where they were.
+    """
+    step = max(asked.north - asked.south, _lon_span(asked.west, asked.east)) / SAMPLE_CELLS
+    best: dict[tuple[int, int], _Entry] = {}
+    for entry in entries:
+        if not _inside(asked, entry.points):
+            continue
+        lat, lon = entry.points[len(entry.points) // 2]
+        cell = (math.floor(lat / step), math.floor(lon / step))
+        held = best.get(cell)
+        if held is None or entry.rank < held.rank:
+            best[cell] = entry
+    return list(best.values())
+
+
 class _Feed:
     """One flush's real-only feed, its entries serialised once beside their points."""
 
@@ -220,7 +265,7 @@ class _Feed:
         # The bytes state holds for this payload; see _latest().
         self.source = source
         self._now = orjson.dumps(payload.get("now", 0), option=_NUMPY)
-        self._aircraft = [(orjson.dumps(ac, option=_NUMPY), _aircraft_points(ac)) for ac in payload.get("aircraft", [])]
+        self._aircraft = [_entry(ac) for ac in payload.get("aircraft", [])]
         self._arcs = [(orjson.dumps(arc, option=_NUMPY), _arc_points(arc)) for arc in payload.get("detection_arcs", [])]
         rest = {key: value for key, value in payload.items() if key not in _CUT_KEYS}
         self._rest = b"," + orjson.dumps(rest, option=_NUMPY)[1:-1] if rest else b""
@@ -229,6 +274,7 @@ class _Feed:
     def frame(self, view: View, *, share: bool) -> str:
         """The frame for ``view``: the payload's keys in its order, the
         aircraft and arcs cut to the box and counted again, then ``viewport``.
+        A clipped view's aircraft are followed by the sample from around it.
 
         ``share`` keeps it for the other sockets with the same box this flush.
         Only the broadcast shares: a frame built for a new viewport message or
@@ -244,7 +290,10 @@ class _Feed:
 
     def _cut(self, view: View) -> str:
         box = view.box
-        aircraft = [raw for raw, points in self._aircraft if _inside(box, points)]
+        aircraft = [entry.raw for entry in self._aircraft if _inside(box, entry.points)]
+        if view.clipped:
+            outside = [entry for entry in self._aircraft if not _inside(box, entry.points)]
+            aircraft += [entry.raw for entry in _sample(view.asked, outside)]
         arcs = [raw for raw, points in self._arcs if _inside(box, points)]
         viewport = orjson.dumps({"bbox": [float(edge) for edge in box], "clipped": view.clipped})
         return b"".join(

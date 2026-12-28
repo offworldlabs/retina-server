@@ -13,6 +13,7 @@ import { NodeFigures, NoFiguresYet } from "./nodeDetail/NodeFigures";
 import { NodeHeading } from "./nodeDetail/NodeHeading";
 import { OwnershipCard, ReleasedCard, type Release } from "./nodeDetail/OwnershipCard";
 import { PositionWarning } from "./nodeDetail/PositionWarning";
+import { ReregistrationCard } from "./nodeDetail/ReregistrationCard";
 import { OwnerRfCard, PublicRfCard } from "./nodeDetail/RfConfigCard";
 import "./nodeDetail/nodeDetail.css";
 
@@ -112,6 +113,7 @@ function NodeDetail({ param }: { param: string }) {
           onGone={() => leave("gone")}
         />
         <NodeOwnerRecords nodeId={node.node_id} refreshKey={recordsKey} onGone={() => leave("gone")} />
+        <ReregistrationCard nodeId={node.node_id} surface="owner" />
       </>
     );
     ownership = <OwnershipCard node={node} nodeRef={param} onReleased={leave} />;

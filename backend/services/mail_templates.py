@@ -20,6 +20,7 @@ Nothing here reads the environment, so every mail renders anywhere.
 
 import html
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 
 @dataclass(frozen=True)
@@ -283,4 +284,23 @@ def address_taken(*, former: str | None = None) -> Rendered:
     ignore = "If this wasn't you, you may safely ignore this email."
     text = f"{asked}\n\n{refused}\n\n{ignore}"
     markup = _layout(title=subject, lead=asked, action=None, link=None, follow=refused, aside=ignore)
+    return Rendered(subject, text, markup)
+
+
+def reregister_held(name: str, held_at: datetime, link: str) -> Rendered:
+    """The mail to a node's owner when the node asks to register again and is
+    held until they allow it.
+
+    It gives the time of the attempt and links the node's page, and says that a
+    reader who did not reflash the node can leave things as they are.
+    """
+    subject = f"Your RETINA node {name} tried to register again"
+    when = held_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    told = f"Your RETINA node {name} tried to register again at {when}."
+    allow = "If you reflashed it, allow it to register again from its page"
+    ignore = "If you did not reflash the node, you can ignore this mail. Nothing changes unless you allow it."
+    text = f"{told}\n\n{allow}: {link}\n\n{ignore}"
+    markup = _layout(
+        title=subject, lead=told, action="Open the node's page", link=link, follow=f"{allow}.", aside=ignore
+    )
     return Rendered(subject, text, markup)

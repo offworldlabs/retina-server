@@ -152,6 +152,11 @@ ALLOWED_DIVERGENCE = (
         r"|TRACK_MAX_STALE_S|DARK_FOLLOW_MODE|DARK_FOLLOW_MIN_SOLVES"
         r"|TRACKER_PROCESS_NOISE_DOPPLER)$",
     ),
+    # The test droplet alone runs the solver's delay-and-Doppler cross-check,
+    # in shadow: it records a verdict per candidate and changes nothing that
+    # publishes, so the stage's gates can be set from that droplet's data.
+    # Production and staging leave it off.
+    ("test", r"^services\.server\.environment\.SOLVER_CROSSCHECK_MODE$"),
     # The test droplet mails only the addresses it lists and writes the rest to
     # its own log. It is the box that gets deployed to on a whim, from any
     # branch, and it holds real owners' addresses through the registry mirror,
@@ -165,6 +170,10 @@ ALLOWED_DIVERGENCE = (
     # known lane at its binding default: its fleet already relays that traffic
     # and polls the service from the same address. See docker-compose.prod.yml.
     ("test", r"^services\.server\.environment\.(ADSB_FALLBACK_ENABLED|KNOWN_LANE_MODE)$"),
+    # Production alone runs the scheduled MENDER_PAT check, being where real
+    # nodes register; staging and test set its interval to 0 to switch it off.
+    # See services/tasks/mender_token_check.py.
+    r"^services\.server\.environment\.MENDER_TOKEN_CHECK_INTERVAL_S$",
     # Compose records the file list it was assembled from.
     r"^name$",
     r"^services\.[^.]+\.(build|image)\.?.*labels.*$",

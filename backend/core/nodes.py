@@ -17,12 +17,14 @@ from sqlalchemy import (
     CheckConstraint,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     event,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -58,7 +60,12 @@ def _column_pair(name: str, first: str, second: str, doc: str) -> property:
 class Node(Base):
     """One radar node. `node_id` comes off the board and is what Mender knows it
     as; `node_ref` is the handle used anywhere public, so it can be rotated
-    without the board being reflashed."""
+    without the board being reflashed.
+
+    `proved_key_fingerprint` is the key the node proved at its last registration
+    with a signature, as services/registration_proof.py gives it. Null until it
+    first does, and a registration without a signature leaves it alone.
+    """
 
     __tablename__ = "nodes"
 
@@ -76,6 +83,7 @@ class Node(Base):
     publication_chosen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
     last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    proved_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class NodeConfig(Base):
@@ -363,6 +371,77 @@ class NodeToken(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     revoked_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class NodeReregisterApproval(Base):
+    """An owner's or an administrator's approval for a registered node to
+    register again (services/reregistration.py).
+
+    Good for one registration until `expires_at`. Registering with it sets
+    `used_at`; cancelling it, or a newer approval for the node, sets
+    `cancelled_at` and `cancelled_by`. Closed rows are kept as the record of who
+    allowed what, and `granted_by` is the granter's address for that record.
+
+    `granted_by_role` is 'owner' or 'admin'. An owner's approval counts only
+    while `granted_by_user_id` is still the node's verified owner, so one given
+    before the node changed hands counts for nobody after it.
+
+    `key_fingerprint` is the one key the approval is good for, the one the held
+    attempt had proved when it was given. Null when it had proved none: the
+    approval is then not tied to a key.
+
+    The partial unique index keeps at most one row per node with neither
+    `used_at` nor `cancelled_at` set. An expired row nobody closed is one of
+    them, so a new approval closes every such row of the node before it is
+    written.
+    """
+
+    __tablename__ = "node_reregister_approvals"
+    __table_args__ = (
+        CheckConstraint("granted_by_role IN ('owner', 'admin')", name="ck_node_reregister_approvals_role"),
+        Index(
+            "ux_node_reregister_approvals_open",
+            "node_id",
+            unique=True,
+            sqlite_where=text("used_at IS NULL AND cancelled_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[str] = mapped_column(String(32), ForeignKey("nodes.node_id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    granted_by_role: Mapped[str] = mapped_column(String(8))
+    # The account that gave an owner's approval, in node_claims.user_id's
+    # spelling; an administrator's account id when there is one.
+    granted_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    granted_by: Mapped[str] = mapped_column(String(255))
+    key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    cancelled_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class NodeReregisterHold(Base):
+    """A registered node's attempts to register again that waited for an
+    approval, one row per node.
+
+    `last_held_at` is when the attempt kept here was made: the latest since the
+    node last registered, except that one that proved no key does not replace
+    one that proved the key Mender accepts now. `proved_key_fingerprint` is the
+    key it proved, null for none. Registering clears both. A release from
+    before the key was recorded clears the time alone, and a key without a time
+    counts for nothing. `last_mailed_at` is when its owner was last mailed
+    about one; it outlives a registration, so the owner hears at most once per
+    interval (services/reregistration.py, MAIL_INTERVAL_S).
+    """
+
+    __tablename__ = "node_reregister_holds"
+
+    node_id: Mapped[str] = mapped_column(String(32), ForeignKey("nodes.node_id"), primary_key=True)
+    last_held_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    proved_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_mailed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class NodeReport(Base):

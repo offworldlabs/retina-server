@@ -158,6 +158,11 @@ for a minute (adsb.retina.fm has been seen serving another aircraft's cruise
 altitude in a low GA row). The synthetic nodes echo it like any other aircraft
 (delay/Doppler from its real kinematics), so the fleet flies real traffic.
 
+The fleet's client runs in its own process and is not metered by the server's
+limit on adsb-service; that limit leaves headroom below the service's 2 requests
+a second for it, and the server's `adsb_fallback` poller and the app's sky cache
+(see `pipeline.md`) draw on that one limit together.
+
 The feed owns these aircraft: no waypoints, no separation slowing, no
 lifetime, and they never count toward `min_aircraft` / `max_aircraft` —
 those, with `frac_dark`, keep governing the synthetic aircraft the world

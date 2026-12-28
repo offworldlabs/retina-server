@@ -12,14 +12,21 @@ dead token against, so the revocation is asserted through `bearer_node`, which
 is the predicate every authenticated endpoint resolves through anyway.
 """
 
+import base64
+import hashlib
+import json
 import logging
 import sqlite3
+import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import HTTPException
 from sqlalchemy import create_engine, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -28,10 +35,12 @@ from starlette.requests import Request
 
 from core import state
 from core.mender_mirror import SYNC_STATE_ID, MenderDevice, MenderSyncState
-from core.nodes import Node, NodeConfig, NodeToken
+from core.nodes import Node, NodeClaim, NodeConfig, NodeReregisterHold, NodeToken
+from core.users import User
 from routes import node_register
-from services import alerting, mender, node_auth, publication
+from services import alerting, mender, node_auth, publication, reregistration
 from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
+from tests.claim_mail_helpers import HOST_APP, Outbox, configure_mail
 
 NODE_ID = "ret1a2b3c4d"
 UNKNOWN_ID = "retdeadbeef"
@@ -136,6 +145,13 @@ def _no_ambient_mender_source(monkeypatch):
     reads MENDER_SOURCE per call, so an ambient value would switch the whole file."""
     monkeypatch.delenv("MENDER_SOURCE", raising=False)
     monkeypatch.delenv("MENDER_MIRROR_MAX_AGE_S", raising=False)
+
+
+@pytest.fixture
+def no_quiet_window(monkeypatch):
+    """REREGISTER_QUIET_S=0, so a node with no verified owner registers again at
+    once: for the tests of what registering again does rather than when it may."""
+    monkeypatch.setenv("REREGISTER_QUIET_S", "0")
 
 
 # ── The happy path ───────────────────────────────────────────────────────────
@@ -299,6 +315,7 @@ async def test_the_node_reaches_the_pipeline(node_client, accepted_in_mender, no
 # ── Refusals ─────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_every_refusal_class_shares_one_body(
     node_client, accepted_in_mender, unknown_in_mender, pending_in_mender, mender_down
 ):
@@ -392,6 +409,116 @@ def test_an_unknown_device_raises_no_alert(node_client, unknown_in_mender, alert
     assert alerts == []
 
 
+# ── Signed registrations ─────────────────────────────────────────────────────
+
+
+def _public_pem(key) -> str:
+    return key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _signed(key, body: bytes, node_id: str = NODE_ID, offset_s: int = 0) -> list[tuple[str, str]]:
+    """The two headers of a registration signed `offset_s` from now, with the
+    text spelled out as the contract gives it rather than taken from the server."""
+    timestamp = str(int(time.time()) + offset_s)
+    text = f"retina-node-registration-v1\n{node_id}\n{timestamp}\n{hashlib.sha256(body).hexdigest()}".encode()
+    if isinstance(key, rsa.RSAPrivateKey):
+        signature = key.sign(text, padding.PKCS1v15(), hashes.SHA256())
+    elif isinstance(key, ec.EllipticCurvePrivateKey):
+        signature = key.sign(text, ec.ECDSA(hashes.SHA256()))
+    else:
+        signature = key.sign(text)
+    encoded = base64.b64encode(signature).decode()
+    return [("Retina-Node-Timestamp", timestamp), ("Retina-Node-Signature", f"v1={encoded}")]
+
+
+def _send(client, body: bytes, headers: list[tuple[str, str]]) -> httpx.Response:
+    headers = [("Content-Type", "application/json"), *headers]
+    return client.post("/v1/nodes/register", content=body, headers=headers)
+
+
+def _register_signed(client, key) -> httpx.Response:
+    body = json.dumps(_body()).encode()
+    return _send(client, body, _signed(key, body))
+
+
+def _fingerprint(key) -> str:
+    return hashlib.sha256(key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+
+
+def test_a_registration_signed_with_any_supported_key_is_accepted_and_the_key_recorded(
+    node_client, accepted_in_mender, node_session
+):
+    """Over the bytes sent, which here are laid out as no serialiser of the
+    server's own would write them."""
+    keys = {
+        "ret1a2b3c4d": ed25519.Ed25519PrivateKey.generate(),
+        "ret9f8e7d6c": rsa.generate_private_key(65537, 2048),
+        "ret2b3c4d5e": ec.generate_private_key(ec.SECP256R1()),
+    }
+    for node_id, key in keys.items():
+        accepted_in_mender(node_id, _public_pem(key))
+        body = json.dumps(_body(node_id), indent=3, sort_keys=True).encode()
+
+        assert _send(node_client, body, _signed(key, body, node_id)).status_code == 200, type(key)
+
+    recorded = dict(_committed(node_session, "SELECT node_id, proved_key_fingerprint FROM nodes"))
+    assert recorded == {node_id: _fingerprint(key) for node_id, key in keys.items()}
+
+
+def test_a_signature_that_does_not_verify_is_refused_and_registers_nothing(
+    node_client, accepted_in_mender, node_session, alerts
+):
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    body = json.dumps(_body()).encode()
+    timestamp, signature = _signed(key, body)
+    name, value = signature
+    # Refused before the configuration is looked at, which would answer 400.
+    invalid = json.dumps(_body(config={})).encode()
+    cases = {
+        "another key": (invalid, _signed(ed25519.Ed25519PrivateKey.generate(), invalid)),
+        "body changed after signing": (body + b" ", [timestamp, signature]),
+        "no timestamp": (body, [signature]),
+        "no signature": (body, [timestamp]),
+        "repeated header": (body, [timestamp, signature, signature]),
+        "malformed base64": (body, [timestamp, (name, value + "*")]),
+        "unknown version": (body, [timestamp, (name, value.replace("v1=", "v2=", 1))]),
+    }
+    for case, (sent, headers) in cases.items():
+        registration_limiter.reset()
+        response = _send(node_client, sent, headers)
+        assert (response.status_code, response.json()) == (403, {"error": "forbidden"}), case
+
+    assert _committed(node_session, "SELECT node_id FROM nodes") == []
+    assert alerts == []
+
+
+def test_a_signature_is_good_within_ten_minutes_of_the_servers_clock(node_client, accepted_in_mender):
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    body = json.dumps(_body()).encode()
+
+    # A few seconds of room on the side the test's own running time eats into.
+    for offset_s, status in ((-601, 403), (610, 403), (-590, 200)):
+        assert _send(node_client, body, _signed(key, body, offset_s=offset_s)).status_code == status, offset_s
+
+
+def test_with_signatures_required_an_unsigned_new_node_is_refused_and_leaves_nothing(
+    node_client, accepted_in_mender, node_session, alerts, monkeypatch, caplog
+):
+    monkeypatch.setenv("NODE_REGISTER_PROOF_REQUIRED", "True")
+    accepted_in_mender(NODE_ID)
+
+    # Refused before the configuration is looked at, which would answer 400.
+    response = _register(node_client, config={})
+
+    assert (response.status_code, response.json()) == (403, {"error": "forbidden"})
+    assert _committed(node_session, "SELECT node_id FROM nodes") == []
+    assert alerts == []
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "routes.node_register"]
+    assert logged == [("WARNING", f"registration of {NODE_ID} refused: not signed, and a signature is required")]
+
+
 # ── The two orderings ────────────────────────────────────────────────────────
 
 
@@ -428,6 +555,7 @@ def test_an_over_long_unknown_config_key_is_still_a_400(node_client, accepted_in
     assert body["detail"] == "x" * 512
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_the_rate_limiter_fires_before_the_mender_call(node_client, accepted_in_mender, mender_down, alerts):
     """D26. An unauthenticated caller must not be able to drive traffic at the
     Mender tenant by looping on registration.
@@ -448,6 +576,7 @@ def test_the_rate_limiter_fires_before_the_mender_call(node_client, accepted_in_
     assert "mender_unreachable" not in [a[0] for a in alerts]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_the_limiter_is_keyed_per_node_id(node_client, accepted_in_mender):
     """One board in a retry loop must not lock the rest of the fleet out."""
     accepted_in_mender(NODE_ID)
@@ -474,6 +603,7 @@ def test_a_malformed_node_id_never_reaches_mender(node_client, mender_down, aler
 # ── Re-registration, the reflash path ────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_revokes_the_previous_token(node_client, accepted_in_mender, node_session, alerts):
     accepted_in_mender(NODE_ID)
     first = _register(node_client).json()["token"]
@@ -489,12 +619,11 @@ async def test_re_registration_revokes_the_previous_token(node_client, accepted_
         .one()
     )
     assert revoked.revoked_reason == "reflash"
-    # The alert is the whole of what makes a takeover visible, since this build
-    # cannot gate re-registration on an operator reactivation it has no way to
-    # trigger.
+    # Registering again is on the record, however it was allowed.
     assert [a[0] for a in alerts] == ["registration_held"]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_clears_the_previous_owners_contact(
     node_client, accepted_in_mender, node_session, alerts
 ):
@@ -514,6 +643,7 @@ async def test_re_registration_clears_the_previous_owners_contact(
     assert _committed(node_session, "SELECT count(*) FROM node_contacts") == [(0,)]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_the_hold_alert_fires_after_the_commit(node_client, accepted_in_mender, node_session, monkeypatch):
     """A rolled back registration must not alert about a revocation that did not
     happen, so the alert is asserted on what was committed when it fired rather
@@ -545,6 +675,7 @@ def test_a_first_registration_raises_no_hold(node_client, accepted_in_mender, al
     assert alerts == []
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 def test_re_registration_keeps_the_node_ref_and_returns_the_held_version(node_client, accepted_in_mender):
     """A board told its version is 1 when the server holds 2 gets a 409 on every
     frame afterwards, forever."""
@@ -559,6 +690,7 @@ def test_re_registration_keeps_the_node_ref_and_returns_the_held_version(node_cl
     assert first["node_ref"] == moved["node_ref"] == again["node_ref"]
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_a_blocked_board_re_registers_without_returning_to_the_pipeline(
     node_client, accepted_in_mender, node_session
 ):
@@ -582,6 +714,7 @@ async def test_a_blocked_board_re_registers_without_returning_to_the_pipeline(
     assert (await node_session.get(Node, NODE_ID)).status == "blocked"
 
 
+@pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_records_a_withdrawn_publication_choice(node_client, accepted_in_mender, node_session):
     """The agreement set is rewritten on every registration, so a board that
     comes back with a changed choice is not left carrying the old one."""
@@ -593,6 +726,211 @@ async def test_re_registration_records_a_withdrawn_publication_choice(node_clien
 
     node = await node_session.get(Node, NODE_ID)
     assert node.publication == "private"
+
+
+# ── Who may register again ───────────────────────────────────────────────────
+
+HELD = f"{NODE_ID} asked to register again; held until its owner or an administrator allows it"
+
+
+async def _give_verified_owner(session) -> str:
+    """Give NODE_ID an owner who confirmed the claim, committed, and return their account id."""
+    owner = User(email="owner@example.com")
+    session.add(owner)
+    await session.flush()
+    session.add(NodeClaim(node_id=NODE_ID, user_id=str(owner.id), email=owner.email, verified=True))
+    await session.commit()
+    return str(owner.id)
+
+
+async def test_a_live_node_with_a_verified_owner_is_held_and_its_owner_mailed_once(
+    node_client, accepted_in_mender, unknown_in_mender, node_session, alerts, monkeypatch, tmp_path
+):
+    """Nothing of the node's moves, the refusal is every refusal's, and two
+    attempts mail the owner once, with the node's page and nothing of the caller."""
+    configure_mail(monkeypatch, tmp_path)
+    outbox = Outbox(monkeypatch, node_session)
+    accepted_in_mender(NODE_ID)
+    first = _register(node_client).json()
+    contact = {"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": None}
+    node_client.put("/v1/nodes/contact", json=contact, headers={"Authorization": f"Bearer {first['token']}"})
+    await _give_verified_owner(node_session)
+    private = AGREEMENTS | {"publication": AGREEMENTS["publication"] | {"choice": "private"}}
+
+    held = [_register(node_client, agreements=private, config=dict(VALID_CONFIG, max_range_km=60.0)) for _ in range(2)]
+    unknown_in_mender(UNKNOWN_ID)
+    unknown = _register(node_client, UNKNOWN_ID)
+
+    assert [r.status_code for r in held] == [403, 403]
+    assert {r.content for r in held} == {unknown.content}
+    assert await _resolves(node_session, first["token"])
+    assert _committed(node_session, "SELECT publication, active_config_version FROM nodes") == [("public", 1)]
+    assert _committed(node_session, "SELECT count(*) FROM node_configs") == [(1,)]
+    assert _committed(node_session, "SELECT count(*) FROM node_contacts") == [(1,)]
+    assert alerts == [("registration_held", HELD, None)] * 2
+    [mailed] = await outbox.send()
+    assert mailed.to == "owner@example.com"
+    assert f"https://{HOST_APP}/nodes/{first['node_ref']}" in mailed.text
+    assert "testclient" not in mailed.text + mailed.html
+
+
+async def test_a_node_with_no_verified_owner_registers_again_once_silent(
+    node_client, accepted_in_mender, node_session, alerts, monkeypatch
+):
+    monkeypatch.setenv("REREGISTER_QUIET_S", "3600")
+    accepted_in_mender(NODE_ID)
+    _register(node_client)
+    two_hours_ago = datetime.now(UTC) - timedelta(hours=2)
+    node_session.add(Node(node_id=OTHER_ID, node_ref=node_auth.mint_node_ref(), last_seen_at=two_hours_ago))
+    await node_session.commit()
+
+    heard = _register(node_client)
+    accepted_in_mender(OTHER_ID)
+    silent = _register(node_client, OTHER_ID)
+
+    assert (heard.status_code, silent.status_code) == (403, 200)
+    assert [a[1] for a in alerts] == [HELD, f"{OTHER_ID} re-registered (quiet); previous token revoked"]
+
+
+def test_an_out_of_range_quiet_setting_falls_back_to_its_default(node_client, accepted_in_mender, monkeypatch):
+    monkeypatch.setenv("REREGISTER_QUIET_S", "99999999999")
+    accepted_in_mender(NODE_ID)
+    _register(node_client)
+
+    assert _register(node_client).status_code == 403
+
+
+async def test_an_approval_lets_one_registration_through(node_client, accepted_in_mender, node_session, alerts):
+    accepted_in_mender(NODE_ID)
+    first = _register(node_client).json()["token"]
+    owner = await _give_verified_owner(node_session)
+    await reregistration.allow(
+        node_session, NODE_ID, role="owner", user_id=owner, by="owner@example.com", now=datetime.now(UTC)
+    )
+    await node_session.commit()
+
+    allowed = _register(node_client)
+    again = _register(node_client)
+
+    assert (allowed.status_code, again.status_code) == (200, 403)
+    assert not await _resolves(node_session, first)
+    assert await _resolves(node_session, allowed.json()["token"])
+    assert [a[1] for a in alerts] == [f"{NODE_ID} re-registered (approval by owner); previous token revoked", HELD]
+
+
+async def test_an_expired_approval_lets_nothing_through(node_client, accepted_in_mender, node_session):
+    accepted_in_mender(NODE_ID)
+    token = _register(node_client).json()["token"]
+    await _give_verified_owner(node_session)
+    two_days_ago = datetime.now(UTC) - timedelta(days=2)
+    await reregistration.allow(
+        node_session, NODE_ID, role="admin", user_id=None, by="admin@example.com", now=two_days_ago
+    )
+    await node_session.commit()
+
+    assert _register(node_client).status_code == 403
+    assert await _resolves(node_session, token)
+
+
+async def test_a_node_that_has_proved_a_key_is_refused_unsigned_and_nobody_is_mailed(
+    node_client, accepted_in_mender, node_session, alerts, monkeypatch, tmp_path
+):
+    """An approval could not admit such an attempt, so its owner is not asked for one."""
+    configure_mail(monkeypatch, tmp_path)
+    outbox = Outbox(monkeypatch, node_session)
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    assert _register_signed(node_client, key).status_code == 200
+    await _give_verified_owner(node_session)
+
+    # Refused before the configuration is looked at, which would answer 400.
+    response = _register(node_client, config={})
+
+    assert (response.status_code, response.json()) == (403, {"error": "forbidden"})
+    assert alerts == [("registration_held", f"{NODE_ID} asked to register again without proving its key; held", None)]
+    assert _committed(node_session, "SELECT last_held_at IS NULL FROM node_reregister_holds") == [(0,)]
+    assert await outbox.rows() == []
+
+
+async def _allow_as_admin(session) -> None:
+    await reregistration.allow(
+        session, NODE_ID, role="admin", user_id=None, by="admin@example.com", now=datetime.now(UTC)
+    )
+    await session.commit()
+
+
+async def test_an_approval_given_after_a_signed_attempt_admits_only_its_key(
+    node_client, accepted_in_mender, node_session, monkeypatch
+):
+    """Nor does silence admit another while that approval is open."""
+    key, other = ed25519.Ed25519PrivateKey.generate(), ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    token = _register(node_client).json()["token"]
+    assert _register_signed(node_client, key).status_code == 403
+    await _allow_as_admin(node_session)
+    monkeypatch.setenv("REREGISTER_QUIET_S", "0")
+
+    unsigned = _register(node_client)
+    accepted_in_mender(NODE_ID, _public_pem(other))
+    another = _register_signed(node_client, other)
+
+    assert (unsigned.status_code, another.status_code) == (403, 403)
+    assert await _resolves(node_session, token)
+    assert _committed(node_session, "SELECT used_at, cancelled_at FROM node_reregister_approvals") == [(None, None)]
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    assert _register_signed(node_client, key).status_code == 200
+    assert _committed(node_session, "SELECT proved_key_fingerprint FROM nodes") == [(_fingerprint(key),)]
+
+
+async def test_an_unsigned_attempt_does_not_replace_a_held_signed_one(node_client, accepted_in_mender, node_session):
+    key = ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    _register(node_client)
+    held = [_register_signed(node_client, key).status_code, _register(node_client).status_code]
+    await _allow_as_admin(node_session)
+
+    unsigned = _register(node_client)
+    signed = _register_signed(node_client, key)
+
+    assert held == [403, 403]
+    assert (unsigned.status_code, signed.status_code) == (403, 200)
+
+
+async def test_an_unsigned_attempt_replaces_a_held_one_whose_key_is_no_longer_accepted(
+    node_client, accepted_in_mender, node_session
+):
+    key, since = ed25519.Ed25519PrivateKey.generate(), ed25519.Ed25519PrivateKey.generate()
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    _register(node_client)
+    signed = _register_signed(node_client, key)
+    accepted_in_mender(NODE_ID, _public_pem(since))
+
+    unsigned = _register(node_client)
+    await _allow_as_admin(node_session)
+
+    assert (signed.status_code, unsigned.status_code) == (403, 403)
+    assert _register(node_client).status_code == 200
+
+
+async def test_a_proved_key_with_no_held_attempt_beside_it_counts_for_nothing(
+    node_client, accepted_in_mender, node_session
+):
+    """An earlier release clears the attempt's time and leaves its key."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    leftover = update(NodeReregisterHold).values(last_held_at=None, proved_key_fingerprint=_fingerprint(key))
+    accepted_in_mender(NODE_ID, _public_pem(key))
+    _register(node_client)
+    _register(node_client)
+    await node_session.execute(leftover)
+    await node_session.commit()
+
+    assert _register(node_client).status_code == 403
+    held = "SELECT last_held_at IS NOT NULL, proved_key_fingerprint FROM node_reregister_holds"
+    assert _committed(node_session, held) == [(1, None)]
+
+    await node_session.execute(leftover)
+    await _allow_as_admin(node_session)
+    assert _register(node_client).status_code == 200
 
 
 class TestRegistrationPublicationCache:
@@ -629,6 +967,7 @@ class TestRegistrationPublicationCache:
 
     @pytest.mark.parametrize("old,new", [("public", "private"), ("private", "public")])
     @pytest.mark.parametrize("status", ["active", "blocked"])
+    @pytest.mark.usefixtures("no_quiet_window")
     async def test_reregistration_refreshes_changed_choice(
         self, node_client, accepted_in_mender, node_session, monkeypatch, old, new, status
     ):
@@ -930,6 +1269,7 @@ class TestMirrorSource:
         assert len({r.content for r in refusals}) == 1
         assert all(int(r.headers["retry-after"]) > 0 for r in refusals)
 
+    @pytest.mark.usefixtures("no_quiet_window")
     async def test_the_rate_limiter_fires_before_the_mirror_is_read(
         self, node_client, node_session, alerts, monkeypatch
     ):

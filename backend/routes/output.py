@@ -549,7 +549,7 @@ Response:
 
   <h3>Authentication and limits</h3>
   <div class="endpoint">
-    <p class="desc">Send the key as <code>x-apikey: &lt;key&gt;</code> or <code>Authorization: Bearer &lt;key&gt;</code>; websockets take <code>?apikey=&lt;key&gt;</code>. A signed-in entitled account's session cookie also works. Limits are per key, by tier: requests per minute and concurrent streams. A refusal is <code>{"detail": {"reason", "message"}}</code>:</p>
+    <p class="desc">Send the key as <code>x-apikey: &lt;key&gt;</code> or <code>Authorization: Bearer &lt;key&gt;</code>; websockets take <code>?apikey=&lt;key&gt;</code>. A signed-in entitled account's session cookie also works. Limits are per account, by tier, and shared by all of its keys: requests per minute and concurrent streams. A refusal is <code>{"detail": {"reason", "message"}}</code>:</p>
     <table class="field-table">
       <tr><th>Status</th><th>reason</th></tr>
       <tr><td>401</td><td><code>missing_credentials</code>, <code>invalid_key</code></td></tr>

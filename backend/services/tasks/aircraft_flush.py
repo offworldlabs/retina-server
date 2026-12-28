@@ -9,7 +9,7 @@ import orjson
 
 from config.constants import AIRCRAFT_FLUSH_INTERVAL_S
 from core import state
-from services import node_refs, owner_feed, viewport
+from services import anomaly_events, node_refs, owner_feed, viewport
 from services.frame_processor import build_combined_aircraft_json
 from services.publication import public_aircraft_payload, without_others_private_nodes
 from services.tasks.executor import task_executor
@@ -196,6 +196,10 @@ def _flush_once(aircraft_data: dict) -> tuple[dict, bytes]:
     state.latest_aircraft_json_bytes = orjson.dumps(public_out, option=orjson.OPT_SERIALIZE_NUMPY)
     state.latest_real_aircraft_json_bytes = real_bytes
     viewport.publish(real_out, real_bytes)
+    # From the published payloads, so a logged anomaly says no more than the
+    # feed it was flagged in (services/anomaly_events.py).
+    with state.anomaly_lock:
+        anomaly_events.record_feed_flags(public_out, real_out)
     return public_out, real_bytes
 
 

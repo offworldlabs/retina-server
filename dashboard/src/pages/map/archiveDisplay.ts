@@ -53,11 +53,19 @@ export function archiveEntryMs(nowMs: number): number {
 }
 
 /**
- * Whether the first-data fit gives way to the view in the hash: only for an
- * archive link that names a centre, which is the place a sighting was reported.
- * A live link keeps the fit it always had.
+ * Whether the first-data fit gives way to the view the map opened on: always on
+ * the public map (openingView.ts), and elsewhere for an archive link that names
+ * a centre, which is the place a sighting was reported. A live link to the
+ * other maps keeps the fit it always had, and so does an owner's switch to
+ * their own nodes, which asks to be shown them.
  */
-export function skipInitialFit(archive: boolean, hash: { lat?: number; lon?: number }): boolean {
+export function skipInitialFit(
+  mode: FeedMode,
+  ownerOnly: boolean,
+  archive: boolean,
+  hash: { lat?: number; lon?: number },
+): boolean {
+  if (mode === "real" && !ownerOnly) return true;
   return archive && hash.lat != null && hash.lon != null;
 }
 

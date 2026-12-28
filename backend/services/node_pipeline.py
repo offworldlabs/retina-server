@@ -8,6 +8,7 @@ does those three, so nothing downstream needs to know where the node came from.
 import hashlib
 import json
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -180,6 +181,64 @@ async def register_with_pipeline(session: AsyncSession, node: Node) -> None:
     node_registration.evict_pipeline(node.node_id)
     await node_registration.register_node(node.node_id, config)
     logger.info("node_api: registered %s with the pipeline", node.node_id)
+
+
+async def reregister_changed(session: AsyncSession, node_ids: Iterable[str]) -> list[str]:
+    """Register again each of `node_ids` whose active configuration the pipeline does not hold. Returns those ids.
+
+    For a registry write that did not come through this process's own routes,
+    which is the registry mirror's receiver (services/registry_mirror.py).
+    Registration and PUT /config call register_with_pipeline themselves; a row
+    written straight to the database tells nobody, and the pipeline keeps the
+    geometry it was primed with until the next restart. A receiver moved to a
+    new site and tower was solved against the old ones for as long as the
+    process ran.
+
+    Decided by the config hash, so naming a node whose configuration has not
+    moved costs two reads and evicts nothing. The mirror relies on that: it
+    names every node production has heard from, every minute.
+
+    Only an entry the registry itself made (peer "v1") is touched. A node that
+    reached this process another way declared its configuration over that
+    connection, and the bulk endpoint keeps the entries it made in step with
+    their sender (routes/radar.py). A node the pipeline does not hold is left
+    out too: its first frame registers it, and bringing back one an
+    administrator retired here (services/node_retirement.py) is a restart's
+    business, not a push's.
+
+    Active nodes only, as prime_pipeline: one retired or blocked since is left
+    where it is, retirement being an explicit operation. A node with no active
+    configuration is skipped. One whose registration fails is logged and its
+    entry put back as it stood, so the next call that names it tries again.
+    """
+    ids = sorted(set(node_ids))
+    if not ids:
+        return []
+    nodes = (await session.execute(select(Node).where(Node.node_id.in_(ids), Node.status == "active"))).scalars().all()
+    changed: list[str] = []
+    for node in nodes:
+        try:
+            declared = config_hash(await _pipeline_config(session, node.node_id))
+        except ValueError:
+            continue
+        with state.connected_nodes_lock:
+            known = state.connected_nodes.get(node.node_id)
+            stale = known is not None and known.get("peer") == "v1" and known.get("config_hash") != declared
+        if not stale:
+            continue
+        try:
+            await register_with_pipeline(session, node)
+        except Exception:
+            # register_with_pipeline writes the entry before it registers, so a
+            # failure after that would leave the new hash standing over stores
+            # that never took the new geometry, and no later call would see
+            # anything to do. The entry goes back as it stood.
+            with state.connected_nodes_lock:
+                state.connected_nodes[node.node_id] = known
+            logger.exception("node_api: %s could not be registered again after its configuration changed", node.node_id)
+            continue
+        changed.append(node.node_id)
+    return changed
 
 
 def mark_heard(node_id: str, at: datetime) -> None:

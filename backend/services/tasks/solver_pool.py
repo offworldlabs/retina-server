@@ -174,6 +174,13 @@ def _pool_select_consensus(s_in, node_cfgs):
     return _pool_call(select_consensus, s_in, node_cfgs)
 
 
+def _pool_select_crosscheck(s_in, node_cfgs, pool_node_ids, delay_gate_us, doppler_gate_hz, min_widen):
+    """select_crosscheck via the process pool (inline when no pool exists)."""
+    from retina_geolocator.crosscheck import select_crosscheck
+
+    return _pool_call(select_crosscheck, s_in, node_cfgs, pool_node_ids, delay_gate_us, doppler_gate_hz, min_widen)
+
+
 def start_pool() -> bool:
     """Create the pool if it is enabled and absent, then prewarm its children.
 
