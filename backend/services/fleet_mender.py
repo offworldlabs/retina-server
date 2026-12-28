@@ -12,6 +12,7 @@ from typing import Annotated, Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.fleet_mender import FleetMenderDevice
@@ -152,8 +153,9 @@ async def store(session: AsyncSession, document: Any, now: datetime) -> dict[str
 
     Returns ``{"stored", "unchanged", "rejected": [{"index", "mender_device_id",
     "reason"}]}``: unchanged are the devices the server already holds a later
-    reading of. Raises ValueError for a batch that is not one, with nothing
-    stored.
+    reading of. Raises ValueError for a batch that is not one, or one that
+    collided with another request storing the same new device, with nothing
+    stored either way.
     """
     try:
         envelope = _Envelope.model_validate(document)
@@ -208,6 +210,18 @@ async def store(session: AsyncSession, document: Any, now: datetime) -> dict[str
         row.reported_at = now
         row.source = envelope.source
         stored += 1
+    try:
+        # Written here, not left to the caller's commit, so that a batch which
+        # cannot be stored fails as one, before the caller does anything else
+        # on the strength of it.
+        await session.flush()
+    except IntegrityError as error:
+        # Two requests carrying the same new device at the same moment: each
+        # read before the other wrote, and the second insert is refused.
+        await session.rollback()
+        raise ValueError(
+            "another request stored some of these devices at the same moment: send the batch again"
+        ) from error
     return {"stored": stored, "unchanged": unchanged, "rejected": rejected}
 
 

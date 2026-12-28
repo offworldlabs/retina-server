@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import runtime_config, users
 from core.fleet_mender import FleetMenderDevice
@@ -220,6 +221,38 @@ class TestStore:
         with pytest.raises(ValueError, match=reason):
             store(document)
         assert list(rows()) == [A]
+
+
+class TestTwoRequestsAtOnce:
+    """Two batches carrying the same new device, each read before the other wrote."""
+
+    @staticmethod
+    def _as_if_read_before_the_other_wrote(monkeypatch):
+        """The device is stored; the next read for it comes back as it would
+        have a moment before that."""
+        store(batch(device(A, os_version="theirs")))
+
+        async def saw_nothing(self, *args, **kwargs):
+            return iter(())
+
+        monkeypatch.setattr(AsyncSession, "scalars", saw_nothing)
+
+    def test_the_second_is_refused_whole_and_asked_to_send_again(self, monkeypatch):
+        self._as_if_read_before_the_other_wrote(monkeypatch)
+        with pytest.raises(ValueError, match="send the batch again"):
+            store(batch(device(A, os_version="ours"), device(B)))
+        monkeypatch.undo()
+        held = rows()
+        assert list(held) == [A] and held[A].os_version == "theirs"
+
+    def test_it_is_a_422_at_the_token_route_and_not_an_error(self, client, monkeypatch):
+        monkeypatch.setenv("FLEET_MENDER_TOKEN", TOKEN)
+        self._as_if_read_before_the_other_wrote(monkeypatch)
+        refused = client.post(
+            fleet_mender_sync.BATCH_PATH, json=batch(device(A)), headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+        assert refused.status_code == 422
+        assert "send the batch again" in refused.json()["detail"]
 
 
 class TestPage:

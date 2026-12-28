@@ -79,6 +79,10 @@ interface Column {
   labelFor?: (units: Units) => string;
   /** What the column sorts on; null sorts last either way. */
   value: (row: FleetDataRow) => SortValue;
+  /** Whether the cell has nothing to show, where that is not simply the sort
+   *  value being null: a cell that draws from more than one field. A blank
+   *  cell waiting on Mender is drawn fainter. */
+  blank?: (row: FleetDataRow) => boolean;
   render: (row: FleetDataRow, units: Units) => ReactNode;
   /** Numbers and dates sit centred, as in the workbook; text sits left. */
   align?: "left";
@@ -618,12 +622,13 @@ const COLUMNS: readonly Column[] = [
     source: "mender",
     align: "left",
     value: (r) => r.lastUpdateAt,
+    blank: (r) => r.lastUpdate === null && r.lastUpdateStatus === null && r.lastUpdateAt === null,
     render: (r) =>
-      r.lastUpdate === null ? (
+      r.lastUpdate === null && r.lastUpdateStatus === null && r.lastUpdateAt === null ? (
         DASH
       ) : (
         <div className="fleet-data-who">
-          {sourced(r.lastUpdate, r.lastUpdateSource)}
+          {r.lastUpdate === null ? <span>{DASH}</span> : sourced(r.lastUpdate, r.lastUpdateSource)}
           <span className="fleet-data-sub" data-result={r.lastUpdateStatus ?? undefined}>
             {[r.lastUpdateStatus, r.lastUpdateAt === null ? null : new Date(r.lastUpdateAt * 1000).toISOString().slice(0, 10)]
               .filter(Boolean)
@@ -633,7 +638,8 @@ const COLUMNS: readonly Column[] = [
       ),
     help: {
       text: "The last update Mender sent the node, how it ended and when. Sorts by the date.",
-      options: DOT_HELP,
+      // Only Mender knows a node's updates, so there is no yellow here.
+      options: [DOT_HELP[0], DOT_HELP[2]],
     },
   },
   {
@@ -674,6 +680,7 @@ const COLUMNS: readonly Column[] = [
     group: "Software",
     source: "mender",
     value: (r) => r.updatePollS,
+    blank: (r) => r.updatePollS === null && r.inventoryPollS === null,
     render: (r) =>
       r.updatePollS === null && r.inventoryPollS === null ? (
         DASH
@@ -1672,7 +1679,8 @@ export default function FleetDataPage() {
                           key={c.id}
                           className={cellClass(c)}
                           data-source={
-                            (c.source === "mender" || c.source === "pending") && c.value(row) === null
+                            (c.source === "mender" || c.source === "pending") &&
+                            (c.blank ? c.blank(row) : c.value(row) === null)
                               ? c.source
                               : undefined
                           }

@@ -718,6 +718,50 @@ describe("the Fleet Data page", () => {
     expect(dotOf("v0.18.0").getAttribute("data-from")).toBe("node");
   });
 
+  it("greys a Mender cell only when it has nothing to show, whichever of its fields that is", async () => {
+    // Each of these two cells draws from more than one field, and sorts by one.
+    vi.mocked(api.adminFleetMender).mockResolvedValue({
+      total: 2,
+      devices: [
+        // An inventory interval and no update interval; an update with a result and no artifact or date.
+        mender("ret1111", {
+          update_poll_s: null,
+          last_deployment_artifact: null,
+          last_deployment_at: null,
+          last_deployment_status: "failure",
+        }),
+        // Neither interval, and no update at all.
+        mender("ret2222", {
+          update_poll_s: null,
+          inventory_poll_s: null,
+          last_deployment_artifact: null,
+          last_deployment_at: null,
+          last_deployment_status: null,
+        }),
+      ],
+    });
+    await open();
+    const cell = (node: string, shown: string) =>
+      within(screen.getByText(node).closest("tr")!).getByText(shown, { exact: false }).closest("td")!;
+    expect(cell("ret1111", "10 min").hasAttribute("data-source")).toBe(false);
+    expect(cell("ret1111", "failure").hasAttribute("data-source")).toBe(false);
+    const empty = screen.getByText("ret2222").closest("tr")!;
+    const headers = [...document.querySelectorAll("thead tr:last-child th")].map((th) => th.textContent ?? "");
+    for (const name of ["Last Update", "Mender Polling"]) {
+      const td = empty.children[headers.findIndex((h) => h.includes(name))]!;
+      expect(td.getAttribute("data-source")).toBe("mender");
+    }
+  });
+
+  it("explains only the dots a column can show", async () => {
+    await open();
+    fireEvent.mouseEnter(screen.getByRole("button", { name: /^About Last Update/ }));
+    const about = screen.getByRole("tooltip").textContent;
+    expect(about).toContain("Green dot");
+    expect(about).toContain("Orange dot");
+    expect(about).not.toContain("Yellow dot");
+  });
+
   it("reads Mender's devices a page at a time until it has them all", async () => {
     vi.mocked(api.adminFleetMender)
       .mockResolvedValueOnce({ total: 3, devices: [mender("ret1111"), mender("ret2222")] })
