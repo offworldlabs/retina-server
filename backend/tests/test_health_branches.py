@@ -17,6 +17,8 @@ import time
 from collections import deque
 
 import orjson
+import pytest
+from fastapi.testclient import TestClient
 
 from core import state
 from services import health
@@ -30,6 +32,14 @@ def _assert_degraded(r):
 
 
 class TestHealthDegradedBranches:
+    @pytest.fixture
+    def client(self):
+        """A client without the lifespan, whose background tasks would rewrite
+        what a test sets here if it were held up before its request."""
+        from main import app
+
+        return TestClient(app, raise_server_exceptions=False)
+
     def test_coverage_rebuild_backlog(self, client, monkeypatch):
         """A budgeted rebuild falling behind is a warning, not a stale task.
 
