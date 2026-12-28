@@ -104,18 +104,27 @@ describe("how a day reads against its issues", () => {
   it("is grey only once every issue of Low or above is marked known", () => {
     expect(at([{ ...tuning, known: true }], "ok")).toBe("expected");
     expect(at([{ ...tuning, known: true }, { ...tuning, id: "e", issue: "Other" }], "issue")).toBe("low");
-    expect(at([{ ...tuning, severity: "Info", known: true }], "issue")).toBe("medium");
+  });
+
+  it("leaves a day up as it is for an Info issue, marked known or not", () => {
+    const info = { ...tuning, severity: "Info", known: true };
+    expect(at([info], "ok")).toBe("ok");
+    expect(at([info], "issue")).toBe("medium");
+    expect(at([info, { ...tuning, id: "e", issue: "Other" }], "ok")).toBe("low");
   });
 
   it("reads a day recorded with an issue as medium when none covers it", () => {
     expect(at([], "issue")).toBe("medium");
   });
 
-  it("is grey on a day down with a known issue about the node being off, whatever its severity", () => {
+  it("is grey on a day down with a known issue, whatever it is called or rated", () => {
     expect(at([known], "down")).toBe("expected");
     expect(at([{ ...known, severity: "Info" }], "down")).toBe("expected");
+    expect(at([{ ...known, issue: "Tracker: no tracks", severity: "Info" }], "down")).toBe("expected");
     expect(at([offline], "down")).toBe("down");
-    expect(at([{ ...known, issue: "No name tag" }], "down")).toBe("down");
+    expect(at([], "down")).toBe("down");
+    // Not from before the marked issue began.
+    expect(at([{ ...known, issue: "Tracker: no tracks", severity: "Info" }], "down", "2026-11-19")).toBe("down");
   });
 
   it("stays down while another issue of Low or above is not known", () => {
@@ -325,10 +334,40 @@ describe("the Fleet Issues page", () => {
     open();
     await screen.findByText("Tracker: no data");
     const headers = screen.getAllByRole("columnheader").map((th) => th.textContent);
-    expect(headers.indexOf("Contact")).toBe(headers.findIndex((h) => h?.startsWith("Owner")) + 1);
+    expect(headers.indexOf("Contact Email/DiscordAccount")).toBe(headers.findIndex((h) => h?.startsWith("Owner")) + 1);
     const contacts = Array.from(document.querySelectorAll("td.fleet-issues-contact")).map((td) => td.textContent);
-    expect(contacts).toContain("ada@example.com");
+    expect(contacts.some((text) => text?.startsWith("ada@example.com"))).toBe(true);
     expect(contacts).toContain("—");
+  });
+
+  it("breaks a long contact inside its own column and puts the account under it", async () => {
+    vi.mocked(api.adminFleet).mockResolvedValue({
+      ...FLEET,
+      rows: FLEET.rows.map((row) => ({ ...row, claim_email: "owner@example.com" })),
+    } as AdminFleet);
+    open();
+    await screen.findByText("Tracker: no data");
+    const cell = Array.from(document.querySelectorAll("td.fleet-issues-contact")).find((td) =>
+      td.textContent?.startsWith("ada@example.com"),
+    )!;
+    expect(cell.querySelector(".fleet-issues-sub")?.textContent).toBe("owner@example.com");
+    expect(cell.getAttribute("title")).toBe("ada@example.com\nowner@example.com");
+  });
+
+  it("opens Fleet Data on the one system from its owner and name", async () => {
+    open();
+    await screen.findByText("Tracker: no data");
+    expect(screen.getByRole("link", { name: "Fleet Data for Ada" }).getAttribute("href")).toBe("/fleet-data?q=ret1111");
+  });
+
+  it("leaves an empty follow-up blank, and still opens it to write one", async () => {
+    open();
+    await screen.findByText("Tracker: no data");
+    expect(screen.queryByText("Add a follow-up")).toBeNull();
+    const blank = screen.getByRole("button", { name: "Edit the follow-up on Tracker: no data" });
+    expect(blank.textContent).toBe("");
+    fireEvent.click(blank);
+    expect(screen.getByLabelText("Follow-up on Tracker: no data")).toBeTruthy();
   });
 
   it("asks only for who each node is, not for its figures", async () => {

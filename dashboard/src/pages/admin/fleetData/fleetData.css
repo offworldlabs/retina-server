@@ -676,3 +676,26 @@ th[aria-sort] .fleet-data-sort {
   right: 4px;
   z-index: 1;
 }
+
+/* A Mender status, in the severities' colours: green for the one expected,
+   yellow for a device on its way in, orange for one Mender will not trust,
+   red for one turned away or gone, and grey for a retired node's leaving. */
+.fleet-data-mender[data-tone="ok"] {
+  color: var(--success);
+}
+
+.fleet-data-mender[data-tone="low"] {
+  color: color-mix(in srgb, var(--warning), yellow);
+}
+
+.fleet-data-mender[data-tone="medium"] {
+  color: color-mix(in srgb, var(--warning) 55%, var(--error));
+}
+
+.fleet-data-mender[data-tone="high"] {
+  color: var(--error);
+}
+
+.fleet-data-mender[data-tone="quiet"] {
+  color: var(--text-muted);
+}

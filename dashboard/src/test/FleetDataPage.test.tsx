@@ -25,6 +25,7 @@ import {
   MENDER_FRESH_S,
   buildRows,
   errorsText,
+  menderTone,
   polygonAreaSqMi,
   newerReading,
   summarise,
@@ -610,6 +611,27 @@ describe("the Excel sheet", () => {
   });
 });
 
+describe("a Mender status's colour", () => {
+  it("is green for the one expected and worse as it gets less so", () => {
+    expect(menderTone("accepted", false)).toBe("ok");
+    expect(menderTone("pending", false)).toBe("low");
+    expect(menderTone("preauthorized", false)).toBe("low");
+    expect(menderTone("ambiguous", false)).toBe("medium");
+    expect(menderTone("rejected", false)).toBe("high");
+  });
+
+  it("is red for a node gone from Mender that is still expected, and grey for a retired one", () => {
+    expect(menderTone("removed", false)).toBe("high");
+    expect(menderTone("removed", true)).toBe("quiet");
+    expect(menderTone("accepted", true)).toBe("ok");
+  });
+
+  it("is none for no status or one it does not know", () => {
+    expect(menderTone(null, false)).toBeNull();
+    expect(menderTone("something new", false)).toBeNull();
+  });
+});
+
 describe("the coverage area", () => {
   it("is the polygon's area in square miles", () => {
     // One degree by one degree at the equator: about 111.2 km a side.
@@ -846,6 +868,39 @@ describe("the Fleet Data page", () => {
     expect(Array.from(link.querySelectorAll("[data-severity]"), (chip) => chip.getAttribute("data-severity"))).toEqual(["Medium", "Low"]);
     const row = screen.getByText("ret1111").closest("tr")!;
     expect(within(row).getByText("Medium").getAttribute("data-severity")).toBe("Medium");
+  });
+
+  it("opens on the one system a link asks for, a retired one included", async () => {
+    render(
+      <MemoryRouter initialEntries={["/fleet-data?q=ret3333"]}>
+        <FleetDataPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("ret3333")).toBeTruthy();
+    expect((screen.getByLabelText("Search the fleet data") as HTMLInputElement).value).toBe("ret3333");
+    expect(bodyRows()).toHaveLength(1);
+    // Clearing the search gives the fleet back, without the retired node.
+    fireEvent.change(screen.getByLabelText("Search the fleet data"), { target: { value: "" } });
+    expect(screen.queryByText("ret3333")).toBeNull();
+    expect(screen.getByText("ret1111")).toBeTruthy();
+  });
+
+  it("does not show a retired node for its id typed into the search", async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText("Search the fleet data"), { target: { value: "ret3333" } });
+    expect(screen.queryByText("ret3333")).toBeNull();
+    expect(screen.getByText("No nodes match")).toBeTruthy();
+  });
+
+  it("colours a Mender status by how expected it is", async () => {
+    vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111")] });
+    await open();
+    const toned = Array.from(document.querySelectorAll(".fleet-data-mender"), (el) => [
+      el.textContent,
+      el.getAttribute("data-tone"),
+    ]);
+    expect(toned.length).toBeGreaterThan(0);
+    for (const [status, tone] of toned) expect(tone).toBe(menderTone(status, false));
   });
 
   it("filters by type, and finds the nodes with none", async () => {

@@ -178,7 +178,7 @@
 .fleet-uptime thead .fleet-uptime-type,
 .fleet-uptime thead .fleet-uptime-up {
   top: 0;
-  z-index: 3;
+  z-index: 4;
   vertical-align: bottom;
 }
 
@@ -231,8 +231,24 @@
   color: var(--text-primary);
 }
 
-/* A month, with a rule down its first day as a release has. */
-.fleet-uptime .fleet-uptime-month.on {
+/* A month, with a rule down its first day as a release has. The name and the
+   rule are laid over the column and take no room in it, so the first of a
+   month is as wide as any other day. */
+.fleet-uptime .fleet-uptime-month > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  white-space: nowrap;
+}
+
+/* Over the empty cells after it, which its name runs across, and still under
+   the columns that stay put. */
+.fleet-uptime thead .fleet-uptime-month.on {
+  z-index: 3;
+}
+
+.fleet-uptime .fleet-uptime-month.on > span {
   padding-left: 3px;
   border-left: 2px solid var(--accent, var(--text-primary));
 }
@@ -309,9 +325,10 @@
 }
 
 /* In service with nothing known of the day: grey too, hatched so it does not
-   read as a day that was followed up. */
+   read as a day that was followed up. The stripes are the width a day down
+   has, so the two hatches sit evenly beside each other. */
 .fleet-uptime-cell.unknown {
-  background: repeating-linear-gradient(135deg, var(--text-muted) 0 2px, var(--bg-card-hover) 2px 5px);
+  background: repeating-linear-gradient(135deg, var(--text-muted) 0 3px, var(--bg-card-hover) 3px 6px);
   background-clip: padding-box;
 }
 

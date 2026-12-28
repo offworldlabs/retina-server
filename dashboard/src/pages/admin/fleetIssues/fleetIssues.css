@@ -161,9 +161,27 @@
   color: var(--text-primary);
 }
 
-/* Who to reach about the system: an address or a handle, kept narrow. */
+/* The node's name opens it on Fleet Data. It reads as the text it was until
+   it is pointed at. */
+.fleet-issues-system {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.fleet-issues-system:hover,
+.fleet-issues-system:focus-visible {
+  text-decoration: underline;
+}
+
+/* Who to reach about the system, as Fleet Data has it: the contact, and under
+   it the account that claimed the node. A long one, or several, breaks onto
+   more lines inside the column and never runs into the next. */
 .fleet-issues td.fleet-issues-contact {
-  max-width: 180px;
+  width: 190px;
+  min-width: 120px;
+  max-width: 190px;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 

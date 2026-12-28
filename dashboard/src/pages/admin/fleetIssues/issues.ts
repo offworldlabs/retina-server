@@ -113,13 +113,15 @@ export function filterIssues(issues: readonly FleetIssue[], filter: IssueFilter)
 /** How a day reads on the uptime grid once the issues are taken into account,
  *  given how it was recorded: up, up with an issue, or down.
  *
- *  Only issues of Low or above count; an Info one neither colours a day nor
- *  accounts for one. A day up takes the severity of the worst issue running
- *  that is not marked known, and is grey, a known reason, once every one
- *  running is known. A day down is grey where a known issue about the node
- *  being unreachable was running and every Low-or-above issue running is
- *  known too; otherwise it stays down. A day recorded with an issue that no
- *  issue here covers reads as medium, the least the record meant by it. */
+ *  Only issues of Low or above colour a day up; an Info one does not, marked
+ *  known or not. A day up takes the severity of the worst issue running that
+ *  is not marked known, and is grey, a known reason, once every one of Low or
+ *  above running is known. A day down is grey where an issue marked known was
+ *  running on it and none of Low or above was left unmarked: marking is what
+ *  accounts for the node being off, whatever the marked issue is called or
+ *  rated, an Info one included. Otherwise it stays down. A day recorded with
+ *  an issue that no issue here covers reads as medium, the least the record
+ *  meant by it. */
 export function dayState(
   issues: readonly FleetIssue[],
   nodeId: string,
@@ -129,10 +131,7 @@ export function dayState(
   const running = issues.filter((issue) => issue.node_id === nodeId && covers(issue, day));
   const counted = running.filter((issue) => issue.severity !== undefined && issue.severity !== "Info");
   const open = counted.filter((issue) => !issue.known);
-  if (recorded === "down") {
-    const unreachable = running.some((i) => i.known && /offline|overdue|not receiving|tunnel down/i.test(i.issue));
-    return unreachable && !open.length ? "expected" : "down";
-  }
+  if (recorded === "down") return !open.length && running.some((issue) => issue.known) ? "expected" : "down";
   if (!counted.length) return recorded === "issue" ? "medium" : "ok";
   if (!open.length) return "expected";
   const worst = Math.min(...open.map((issue) => rank(issue.severity)));
