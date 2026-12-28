@@ -51,7 +51,6 @@ from core.nodes import NodeClaim, NodeLabel, NodeReregisterApproval
 from core.users import (
     JWT_SECRET,
     MagicLink,
-    PendingAddressChange,
     RetiredAddress,
     RetiredLegacyToken,
     User,
@@ -731,16 +730,18 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     """Delete an account that owns no node, with everything it signs in by, in one transaction.
 
     The row and the sign-in links outstanding for its address go together, and
-    so does the link of a change of address it had waiting, which is keyed on
-    the new address rather than on the account. The row takes its sessions,
-    the retirements of its JWT cookies and that waiting change with it (ON
-    DELETE CASCADE): a cookie naming an account that is gone resolves to
-    nobody either way. The address is nobody's afterwards. Claim links to it
-    stay, as they are about a node rather than the account, and one clicked
-    later makes a new account. Those to an address it retired go, with their
-    claims' challenges and mail (_withdraw_forwarded_claims). Used links of
-    every kind go from its address and from each one it retired, as nothing
-    reads a used link again.
+    so does a change of address it had waiting, with its link, which is keyed
+    on the new address rather than on the account. Mail still queued with one
+    of those links is not sent, nor is one about a node it owned asking to
+    register again (services/account_email.py, withdraw_change and
+    withdraw_mail). The row takes its sessions and the retirements of its JWT
+    cookies with it (ON DELETE CASCADE): a cookie naming an account that is
+    gone resolves to nobody either way. The address is nobody's afterwards.
+    Claim links to it stay, as they are about a node rather than the account,
+    and one clicked later makes a new account. Those to an address it retired
+    go, with their claims' challenges and mail (_withdraw_forwarded_claims).
+    Used links of every kind go from its address and from each one it retired,
+    as nothing reads a used link again.
 
     Another account may have retired the address before this one had it,
     which a rollback across migration 0025 leaves, and that account's claim to
@@ -804,13 +805,10 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
             await db.execute(
                 delete(MagicLink).where(MagicLink.email.in_([address, *retired]), MagicLink.used_at.is_not(None))
             )
-            # Before the row, whose cascade takes the change that names it.
-            waiting = select(PendingAddressChange.handle).where(PendingAddressChange.user_id == user_key)
-            await db.execute(
-                delete(MagicLink).where(
-                    MagicLink.token_hash.in_(waiting), MagicLink.intent == account_email.INTENT_EMAIL_CHANGE
-                )
-            )
+            # Before the row, whose cascade takes the waiting change and the
+            # retired addresses, which these two read.
+            await account_email.withdraw_change(db, user_key)
+            await account_email.withdraw_mail(db, user_key, address)
             await db.execute(delete(NodeLabel).where(NodeLabel.user_id == user_key))
             # By the granter's id, so an approval from before a change of
             # address is reached too, and an administrator's is left alone.

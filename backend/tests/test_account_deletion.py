@@ -44,7 +44,17 @@ from core.users import (
     async_session_maker,
 )
 from routes import admin
-from services import account_email, accounts, blah2_poller, claim_links, node_auth, node_claiming, push_preferences
+from services import (
+    account_email,
+    accounts,
+    blah2_poller,
+    claim_links,
+    mail,
+    node_auth,
+    node_claiming,
+    push_preferences,
+    reregistration,
+)
 from services.mail_outbox import run_once
 from services.node_claim_store import put_challenge, set_claim_address
 from services.node_claiming import ClaimOutcome, complete_claim
@@ -465,6 +475,40 @@ class TestWhatGoes:
         assert (r.status_code, r.json()) == (400, DEAD_SIGN_IN_LINK)
         assert await _account() is None
         assert await peek_magic_link(bobs, intent="signin") is not None
+
+    async def test_mail_still_queued_with_a_link_of_the_account_is_not_sent(self, client, claim_mail):
+        """The confirmation the provider gave no answer for, though it was opened,
+        a sign-in link, a node of its own asking to register again, and two
+        changes of address, the second in place of the first. The notice to its
+        old address still goes, and so does the link of another account waiting
+        for the same address."""
+        claimed = await _claim_link(ADA, NODES[0])
+        cookie = _set_cookies(client.post("/api/auth/claim/consume", json={"token": claimed}))[0].value
+        ada_id = await _id_of()
+        bob = await users.get_or_create_magic_link_user(BOB)
+        unanswered = Transport(mail.Delivery(mail.RETRY, "timed out"))
+        await account_email.request_change(ada_id, NEW)
+        await run_once(owner="test-worker", transport=unanswered)
+        await account_email.confirm(re.findall(r"/auth/email/([\w-]+)", unanswered.sent[0].text)[0])
+        client.post("/api/auth/magic-link", json={"email": "Ada.New@example.com"})
+        async with async_session_maker() as db:
+            assert await reregistration.hold(db, await db.get(Node, NODES[0]), datetime.now(UTC), None, None)
+            await db.commit()
+        await account_email.request_change(ada_id, "mistyped@example.com")
+        await account_email.request_change(ada_id, "wanted@example.com")
+        await account_email.request_change(bob.id, "wanted@example.com")
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 1}
+
+        transport = Transport()
+        while await run_once(owner="test-worker", now=time.time() + 60, transport=transport):
+            pass
+        assert [(message.to, message.subject) for message in transport.sent] == [
+            (ADA, "Your RETINA address was changed"),
+            ("wanted@example.com", "Confirm your new RETINA address"),
+        ]
+        bobs = re.findall(r"/auth/email/([\w-]+)", transport.sent[1].text)[0]
+        assert await account_email.preview(bobs) == "wanted@example.com"
 
     async def test_a_fresh_sign_in_afterwards_opens_a_new_empty_account(self, client):
         cookie = await _sign_in(client)
