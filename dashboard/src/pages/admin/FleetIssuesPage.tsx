@@ -13,6 +13,7 @@ import {
   SEVERITIES,
   filterIssues,
   graphLink,
+  NEEDS_FOLLOWUP,
   sortIssues,
   type FleetIssue,
   type FleetIssues,
@@ -31,12 +32,13 @@ const POLL_MS = 300_000;
 /** The first is what the list opens on. */
 const STATUSES: { value: StatusFilter; label: string }[] = [
   { value: "Open", label: "Open" },
+  { value: NEEDS_FOLLOWUP, label: "Needs Followup" },
   { value: "Closed", label: "Closed" },
   { value: "all", label: "Open and closed" },
 ];
 
 /** What an issue's status may be set to. */
-const SETTABLE = ["Open", "Closed"] as const;
+const SETTABLE = ["Open", NEEDS_FOLLOWUP, "Closed"] as const;
 
 
 /** The columns in order. One with a `sort` can order the list. */

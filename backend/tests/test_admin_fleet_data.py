@@ -303,6 +303,7 @@ class TestIssueEdit:
         assert issue | {"updated_at": 0} == self.ISSUE | {
             "follow_up": "antenna is down, expected",
             "severity": "Low",
+            "severity_by_hand": True,
             "updated_at": 0,
             "updated_by": OPERATOR,
         }
@@ -345,6 +346,18 @@ class TestIssueEdit:
         assert reopened["status"] == "Open"
         assert "closed_on" not in reopened
 
+    def test_marks_an_issue_to_follow_up_which_is_still_open(self, node_client):
+        self.edit(node_client, {"status": "Closed"})
+        marked = self.edit(node_client, {"status": "Needs Followup"}).json()["issue"]
+
+        assert marked["status"] == "Needs Followup"
+        assert "closed_on" not in marked
+        assert fleet_data.is_open(marked)
+
+    def test_only_a_severity_set_here_is_marked_the_operators(self, node_client):
+        assert "severity_by_hand" not in self.edit(node_client, {"follow_up": "a note"}).json()["issue"]
+        assert self.edit(node_client, {"severity": "High"}).json()["issue"]["severity_by_hand"] is True
+
     def test_marks_an_issue_known_and_takes_the_mark_off(self, node_client):
         assert self.edit(node_client, {"known": True}).json()["issue"]["known"] is True
         assert "known" not in self.edit(node_client, {"known": False}).json()["issue"]
@@ -360,6 +373,202 @@ class TestIssueEdit:
 
     def test_needs_an_administrator(self, node_client):
         assert self.edit(node_client, {"severity": "Low"}, headers={}).status_code == 401
+
+
+class TestTypeChangeRatesTheIssuesAgain:
+    """A node made a lab has its issues held to Low, the past ones too, and
+    one that stops being a lab has them given back."""
+
+    OTHER = "ret0a1b2c3d"
+
+    def issue(self, kind, severity, node=NODE, **more):
+        day = more.pop("occurred", "2026-12-01")
+        return {
+            "id": f"{node}-{kind}-{day}",
+            "node_id": node,
+            "issue": kind,
+            "severity": severity,
+            "status": "Open",
+            "occurred": day,
+        } | more
+
+    def seed(self, tmp_path, *issues, days=None):
+        (tmp_path / fleet_data.ISSUES_FILE_NAME).write_text(
+            json.dumps({"issues": list(issues), "rules": [{"rule": "kept"}]})
+        )
+        if days is not None:
+            (tmp_path / fleet_data.HISTORY_FILE_NAME).write_text(json.dumps({"releases": [], "days": days}))
+
+    def on_file(self):
+        return {issue["id"].split("-")[1]: issue for issue in fleet_data.issues()["issues"] if issue["node_id"] == NODE}
+
+    def test_a_node_made_a_lab_has_its_issues_held_to_low(self, node_client, tmp_path):
+        self.seed(
+            tmp_path,
+            self.issue("offline", "High"),
+            self.issue("tunnel", "Medium", status="Closed", closed_on="2026-12-05"),
+            self.issue("tuning", "Low"),
+            self.issue("dev", "Info"),
+            self.issue("offline", "High", node=self.OTHER),
+        )
+
+        assert put(node_client, NODE, {"type": "Lab"}).status_code == 200
+
+        kept = self.on_file()
+        assert {kind: issue["severity"] for kind, issue in kept.items()} == {
+            "offline": "Low",
+            "tunnel": "Low",
+            "tuning": "Low",
+            "dev": "Info",
+        }
+        assert kept["offline"]["uncapped_severity"] == "High"
+        assert kept["tunnel"]["uncapped_severity"] == "Medium"
+        assert "uncapped_severity" not in kept["tuning"] and "uncapped_severity" not in kept["dev"]
+        # Not an operator's edit: the fleet check's next run may still rate it.
+        assert "updated_by" not in kept["offline"] and "severity_by_hand" not in kept["offline"]
+        document = fleet_data.issues()
+        assert [i["severity"] for i in document["issues"] if i["node_id"] == self.OTHER] == ["High"]
+        assert document["rules"] == [{"rule": "kept"}]
+
+    def test_changed_back_they_are_what_they_were(self, node_client, tmp_path):
+        self.seed(tmp_path, self.issue("offline", "High"), self.issue("tunnel", "Medium"), self.issue("tuning", "Low"))
+        before = fleet_data.issues()["issues"]
+
+        put(node_client, NODE, {"type": "Lab"})
+        put(node_client, NODE, {"type": "Customer"})
+
+        assert fleet_data.issues()["issues"] == before
+
+    def test_the_daily_checks_own_rating_follows(self, node_client, tmp_path):
+        self.seed(tmp_path, self.issue("offline", "Medium", auto_severity="Medium", source="server"))
+
+        put(node_client, NODE, {"type": "Lab"})
+        assert self.on_file()["offline"] | {"id": 0} == self.issue(
+            "offline", "Low", auto_severity="Low", uncapped_severity="Medium", source="server"
+        ) | {"id": 0}
+
+        put(node_client, NODE, {"type": "Field Test"})
+        kept = self.on_file()["offline"]
+        assert (kept["severity"], kept["auto_severity"]) == ("Medium", "Medium")
+        assert "uncapped_severity" not in kept
+
+    def test_a_severity_an_operator_set_is_left_alone_both_ways(self, node_client, tmp_path):
+        self.seed(
+            tmp_path,
+            self.issue("offline", "High", severity_by_hand=True),
+            self.issue("tunnel", "High", auto_severity="Medium", source="server"),
+            self.issue("tuning", "Medium"),
+        )
+
+        put(node_client, NODE, {"type": "Lab"})
+        kept = self.on_file()
+        assert (kept["offline"]["severity"], kept["tunnel"]["severity"], kept["tuning"]["severity"]) == (
+            "High",
+            "High",
+            "Low",
+        )
+
+        # Rated by hand while it was a lab: that stands when it stops being one.
+        node_client.put(f"/api/admin/fleet-issues/{kept['tuning']['id']}", json={"severity": "Info"}, headers=AS_ADMIN)
+        put(node_client, NODE, {"type": "Customer"})
+        kept = self.on_file()
+        assert kept["tuning"]["severity"] == "Info"
+        assert "uncapped_severity" not in kept["tuning"]
+
+    def test_a_change_between_other_types_or_of_another_field_touches_nothing(self, node_client, tmp_path):
+        self.seed(tmp_path, self.issue("offline", "High"))
+        written = (tmp_path / fleet_data.ISSUES_FILE_NAME).read_text()
+
+        put(node_client, NODE, {"type": "Customer"})
+        put(node_client, NODE, {"type": "Field Test", "owner": "Ada"})
+        put(node_client, NODE, {"note": "moved"})
+
+        assert (tmp_path / fleet_data.ISSUES_FILE_NAME).read_text() == written
+
+    def test_a_lab_retired_keeps_the_ratings_it_went_out_with(self, node_client, tmp_path):
+        self.seed(tmp_path, self.issue("offline", "High"))
+
+        put(node_client, NODE, {"type": "Lab"})
+        put(node_client, NODE, {"type": "Retired"})
+        assert self.on_file()["offline"]["severity"] == "Low"
+
+        # Brought back as something else, it is given them back.
+        put(node_client, NODE, {"type": "Customer"})
+        assert self.on_file()["offline"]["severity"] == "High"
+
+    def test_the_days_counts_move_with_the_ratings(self, node_client, tmp_path):
+        counts = {"issues": 2, "issues_high": 1, "issues_medium": 1, "issues_low": 0, "issues_info": 0}
+        days = [
+            # Before either issue began: nothing to move.
+            {
+                "date": "2026-11-30",
+                "nodes": {
+                    NODE: {
+                        "state": "ok",
+                        "issues": 0,
+                        "issues_high": 0,
+                        "issues_medium": 0,
+                        "issues_low": 0,
+                        "issues_info": 0,
+                    }
+                },
+            },
+            {"date": "2026-12-02", "nodes": {NODE: {"state": "ok", "tracks": 5} | counts, self.OTHER: dict(counts)}},
+            # The issues on file do not add up to this day's total: left as recorded.
+            {"date": "2026-12-03", "nodes": {NODE: counts | {"issues": 3, "issues_high": 2}}},
+            # The tunnel issue closed on the 5th, so one was open when the 6th ended.
+            {
+                "date": "2026-12-06",
+                "nodes": {NODE: {"issues": 1, "issues_high": 1, "issues_medium": 0, "issues_low": 0, "issues_info": 0}},
+            },
+            # From the fleet check's workbook, with no count a severity.
+            {"date": "2026-12-07", "nodes": {NODE: {"state": "ok", "issues": 1}}},
+        ]
+        self.seed(
+            tmp_path,
+            self.issue("offline", "High"),
+            self.issue("tunnel", "Medium", status="Closed", closed_on="2026-12-05"),
+            days=days,
+        )
+
+        put(node_client, NODE, {"type": "Lab"})
+
+        kept = {day["date"]: day["nodes"] for day in fleet_data.history()["days"]}
+        assert kept["2026-11-30"] == days[0]["nodes"]
+        assert kept["2026-12-02"][NODE] == {
+            "state": "ok",
+            "tracks": 5,
+            "issues": 2,
+            "issues_high": 0,
+            "issues_medium": 0,
+            "issues_low": 2,
+            "issues_info": 0,
+        }
+        assert kept["2026-12-02"][self.OTHER] == counts
+        assert kept["2026-12-03"] == days[2]["nodes"]
+        assert kept["2026-12-06"][NODE] == {
+            "issues": 1,
+            "issues_high": 0,
+            "issues_medium": 0,
+            "issues_low": 1,
+            "issues_info": 0,
+        }
+        assert kept["2026-12-07"] == days[4]["nodes"]
+
+        put(node_client, NODE, {"type": "Customer"})
+        assert fleet_data.history()["days"] == days
+
+    def test_the_type_is_saved_though_the_issues_cannot_be_read(self, node_client, tmp_path, stored):
+        (tmp_path / fleet_data.ISSUES_FILE_NAME).write_text("{not json")
+
+        assert put(node_client, NODE, {"type": "Lab"}).status_code == 200
+        assert stored()["nodes"][NODE]["type"] == "Lab"
+        assert (tmp_path / fleet_data.ISSUES_FILE_NAME).read_text() == "{not json"
+
+    def test_with_no_issues_on_file_nothing_is_written(self, node_client, tmp_path):
+        assert put(node_client, NODE, {"type": "Lab"}).status_code == 200
+        assert not (tmp_path / fleet_data.ISSUES_FILE_NAME).exists()
+        assert not (tmp_path / fleet_data.HISTORY_FILE_NAME).exists()
 
 
 class TestHistoryImport:
@@ -607,6 +816,50 @@ class TestFleetCheckSync:
 
         issue = self.on_file()["a"]
         assert (issue["severity"], issue["known"], issue["last_seen"]) == ("High", True, self.DAY)
+
+    def test_an_issue_marked_to_follow_up_is_kept_going_and_never_closed(self, node_client, tmp_path):
+        marked = {"id": "kept", "node_id": NODE, "issue": "No name tag", "status": "Needs Followup", "severity": "Low"}
+        gone = {
+            "id": "gone",
+            "node_id": NODE,
+            "issue": "Cloudflare tunnel down",
+            "status": "Needs Followup",
+            "severity": "Low",
+        }
+        self.seed(tmp_path, marked, gone)
+
+        r = self.send(node_client, self.run(self.item("No name tag", detail="Still none.")))
+
+        assert r.json() == {"opened": 0, "kept": 1, "closed": 0, "left": 0}
+        issues = self.on_file()
+        assert (issues["kept"]["status"], issues["kept"]["detail"], issues["kept"]["last_seen"]) == (
+            "Needs Followup",
+            "Still none.",
+            self.DAY,
+        )
+        assert issues["gone"] == gone
+
+    def test_a_lab_systems_issues_are_held_to_low(self, node_client, tmp_path):
+        (tmp_path / fleet_data.FILE_NAME).write_text(json.dumps({"nodes": {NODE: {"type": "Lab"}}}))
+        self.seed(tmp_path, {"id": "old", "node_id": NODE, "issue": "No name tag", "status": "Open", "severity": "Low"})
+
+        self.send(
+            node_client,
+            self.run(
+                self.item("No name tag", severity="Medium"),
+                self.item("Cloudflare tunnel down", severity="High"),
+                self.item("Cloudflare tunnel down", node=self.ELSEWHERE, severity="High"),
+            ),
+        )
+
+        rated = {
+            (i["node_id"], i["issue"]): (i["severity"], i.get("uncapped_severity")) for i in self.on_file().values()
+        }
+        assert rated == {
+            (NODE, "No name tag"): ("Low", "Medium"),
+            (NODE, "Cloudflare tunnel down"): ("Low", "High"),
+            (self.ELSEWHERE, "Cloudflare tunnel down"): ("High", None),
+        }
 
     def test_closes_what_the_run_no_longer_has(self, node_client, tmp_path):
         self.seed(

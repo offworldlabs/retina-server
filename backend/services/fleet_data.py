@@ -15,7 +15,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from core.runtime_config import runtime_path, write_runtime_file
@@ -116,6 +116,7 @@ def update_node(node_id: str, fields: dict[str, str | None], updated_by: str | N
     changes = clean(fields)
     with _lock:
         nodes = _read()
+        type_before = nodes.get(node_id, {}).get("type")
         entry = {name: value for name, value in nodes.get(node_id, {}).items() if name in FIELDS}
         for name, value in changes.items():
             if value is None:
@@ -131,6 +132,17 @@ def update_node(node_id: str, fields: dict[str, str | None], updated_by: str | N
         path = runtime_path(FILE_NAME)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_runtime_file(path, json.dumps({"nodes": nodes}, indent=2, sort_keys=True))
+        type_now = entry.get("type")
+        if type_now != type_before and type_now != "Retired":
+            # The node's issues are rated as its type has them, the past ones
+            # too: held to Low for a lab, given back what they were for any
+            # other. A node retired keeps the ratings it went out with. The
+            # type is saved whether or not this can be done: an issues file
+            # that cannot be read is left for whoever reads it next.
+            try:
+                _rerate_for_type(node_id, type_now == LAB)
+            except FleetDataUnreadable:
+                pass
         return nodes.get(node_id)
 
 
@@ -275,7 +287,61 @@ def recorded_dates() -> set[str]:
 ISSUES_FILE_NAME = "fleet_issues.json"
 
 SEVERITIES = ("High", "Medium", "Low", "Info")
-STATUSES = ("Open", "Closed")
+# "Needs Followup" is an open issue someone has marked to come back to. It is
+# open wherever that is asked, and only an operator moves it on: neither the
+# daily check nor a fleet check's run reopens or closes it.
+NEEDS_FOLLOWUP = "Needs Followup"
+STATUSES = ("Open", "Closed", NEEDS_FOLLOWUP)
+OPEN_STATUSES = ("Open", NEEDS_FOLLOWUP)
+
+# A lab system is ours to break, so nothing on one rates above this.
+LAB = "Lab"
+LAB_CAP = "Low"
+
+
+def is_open(issue: Mapping[str, Any]) -> bool:
+    """Whether the issue is still running: open, or open and marked to follow up."""
+    return issue.get("status") in OPEN_STATUSES
+
+
+def _hand_rated(issue: Mapping[str, Any]) -> bool:
+    """Whether the severity is one an operator set, which no rule rates again:
+    marked so when it was set, or, for one set before that was kept, no longer
+    what the daily check last gave it."""
+    if issue.get("severity_by_hand"):
+        return True
+    rated = issue.get("auto_severity")
+    return rated is not None and issue.get("severity") != rated
+
+
+def _cap_for_lab(issue: dict[str, Any]) -> bool:
+    """Hold the issue to what a lab system's may rate, keeping what it was
+    beside it (``uncapped_severity``) so it can be given back. True if that
+    changed it. One an operator rated is left alone."""
+    severity = issue.get("severity")
+    if _hand_rated(issue) or severity not in SEVERITIES:
+        return False
+    if SEVERITIES.index(severity) >= SEVERITIES.index(LAB_CAP):
+        return False
+    issue["uncapped_severity"] = severity
+    issue["severity"] = LAB_CAP
+    if issue.get("auto_severity") == severity:
+        issue["auto_severity"] = LAB_CAP
+    return True
+
+
+def _uncap(issue: dict[str, Any]) -> bool:
+    """Give the issue back the severity it had before a lab's cap held it.
+    True if that changed it. One an operator has rated since is left alone."""
+    uncapped = issue.pop("uncapped_severity", None)
+    if uncapped not in SEVERITIES:
+        return uncapped is not None
+    if not _hand_rated(issue) and issue.get("severity") == LAB_CAP:
+        if issue.get("auto_severity") == LAB_CAP:
+            issue["auto_severity"] = uncapped
+        issue["severity"] = uncapped
+    return True
+
 
 # What an operator may set on an issue. "known" marks one that is understood
 # and not ours to chase: the node's days under it read as expected, not as an
@@ -351,7 +417,8 @@ def update_issue(issue_id: str, fields: dict[str, Any], updated_by: str | None) 
 
     Returns the issue afterwards. An empty follow-up clears it. Closing an
     issue dates it closed today unless it already has a date, and opening it
-    again takes the date away. Raises ValueError for a field or a value that
+    again, or marking it to follow up, takes the date away. A severity set
+    here is the operator's from then on. Raises ValueError for a field or a value that
     is refused, LookupError for an id no issue has, and FleetDataUnreadable
     rather than write over a file it cannot read.
     """
@@ -366,9 +433,14 @@ def update_issue(issue_id: str, fields: dict[str, Any], updated_by: str | None) 
                 issue.pop(name, None)
             else:
                 issue[name] = value
+        if "severity" in changes:
+            # An operator's rating stands: no rule rates the issue again, and
+            # what a lab's cap was keeping for it is let go.
+            issue["severity_by_hand"] = True
+            issue.pop("uncapped_severity", None)
         if changes.get("status") == "Closed":
             issue.setdefault("closed_on", time.strftime("%Y-%m-%d", time.gmtime()))
-        elif changes.get("status") == "Open":
+        elif changes.get("status") in OPEN_STATUSES:
             issue.pop("closed_on", None)
         issue["updated_at"] = time.time()
         issue["updated_by"] = updated_by
@@ -404,8 +476,9 @@ def apply_findings(
 
     A finding with an open issue keeps it going: its last-seen day and detail
     are brought up to date. One without opens a new issue. An open issue judged
-    clear is closed on `date`. Every other issue is left as it is, a kind the
-    check does not judge and one it could not judge that day included.
+    clear is closed on `date`, unless it is marked to follow up, which only an
+    operator closes. Every other issue is left as it is, a kind the check does
+    not judge and one it could not judge that day included.
 
     The severity is the check's until someone sets it by hand: each issue
     keeps the check's own rating beside it (``auto_severity``), and one whose
@@ -417,7 +490,7 @@ def apply_findings(
     """
     with _lock:
         document = _read_issues()
-        open_issues = {(str(i.get("node_id")), _kind(i)): i for i in document["issues"] if i.get("status") == "Open"}
+        open_issues = {(str(i.get("node_id")), _kind(i)): i for i in document["issues"] if is_open(i)}
         ids = {i.get("id") for i in document["issues"]}
         changed: dict[str, list[str]] = {"opened": [], "closed": [], "seen": []}
 
@@ -446,20 +519,32 @@ def apply_findings(
                 }
                 if finding.known:
                     issue["known"] = True
+                if getattr(finding, "uncapped", None):
+                    issue["uncapped_severity"] = finding.uncapped
                 document["issues"].append(issue)
                 changed["opened"].append(issue_id)
             else:
                 rated = issue.get("auto_severity")
+                mine = False
                 if rated is None:
                     # Written by the fleet check. Where it agrees with this
                     # check the rating is taken over; where it does not, the
                     # severity is treated as set by hand.
                     if issue.get("severity") == finding.severity:
                         issue["auto_severity"] = finding.severity
+                        mine = True
                 else:
-                    if issue.get("severity") == rated:
+                    if issue.get("severity") == rated and not issue.get("severity_by_hand"):
                         issue["severity"] = finding.severity
+                        mine = True
                     issue["auto_severity"] = finding.severity
+                if mine:
+                    # What a lab's cap is keeping back, for the day the node
+                    # is no longer a lab.
+                    if getattr(finding, "uncapped", None):
+                        issue["uncapped_severity"] = finding.uncapped
+                    else:
+                        issue.pop("uncapped_severity", None)
                 changed["seen"].append(str(issue.get("id")))
             issue["detail"] = finding.detail
             issue["last_seen"] = max(str(issue.get("last_seen") or ""), date)
@@ -467,6 +552,9 @@ def apply_findings(
         cleared = {pair for pair in clear if pair not in found}
         for (node_id, kind), issue in sorted(open_issues.items()):
             kinds = (stands_for or {}).get(kind, (kind,))
+            # One marked to follow up is the operator's to close.
+            if issue.get("status") == NEEDS_FOLLOWUP:
+                continue
             if all((node_id, each) in cleared for each in kinds):
                 issue["status"] = "Closed"
                 issue["closed_on"] = date
@@ -477,6 +565,65 @@ def apply_findings(
             path.parent.mkdir(parents=True, exist_ok=True)
             write_runtime_file(path, json.dumps(document, indent=2, sort_keys=True))
         return changed
+
+
+def _running_at_end_of(issue: Mapping[str, Any], date: str) -> bool:
+    """Whether the issue was still open when the UTC day `date` ended."""
+    occurred = issue.get("occurred") or issue.get("created")
+    if not isinstance(occurred, str) or occurred > date:
+        return False
+    if is_open(issue):
+        return True
+    ended = issue.get("closed_on") or issue.get("last_seen")
+    return isinstance(ended, str) and ended > date
+
+
+def _rerate_for_type(node_id: str, lab: bool) -> dict[str, int]:
+    """Rate a node's issues as its type has them, after the type changed to
+    or from a lab. Called with the lock held.
+
+    Every issue of the node is taken, closed ones too, so the days they ran
+    read as the type now has them: held to Low for a lab, and given back what
+    they were before for anything else. One an operator rated is left alone.
+    An issue rated under the cap by something that kept no other rating for
+    it has nothing to be given back and stays as it is until it is next rated.
+
+    The history keeps how many issues each node had open at each severity on
+    each day. Those counts are moved to match, on the days where the issues on
+    file still add up to the day's total; a day they do not account for is
+    left as it was recorded.
+
+    Returns ``{"issues", "days"}``, how many of each were changed.
+    """
+    document = _read_issues()
+    mine = [issue for issue in document["issues"] if issue.get("node_id") == node_id]
+    rerated = sum(1 for issue in mine if (_cap_for_lab(issue) if lab else _uncap(issue)))
+    if not rerated:
+        return {"issues": 0, "days": 0}
+    path = runtime_path(ISSUES_FILE_NAME)
+    write_runtime_file(path, json.dumps(document, indent=2, sort_keys=True))
+
+    days = 0
+    kept = _read_history()
+    keys = {"High": "issues_high", "Medium": "issues_medium", "Low": "issues_low", "Info": "issues_info"}
+    for day in kept["days"]:
+        record = day["nodes"].get(node_id)
+        if not isinstance(record, dict) or not all(isinstance(record.get(key), int) for key in keys.values()):
+            continue
+        counts: dict[str, int] = dict.fromkeys(SEVERITIES, 0)
+        for issue in mine:
+            if issue.get("severity") in counts and _running_at_end_of(issue, str(day["date"])):
+                counts[issue["severity"]] += 1
+        now = {key: counts[severity] for severity, key in keys.items()}
+        if sum(now.values()) != sum(record[key] for key in keys.values()) or all(
+            record[k] == v for k, v in now.items()
+        ):
+            continue
+        record.update(now)
+        days += 1
+    if days:
+        write_runtime_file(runtime_path(HISTORY_FILE_NAME), json.dumps(kept, separators=(",", ":"), sort_keys=True))
+    return {"issues": rerated, "days": days}
 
 
 def import_issues(document: Any) -> dict[str, int]:
@@ -512,13 +659,13 @@ def import_issues(document: Any) -> dict[str, int]:
         kept = _read_issues()
         ids = {issue.get("id") for issue in kept["issues"]}
         new = [issue for issue in document["issues"] if issue["id"] not in ids]
-        opened = {(issue["node_id"], _kind(issue)) for issue in new if issue.get("status") == "Open"}
+        opened = {(issue["node_id"], _kind(issue)) for issue in new if is_open(issue)}
         stay = [
             issue
             for issue in kept["issues"]
             if not (
                 issue.get("source") == "server"
-                and issue.get("status") == "Open"
+                and is_open(issue)
                 and (str(issue.get("node_id")), _kind(issue)) in opened
             )
         ]
@@ -554,7 +701,9 @@ def sync_check(document: Any, servers: Callable[[str, str], bool]) -> dict[str, 
     and its severity and known mark taken from the run unless someone has
     edited the issue on the page, whose edits stand. A follow-up is taken only
     where the file has none. One not on file is opened. One open on file that
-    the run no longer has is closed on its date.
+    the run no longer has is closed on its date, unless it is marked to follow
+    up, which only an operator closes. A lab system's are held to Low, as the
+    daily check holds its own.
 
     Returns ``{"opened", "kept", "closed", "left"}``, left being the run's
     issues that are the server's to judge. Raises ValueError for a document
@@ -584,9 +733,13 @@ def sync_check(document: Any, servers: Callable[[str, str], bool]) -> dict[str, 
 
     with _lock:
         kept = _read_issues()
-        open_issues = {(str(i.get("node_id")), _kind(i)): i for i in kept["issues"] if i.get("status") == "Open"}
+        open_issues = {(str(i.get("node_id")), _kind(i)): i for i in kept["issues"] if is_open(i)}
         ids = {i.get("id") for i in kept["issues"]}
         result = {"opened": 0, "kept": 0, "closed": 0, "left": 0}
+        try:
+            labs = {node_id for node_id, entry in _read().items() if entry.get("type") == LAB}
+        except FleetDataUnreadable:
+            labs = set()
         seen: set[tuple[str, str]] = set()
 
         for item in items:
@@ -618,11 +771,16 @@ def sync_check(document: Any, servers: Callable[[str, str], bool]) -> dict[str, 
                 }
                 if item.get("known") is True:
                     issue["known"] = True
+                if item["node_id"] in labs:
+                    _cap_for_lab(issue)
                 kept["issues"].append(issue)
                 result["opened"] += 1
             else:
                 if not issue.get("updated_by"):
                     issue["severity"] = item["severity"]
+                    issue.pop("uncapped_severity", None)
+                    if item["node_id"] in labs:
+                        _cap_for_lab(issue)
                     if item.get("known") is True:
                         issue["known"] = True
                     else:
@@ -635,7 +793,8 @@ def sync_check(document: Any, servers: Callable[[str, str], bool]) -> dict[str, 
             issue["last_seen"] = max(str(issue.get("last_seen") or ""), date)
 
         for key, issue in open_issues.items():
-            if key not in seen and not servers(*key):
+            # One marked to follow up is the operator's to close.
+            if key not in seen and not servers(*key) and issue.get("status") != NEEDS_FOLLOWUP:
                 issue["status"] = "Closed"
                 issue["closed_on"] = date
                 result["closed"] += 1

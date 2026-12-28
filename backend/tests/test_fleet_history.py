@@ -83,6 +83,18 @@ ISSUES = [
 ]
 
 
+def test_an_issue_marked_to_follow_up_counts_as_open():
+    counts = fleet_history.open_counts(
+        [
+            {"node_id": UP, "status": "Needs Followup", "severity": "Medium"},
+            {"node_id": UP, "status": "Open", "severity": "Medium"},
+            {"node_id": UP, "status": "Closed", "severity": "Medium"},
+        ]
+    )
+
+    assert counts == {UP: {"Medium": 2}}
+
+
 def records(**changes):
     given = {"rows": ROWS, "reports": REPORTS, "analytics": ANALYTICS, "issues": ISSUES, "previous": {}, "now": T}
     return fleet_history.day_records(**(given | changes))
