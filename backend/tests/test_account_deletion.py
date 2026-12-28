@@ -23,6 +23,7 @@ from unittest.mock import patch
 import jwt
 import pytest
 from sqlalchemy import delete, event, select
+from sqlalchemy.exc import OperationalError
 
 from config.constants import EVENT_LOG_MAX
 from core import sessions, users
@@ -862,13 +863,13 @@ class TestAFailurePartWay:
         ada_id = await _id_of()
         stale = await create_magic_link(ADA)
 
-        def refused(_conn, _cursor, statement, *_):
+        def refused(_conn, _cursor, statement, parameters, *_):
             if statement.startswith("DELETE FROM user "):
-                raise sqlite3.OperationalError("disk I/O error")
+                raise OperationalError(statement, parameters, sqlite3.OperationalError("disk I/O error"))
 
         event.listen(users.engine.sync_engine, "before_cursor_execute", refused)
         try:
-            with pytest.raises(sqlite3.OperationalError):
+            with pytest.raises(OperationalError):
                 await accounts.delete_account(ada_id, by=ADA)
         finally:
             event.remove(users.engine.sync_engine, "before_cursor_execute", refused)
