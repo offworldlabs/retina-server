@@ -672,6 +672,8 @@ latest_aircraft_json: dict = {"now": 0, "aircraft": [], "messages": 0}
 # always agree; the dict form exists for the routes that need to look inside.
 latest_aircraft_json_public: dict = {"now": 0, "aircraft": [], "messages": 0}
 latest_aircraft_json_bytes: bytes = b'{"now":0,"aircraft":[],"messages":0}'
+# Asks the flush for a build: set by a public node's frame, and by a change to
+# which nodes are public (services/publication.invalidate).
 aircraft_dirty: bool = False
 latest_real_aircraft_json_bytes: bytes = b'{"now":0,"aircraft":[],"messages":0}'
 

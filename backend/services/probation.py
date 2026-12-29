@@ -135,7 +135,10 @@ def _answer(system: str) -> _Answer:
 
 
 def invalidate() -> None:
-    """Expire the cache after a committed change to a node's trust, epoch or status."""
+    """Expire the cache after a committed change to a node's trust, epoch or status.
+
+    The change shows in the public feed once ``publication.invalidate`` follows.
+    """
     with _lock:
         _answers.clear()
 

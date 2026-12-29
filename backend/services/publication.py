@@ -44,6 +44,7 @@ import time
 from sqlalchemy import create_engine, select
 from sqlalchemy.pool import NullPool
 
+from core import state
 from core.nodes import Node
 from core.users import DATABASE_URL, async_session_maker
 from services import probation
@@ -156,16 +157,26 @@ def _query() -> frozenset[str]:
 
 
 def invalidate() -> None:
-    """Expire policy after a committed registration change.
+    """Expire policy after a committed change to who may be published, and have
+    the live feed built again under the new one.
 
     The next read queries the database so visibility changes take effect
     without waiting for the TTL. Retain the last known set and ``_have_data``:
     a failed refresh uses that warm policy, while a cold failure withholds
     public output.
+
+    The feed is otherwise built only for a public node's frame, so a node that
+    has just left it would stay in it until another one sends.
     """
     global _expires_at
+    # The set folds probation in, so it is no fresher than probation's answer.
+    probation.invalidate()
     with _lock:
         _expires_at = 0.0
+    # Last, so the build this asks for reads the new policy, and one already
+    # running is followed by another. Before the first read nothing was published.
+    if _have_data:
+        state.aircraft_dirty = True
 
 
 def private_node_ids() -> PrivateNodeIds:

@@ -290,5 +290,8 @@ async def aircraft_flush_task(default_pipeline):
                 await broadcast_aircraft(aircraft_data)
                 state.task_last_success["aircraft_flush"] = time.time()
             except Exception:
+                # Asked for again: it may have been taking a node out of the
+                # feed, with no frame to follow.
+                state.aircraft_dirty = True
                 state.bump_task_error("aircraft_flush")
                 logging.exception("Aircraft flush failed")

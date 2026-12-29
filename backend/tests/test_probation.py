@@ -10,6 +10,7 @@ switched off a polled node flows like any other.
 
 import asyncio
 import queue
+import time
 from datetime import UTC, datetime
 
 import orjson
@@ -27,7 +28,7 @@ from services import detection_mirror, frame_processor, node_auth, node_refs, pr
 from services.blah2_poller import CUSTODY_CLASS
 from services.frame_processor import process_one_frame
 from services.publication import is_private, private_node_ids, public_aircraft_payload, public_summaries
-from services.tasks import frame_loop
+from services.tasks import aircraft_flush, frame_loop
 from tests.node_helpers import register_test_node
 
 _FLAG = "POLLED_RADAR_PROBATION_ENABLED"
@@ -549,6 +550,32 @@ class TestFrameLoop:
     async def test_a_fleet_frame_still_does(self, monkeypatch):
         await _drain_one(monkeypatch, _FLEET)
         assert state.aircraft_dirty is True
+
+
+def test_a_node_sent_back_leaves_the_live_feed_while_nobody_sends(client, fence_on, monkeypatch):
+    monkeypatch.setattr(aircraft_flush, "AIRCRAFT_FLUSH_INTERVAL_S", 0.05)
+
+    def shown(expected: bool) -> bool:
+        """Whether the feed has the node's arcs, once it is as expected or 3 s are up."""
+        for _ in range(60):
+            feed = client.get("/api/radar/data/aircraft-live.json", params={"bbox": "33,-85,35,-83"}).json()
+            if bool(feed["detection_arcs"]) is expected:
+                break
+            time.sleep(0.05)
+        return bool(feed["detection_arcs"])
+
+    _seed_polled(**{_DESKTOP: "graduated"})
+    register_test_node(_DESKTOP, _PLACED_CFG)
+    for second in range(5):
+        process_one_frame(
+            _DESKTOP, _frame(1_700_000_000_000 + second * 1000), PassiveRadarPipeline(DEFAULT_NODE_CONFIG)
+        )
+    state.aircraft_dirty = True  # As the frame worker leaves it.
+    assert shown(True)
+
+    decision = {"trust_state": "probation", "epoch": 3}
+    assert client.put(f"/api/admin/desktops/{_DESKTOP}/trust", json=decision).status_code == 200
+    assert not shown(False)
 
 
 def _mirrored(node_id: str) -> list[str]:
