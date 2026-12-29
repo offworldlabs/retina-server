@@ -12,3 +12,8 @@ export function isSyntheticNode(info: { is_synthetic?: boolean }, id: string): b
   if (typeof info?.is_synthetic === "boolean") return info.is_synthetic;
   return SYNTHETIC_PREFIXES.some((p) => id.startsWith(p));
 }
+
+/** Whether a node_id is a desktop's: a computer running the RETINA Node app. */
+export function isDesktopId(id: string): boolean {
+  return id.startsWith("dsk");
+}

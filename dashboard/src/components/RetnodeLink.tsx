@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
+import { isDesktopId } from "../utils/nodeKind";
 
-// Every node serves its own site at <node id>.retnode.com.
+// Every node serves its own site at <node id>.retnode.com, but a desktop, since
+// the remote site is a Pi's.
 const RETNODE_DOMAIN = "retnode.com";
 
 // The id becomes a DNS label verbatim, so anything that is not one gets no
@@ -8,7 +10,7 @@ const RETNODE_DOMAIN = "retnode.com";
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 export function retnodeUrl(nodeId: string | null | undefined): string | null {
-  if (!nodeId || !DNS_LABEL.test(nodeId)) return null;
+  if (!nodeId || isDesktopId(nodeId) || !DNS_LABEL.test(nodeId)) return null;
   return `https://${nodeId.toLowerCase()}.${RETNODE_DOMAIN}`;
 }
 

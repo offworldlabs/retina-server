@@ -103,11 +103,12 @@ export function readStandings(body: { leaderboard?: unknown; total?: unknown } |
 /** Why an owned node has no rank, in the leaderboard page's words. The
  *  leaderboard ranks only what /api/radar/analytics publishes, which never
  *  includes a node registered private. Probation is a fact rather than the
- *  cause: whether it holds a radar back depends on a server switch the owner's
- *  list does not carry. */
+ *  cause: whether it holds a radar or a desktop back depends on a server switch
+ *  the owner's list does not carry. */
 export function unrankedReason(node: OwnedNode): string {
   if (node.location_private) return "Its location is private, so it is not published";
   if (node.polled?.trust_state === "probation") return "The radar is still on probation";
+  if (node.desktop?.trust_state === "probation") return "The node is still on probation";
   return "No published figures yet";
 }
 

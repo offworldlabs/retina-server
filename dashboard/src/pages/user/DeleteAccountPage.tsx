@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
 import "./DeleteAccountPage.css";
 
 /**
@@ -16,6 +17,8 @@ export default function DeleteAccountPage() {
   // Only the app console routes this page and /account, so its own host is
   // the site the web steps happen on, on every environment.
   const host = window.location.host;
+  // Where computers can be linked, one of them is unlinked rather than released.
+  const { desktopLinking } = useAuth();
   return (
     <>
       <div className="page-header">
@@ -103,13 +106,20 @@ export default function DeleteAccountPage() {
                 network recorded for each.
               </li>
               <li>
-                Your ownership of every node. Each node is released so that anyone can claim it, just as if you had
-                released it yourself, and the email address it was claimed with is cleared.
+                Your ownership of every node. Each node{desktopLinking && ", other than a computer you linked,"} is
+                released so that anyone can claim it, just as if you had released it yourself, and the email address it
+                was claimed with is cleared.
               </li>
               <li>
                 Radars you added by their address are removed from the network. We stop polling them and delete their
                 address, any stored password and their contact details.
               </li>
+              {desktopLinking && (
+                <li>
+                  Computers you linked are unlinked. They stop sending, and we delete what let us recognise each
+                  computer as yours.
+                </li>
+              )}
               <li>Your data API keys and any API access the account had.</li>
               <li>
                 The push notification registrations of your devices, your notification settings and the nodes you
@@ -132,9 +142,12 @@ export default function DeleteAccountPage() {
           <div className="card-body stack">
             <ul className="deletion-text deletion-list">
               <li>
-                Your nodes stay on the network with the data they have recorded. A released node stays registered for
-                its next owner to claim, and that owner sees only what it records after they claim it. A radar you
-                added stays on record as retired.
+                {desktopLinking
+                  ? "The data your nodes have recorded is kept."
+                  : "Your nodes stay on the network with the data they have recorded."}{" "}
+                A released node stays registered for its next owner to claim, and that owner sees only what it records
+                after they claim it. A radar you added{desktopLinking && " or a computer you linked"} stays on record as
+                retired.
               </li>
               <li>
                 Contact details entered on a node itself during its setup belong to the node, not to your account. They
@@ -155,7 +168,9 @@ export default function DeleteAccountPage() {
               <li>
                 Some records keep the account&rsquo;s internal ID. A node&rsquo;s history records which account renamed
                 it or switched its location between public and private, each radar you added records that you added it
-                and that you removed it, and a node records which account it last sent an offline alert to.
+                and that you removed it,
+                {desktopLinking && " each computer you linked records that you linked it and that you unlinked it,"} and a
+                node records which account it last sent an offline alert to.
               </li>
               <li>
                 The administrators&rsquo; event log notes, by the account&rsquo;s internal ID, that the account was

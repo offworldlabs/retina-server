@@ -608,6 +608,23 @@ describe("ownership and releasing", () => {
     expect(screen.queryByRole("button", { name: "Edit label" })).not.toBeInTheDocument();
   });
 
+  it("shows a computer's system and probation, and unlinks it once asked", async () => {
+    const desktop = { trust_state: "probation" as const, system: "macOS", device_type: "desktop-macos-arm64", app_version: "0.2.0", linked_at: "2026-12-29T10:00:00Z", epoch: 1 };
+    own(mine({ node_id: "dsk0a1b2c3d", claimed_with: null, desktop }));
+    vi.mocked(api.releaseNode).mockResolvedValue({ ok: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink this computer" }));
+
+    expect(card("This computer")).toHaveTextContent("SystemmacOS");
+    expect(within(card("This computer")).getByText("On probation")).toBeInTheDocument();
+    expect(screen.getByText("Unlink this computer?").parentElement).toHaveFocus();
+    expect(api.releaseNode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, unlink it" }));
+
+    expect(await screen.findByText(/^Unlinked\./)).toHaveTextContent("link it again from the app on that computer");
+    expect(api.releaseNode).toHaveBeenCalledWith("dsk0a1b2c3d");
+  });
+
   it("sends the owner of a polled radar to its radar page rather than offering a release", async () => {
     own(
       mine({

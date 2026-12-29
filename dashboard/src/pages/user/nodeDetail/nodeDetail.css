@@ -80,10 +80,11 @@
   max-width: 72ch;
 }
 
-/* Focused when the release lands, so a keyboard is not left on the button the
-   release took away and a screen reader reads it out. It is not a control,
-   so it draws no ring. */
-.node-release-note:focus {
+/* Focused when the release lands, or when unlinking asks first, so a keyboard
+   is not left on a button that has gone and a screen reader reads it out.
+   Neither is a control, so neither draws a ring. */
+.node-release-note:focus,
+.node-unlink-question:focus {
   outline: none;
 }
 

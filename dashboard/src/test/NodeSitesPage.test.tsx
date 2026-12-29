@@ -99,6 +99,17 @@ describe("NodeSitesPage", () => {
     expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
+  it("lists a computer running the app without a link to a site, while a Pi keeps its own", async () => {
+    const computer = { ...NODE, node_id: "dsk5e6f7a8b", node_ref: "nde6666666666", name: "Attic", desktop: { system: "macOS" } } as OwnedNode;
+    vi.mocked(api.myNodes).mockResolvedValue([NODE, computer]);
+    render(<NodeSitesPage />);
+
+    expect(await screen.findByText("Attic")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Rooftop/ })).toHaveAttribute("href", "https://ret1a2b3c4d.retnode.com");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByText(/a computer running the RETINA Node app have none/)).toBeInTheDocument();
+  });
+
   it("labels a node with no name by its node_ref, never the id its site is named after", async () => {
     vi.mocked(api.myNodes).mockResolvedValue([{ ...NODE, name: null }]);
     render(<NodeSitesPage />);

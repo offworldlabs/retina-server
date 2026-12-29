@@ -20,13 +20,16 @@ export default function NodeSitesPage() {
   if (loading) return <div className="empty-state">Loading…</div>;
 
   const nodes = data ?? [];
+  const hasDesktop = nodes.some((n) => n.desktop);
 
   const header = (
     <div className="page-header">
       <h1>Node Sites</h1>
       <p>
         Each Retina node serves its own site at <code className="mono">&lt;node id&gt;.retnode.com</code>.
-        Open it from here; a stock blah2 radar has none.
+        Open it from here; {hasDesktop
+          ? "a stock blah2 radar and a computer running the RETINA Node app have none"
+          : "a stock blah2 radar has none"}.
       </p>
     </div>
   );
