@@ -25,9 +25,10 @@ annulus stays the annulus.
 
 1. *Exact equality of the configured position.*  A second receiver registered
    with an existing site's coordinates carries the same number, at 6 decimals,
-   and the group keys on its lowest node id.  These groups are formed first and
-   their anchors are frozen: nothing in the second rule can re-anchor one, so a
-   site that is already published at one point keeps that point.
+   and the group keys on its anchor, the first of its nodes in the order below.
+   These groups are formed first and their anchors are frozen: nothing in the
+   second rule can re-anchor one, so a site that is already published at one
+   point keeps that point.
 
 2. *Proximity to an existing anchor, within NODE_FUZZ_SITE_KM.*  Sites are
    entered, not measured, and in practice two receivers on one roof are often
@@ -43,15 +44,27 @@ annulus stays the annulus.
 **Why the second rule is safe to apply.**  The objection to proximity grouping
 was that a node's offset would come to depend on its neighbours, so a
 neighbour connecting or disconnecting could move a node that did not move.
-Two properties close that off.  Positions are remembered, never dropped
-(``_positions``), so a disconnect changes nothing.  And the join is a
-deterministic greedy pass over node ids in sorted order, not a transitive
+Two properties close that off.  Positions are remembered while a node is
+offline (``_positions``), so a disconnect changes nothing.  And the join is a
+deterministic greedy pass over the nodes in a fixed order, not a transitive
 closure: every member is within the radius of its own anchor, a chain of
 near neighbours cannot pull a whole street into one site, and the result does
 not depend on connection order.  What remains is the case the exact rule
-always had — a newcomer with a lower id at an existing site becomes its
+always had — a newcomer earlier in the order at an existing site becomes its
 anchor — and that is a one-off re-fuzz of a site that was going to publish a
 second sample anyway.
+
+**Who takes part, and in what order.**  A node on probation
+(services/probation.py) is not published and is at no site: its position is left
+out, and forgotten at the next refresh if it was remembered.  The order is by
+id, with the nodes whose id the server mints (``MINTED_SYSTEMS`` in
+core/node_ids.py) after all the others.  The others are placed first, by both
+rules, as if there were no minted node; the minted ones then join the sites that
+are there, or form their own by the same two rules.  So a minted node anchors
+only a site that has no other kind of node in it, and the published point of
+every other node stays still when a minted one is approved, moves or leaves.  A
+group of minted nodes at one set of coordinates is not frozen towards a node of
+another kind that is alone at its own: the group joins that node.
 
 **What a lone node keeps.**  A node with no anchor within the radius keys on
 its own id and its own position, exactly as it did before this module existed.
@@ -73,7 +86,7 @@ distance:
 * ``beyond_radius`` — they sit outside the radius.  Aligning the two
   configurations or widening NODE_FUZZ_SITE_KM groups them.
 * ``both_exact_sites`` — each is already an exact-equality site, and the first
-  rule's anchors are frozen, so two of them are never merged however close
+  rule's groups are frozen, so two of them are never merged however close
   they are.  Widening the radius changes nothing; aligning the configurations
   does.
 * ``joined_nearer_site`` — one of them was joined to a different anchor,
@@ -91,6 +104,7 @@ from typing import NamedTuple
 
 from config.constants import node_fuzz_site_km
 from core import state
+from core.node_ids import MINTED_SYSTEMS, system_of
 from core.runtime_config import runtime_path
 from services.geo import KM_PER_DEG_LAT, haversine_km
 
@@ -107,7 +121,8 @@ _TTL_S = 30.0
 # second case.  A failure means the snapshot is older than it should be, not
 # that it is wrong, so the served answer stays the last good one either way: a
 # failed source keeps its previous positions, a failed active config read its
-# previous map.  A runtime file that cannot be read, or that parses but holds
+# previous map, and when it cannot be read who is on probation the whole site
+# map stays.  A runtime file that cannot be read, or that parses but holds
 # no node list (a document that is not an object, or a "nodes" that is neither
 # a list nor null), is skipped inside its source and does not count, since it
 # will not heal in seconds.
@@ -161,10 +176,11 @@ class _ActiveConfig(NamedTuple):
 
 
 _lock = threading.Lock()
-# node_id -> (lat, lon) as configured, last known.  Positions are overwritten,
-# never dropped: a node that goes offline must not dissolve the site it shares,
-# or its site-mate would move on the map every time it disconnected.  Bounded
-# by the number of nodes this process has ever seen.
+# node_id -> (lat, lon) as configured, last known, of every node that is not on
+# probation.  Nothing else takes a position out: a node that goes offline must
+# not dissolve the site it shares, or its site-mate would move on the map every
+# time it disconnected.  Bounded by the number of nodes this process has ever
+# seen.
 _positions: dict[str, tuple[float, float]] = {}
 # node_id -> the id its offset is keyed on.  Rebuilt whenever _positions is.
 _identities: dict[str, str] = {}
@@ -181,9 +197,9 @@ _expires_at: float = 0.0
 
 def _reset_for_tests() -> None:
     """Drop the snapshot.  Tests only."""
-    global _expires_at, _identities, _anchor_positions, _snapped_sites, _active
+    global _expires_at, _positions, _identities, _anchor_positions, _snapped_sites, _active
     with _lock:
-        _positions.clear()
+        _positions = {}
         _identities = {}
         _anchor_positions = {}
         _snapped_sites = frozenset()
@@ -319,6 +335,23 @@ def _km_between(a: tuple[float, float], b: tuple[float, float]) -> float:
     return haversine_km(a[0], a[1], b[0], b[1])
 
 
+def _is_minted(node_id: str) -> bool:
+    return system_of(node_id) in MINTED_SYSTEMS
+
+
+def _on_probation(node_id: str) -> bool | None:
+    """probation.standing, asked only about the nodes that can be on probation.
+
+    Imported here for the reason _positions_from_db gives, so a process with no
+    database still groups the nodes its files define.
+    """
+    if not _is_minted(node_id):
+        return False
+    from services import probation
+
+    return probation.standing(node_id)
+
+
 def _cluster(
     positions: dict[str, tuple[float, float]], radius_km: float
 ) -> tuple[dict[str, str], dict[str, tuple[float, float]]]:
@@ -329,48 +362,55 @@ def _cluster(
     (equal at ``_SITE_DECIMALS``) as an anchor, lowest id first, and nothing
     later can move them.  Pass two walks the remaining nodes in id order: each
     joins the nearest anchor within ``radius_km`` — an earlier-placed anchor
-    wins a tie — or becomes one.  A radius of zero (or less) is the exact rule
+    wins a tie — or becomes one.  Both passes run over the nodes that bring
+    their own id and then over the minted ones, whose groups may join a lone
+    anchor the first run left.  A radius of zero (or less) is the exact rule
     alone.
     """
     by_site: dict[tuple[float, float], list[str]] = {}
-    for node_id, position in positions.items():
-        by_site.setdefault(_site_key(position), []).append(node_id)
+    for node_id in sorted(positions, key=lambda node_id: (_is_minted(node_id), node_id)):
+        by_site.setdefault(_site_key(positions[node_id]), []).append(node_id)
+
+    # One entry per set of coordinates, in placement order.  A minted node at
+    # another node's coordinates goes where that node goes, and does not make a
+    # group of it: a lone node has to be placed as it would be without company.
+    sites: list[tuple[bool, bool, list[str]]] = []
+    for ids in by_site.values():
+        minted = _is_minted(ids[0])
+        lone = sum(_is_minted(node_id) is minted for node_id in ids) == 1
+        sites.append((minted, lone, ids))
+    sites.sort()
 
     identities: dict[str, str] = {}
     joined: dict[str, tuple[float, float]] = {}
-    # Anchors in placement order; a tie in distance goes to the earlier one.
-    anchors: list[tuple[str, tuple[float, float]]] = []
-
-    # An anchor's position is its own configured value, not the rounded key:
-    # a joined node is published from it, and it must be the number the
-    # anchor's own published point is computed from.
-    groups = sorted(((min(ids), ids) for ids in by_site.values() if len(ids) > 1), key=lambda g: g[0])
-    for anchor, ids in groups:
-        anchors.append((anchor, positions[anchor]))
-        for node_id in ids:
-            identities[node_id] = anchor
+    # Anchors in placement order, each with whether it was placed as a lone
+    # node; a tie in distance goes to the earlier one.
+    anchors: list[tuple[str, tuple[float, float], bool]] = []
 
     # A candidate anchor further than this in latitude alone is out of range,
     # which keeps the pass linear-ish for a fleet of hundreds without a spatial
     # index.  The 1.01 covers the haversine/flat-earth difference at this scale.
     lat_gate = (radius_km / KM_PER_DEG_LAT) * 1.01 if radius_km > 0 else -1.0
-    singles = sorted(ids[0] for ids in by_site.values() if len(ids) == 1)
-    for node_id in singles:
-        position = positions[node_id]
+    for _, lone, ids in sites:
+        # An anchor's position is its own configured value, not the rounded key:
+        # a joined node is published from it, and it must be the number the
+        # anchor's own published point is computed from.
+        position = positions[ids[0]]
         best: tuple[float, str, tuple[float, float]] | None = None
         if radius_km > 0:
-            for anchor, anchor_position in anchors:
-                if abs(anchor_position[0] - position[0]) > lat_gate:
+            for anchor, anchor_position, anchor_lone in anchors:
+                # Two exact-equality groups are never merged.
+                if not (lone or anchor_lone) or abs(anchor_position[0] - position[0]) > lat_gate:
                     continue
                 gap = _km_between(position, anchor_position)
                 if gap <= radius_km and (best is None or gap < best[0]):
                     best = (gap, anchor, anchor_position)
         if best is None:
-            anchors.append((node_id, position))
-            identities[node_id] = node_id
+            anchors.append((ids[0], position, lone))
+            identities.update(dict.fromkeys(ids, ids[0]))
         else:
-            identities[node_id] = best[1]
-            joined[node_id] = best[2]
+            identities.update(dict.fromkeys(ids, best[1]))
+            joined.update(dict.fromkeys(ids, best[2]))
     return identities, joined
 
 
@@ -385,13 +425,15 @@ def _refresh_locked() -> bool:
     source that raised keeps its previous positions while the others apply, and
     a failed active config read keeps the previous map, but the snapshot is
     behind on whatever failed, so ``_ensure_fresh`` retries after
-    _ERROR_RETRY_S, not the full TTL.
+    _ERROR_RETRY_S, not the full TTL.  When it cannot be read who is on
+    probation, the site map built before stays as it is.
     """
-    global _identities, _anchor_positions, _snapped_sites, _active
+    global _positions, _identities, _anchor_positions, _snapped_sites, _active
     complete = True
+    positions = dict(_positions)
     for source in (_positions_from_db, _positions_from_files, _positions_from_live):
         try:
-            _positions.update(source())
+            positions.update(source())
         except Exception:
             # One unavailable source must not cost the others, and none of them
             # is worth failing a published payload over.  The stale answer is
@@ -409,9 +451,22 @@ def _refresh_locked() -> bool:
         logger.exception("node_sites: active config read failed, keeping the previous map")
         complete = False
 
-    identities, joined = _cluster(_positions, node_fuzz_site_km())
+    # Asked after the positions, so a node that moved and went back to probation
+    # in one step is not taken in at its new place.
+    on_probation = {node_id: _on_probation(node_id) for node_id in positions}
+    if None in on_probation.values():
+        # Not knowing is no reason to take a node out of its site or to put one
+        # in: either would redraw the site until the read works again.  With no
+        # site map yet there is nothing to keep, and those nodes are left out.
+        if _identities:
+            return False
+        complete = False
+    positions = {node_id: position for node_id, position in positions.items() if on_probation[node_id] is False}
+
+    identities, joined = _cluster(positions, node_fuzz_site_km())
     # Swapped in whole rather than mutated in place, so a reader between two
     # statements never sees a node keyed on a site it has not finished joining.
+    _positions = positions
     _identities = identities
     _anchor_positions = joined
     _snapped_sites = frozenset(identities[node_id] for node_id in joined)
@@ -548,8 +603,7 @@ def _near_miss_reason(
     """Why two nodes this close were left at different sites.
 
     Inside the radius, ``_cluster`` can split a pair two ways only: both are
-    exact-equality sites (pass one places every such group as a frozen anchor,
-    and pass two joins lone nodes only), or one of them was a lone node that
+    exact-equality sites (two such groups are never merged), or one of them
     joined a different, nearer anchor, so it is no anchor the other could join.
     """
     if gap_km > radius_km:

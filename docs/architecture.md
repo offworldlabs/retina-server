@@ -340,16 +340,22 @@ are in [`arc-display.md`](arc-display.md).
   A retune keeps trust because the operator retuning says nothing about which
   box answers. It also means a wrong `fc` stays in the solve until someone
   notices, which the data-trust layer is meant to catch from ADS-B residuals.
-- **`routes/node_link.py` and `routes/link.py`**: desktop nodes. A computer
+- **`routes/node_link.py` and `routes/link.py`** — desktop nodes. A computer
   running the RETINA Node app asks for a code, and its owner types it on the
   site's `/link` page, while `DESKTOP_LINKING_ENABLED=1`. The server mints the
   `dsk` id, Mender plays no part, and the token works only with the
   `Retina-Machine-Id` of the computer it was linked on. A desktop is unvetted
-  too, so each link starts an epoch on probation (`services/probation.py`,
-  `DESKTOP_PROBATION_ENABLED`), which an administrator graduates in the Desktops
-  card on the admin Nodes page. A moved receiver or transmitter starts the next
-  one (`services/desktop_trust.py`). Unlinking retires the node until the same
-  account links it again. See [Desktop nodes](runbook.md#desktop-nodes).
+  too, so each link starts on probation until an administrator graduates it in
+  the Desktops card on the admin Nodes page (`services/probation.py`).
+  Unlinking retires the node until the same account links it again. See
+  [Desktop nodes](runbook.md#desktop-nodes).
+- **`services/desktop_trust.py`** — a desktop's probation has its own switch,
+  `DESKTOP_PROBATION_ENABLED`, and graduation holds for one epoch. A new
+  configuration starts a new epoch, on probation, when either position moves
+  more than `NODE_FUZZ_SITE_KM` from where the epoch started (so small steps
+  add up), the transmitter's callsign changes or a position is taken away. A
+  retune or a first position keeps the epoch. `node_events` gets at most 20 such
+  moves of a node in an hour; past that, epochs start without a row.
 - **`routes/tracks_archive.py`** — archive routes; `services/track_writer.py`
   stores solves with track key, lane, position sigma, anomaly flags, node kind,
   solve count and the refs their contributors were published under, one row

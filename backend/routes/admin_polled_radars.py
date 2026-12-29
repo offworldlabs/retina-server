@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.node_ids import POLLED_BLAH2, system_of
 from core.users import get_async_session, require_admin
 from routes.polled_radar_registration import PolledRadarProbeRequest, PolledRadarRegisterRequest, refused_response
 from services import blah2_poller, graduation, polled_registration, probation, publication
@@ -42,7 +43,7 @@ async def admin_polled_radars(
     session: AsyncSession = Depends(get_async_session),
 ):
     return {
-        "probation_enabled": probation.enabled(),
+        "probation_enabled": probation.enabled(POLLED_BLAH2),
         # Where it is false, a radar connected here would never be heard.
         "polling_enabled": blah2_poller.enabled(),
         "radars": await graduation.listing(session),
@@ -58,10 +59,12 @@ async def admin_set_polled_radar_trust(
 ):
     """Graduate a polled radar's current epoch, or return it to probation."""
     try:
+        if system_of(node_id) != POLLED_BLAH2:
+            raise graduation.NotHeld(node_id)
         await graduation.set_trust(
             session, node_id, trust_state=body.trust_state, epoch=body.epoch, actor=f"admin:{admin['email']}"
         )
-    except graduation.NotPolled:
+    except graduation.NotHeld:
         raise HTTPException(404, "Polled radar not found") from None
     except graduation.EpochMoved as exc:
         raise HTTPException(

@@ -52,20 +52,20 @@ logger = logging.getLogger(__name__)
 
 
 class PrivateNodeIds(frozenset):
-    """The private set, with every polled node on probation folded in.
+    """The private set, with every node on probation folded in.
 
     Probation reaches ids no table holds (services/probation.py fails closed on
-    an unknown `bla` id), so membership asks it per id, and while the fence is on
-    the set is never empty. Iterating or intersecting sees only the ids the
-    registry knows, so a reader asks about the node in hand rather than walking
-    the set.
+    an unknown `bla` or `dsk` id), so membership asks it per id, and while either
+    fence is on the set is never empty. Iterating or intersecting sees only the
+    ids the registry knows, so a reader asks about the node in hand rather than
+    walking the set.
     """
 
     def __contains__(self, node_id) -> bool:
         return frozenset.__contains__(self, node_id) or probation.in_probation(node_id)
 
     def __bool__(self) -> bool:
-        return frozenset.__len__(self) > 0 or probation.enabled()
+        return frozenset.__len__(self) > 0 or probation.any_enabled()
 
 
 # How long an answer is reused.  The choice is a registration, so it changes at
@@ -143,8 +143,8 @@ def _sync_engine():
 
 
 def _query() -> frozenset[str]:
-    """Every registered node that chose private, and every registered polled
-    node on probation, so iterating the set finds it as membership does.
+    """Every registered node that chose private, and every registered node on
+    probation, so iterating the set finds it as membership does.
 
     ``Node.publication`` is read for every node rather than filtered to the
     private ones, because probation is answered per id and a filter would drop
@@ -171,7 +171,7 @@ def invalidate() -> None:
 def private_node_ids() -> PrivateNodeIds:
     """Node ids whose owner chose not to publish, as of at most _TTL_S ago.
 
-    Membership also covers polled nodes on probation, answered live (see
+    Membership also covers nodes on probation, answered live (see
     ``PrivateNodeIds``).  Otherwise a node absent from ``nodes`` is public:
     registration is what records the choice, and the synthetic fleet and any
     pre-registration node never made one.  The default is public because that
@@ -246,7 +246,7 @@ def public_aircraft_payload(data: dict) -> dict:
     stripped by the per-owner filter as before.
 
     Returns the input object itself when the private set is empty, which it
-    never is while the probation fence is on.
+    never is while a probation fence is on.
     """
     try:
         private = private_node_ids()
@@ -348,7 +348,7 @@ async def registered_private(node_ids: list[str]) -> frozenset[str]:
     """Which of `node_ids` registered private, for the owner's own node list.
 
     Read from the database rather than the cache: ``private_node_ids`` also
-    counts polled nodes on probation, which are held back for another reason.
+    counts nodes on probation, which are held back for another reason.
     """
     if not node_ids:
         return frozenset()

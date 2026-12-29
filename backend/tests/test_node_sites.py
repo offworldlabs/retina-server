@@ -9,12 +9,15 @@ this module existed, or adopting it would re-fuzz everybody.
 """
 
 import math
+import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from core import state
 from services import node_sites as ns
+from services import probation
 from services import public_location as pl
 from services.geo import haversine_km
 
@@ -576,6 +579,44 @@ class TestSources:
         clock[0] += 6.0
         ns.site_identity("example-node-a")
         assert db_reads == [1000.0]
+
+
+class TestTrust:
+    _FLEET, _DESKTOP = "ret1a2b3c4d", "dsk1a2b3c4d"
+
+    @pytest.fixture(autouse=True)
+    def _trust(self, monkeypatch):
+        for switch in ("POLLED_RADAR_PROBATION_ENABLED", "DESKTOP_PROBATION_ENABLED"):
+            monkeypatch.delenv(switch, raising=False)
+        _connect(self._FLEET, _SITE_LAT, _SITE_LON)
+        self.alone = self._after_refresh(monkeypatch)
+        _connect(self._DESKTOP, _SITE_LAT + 60 / 111_195.0, _SITE_LON)
+
+    def _after_refresh(self, monkeypatch, *approved, error=None):
+        """The fleet node's point and uncertainty once the sites are rebuilt under this trust."""
+        monkeypatch.setattr(probation, "_query", Mock(return_value=(frozenset(approved), {}), side_effect=error))
+        probation.invalidate()
+        ns._expires_at = 0.0
+        return pl.public_latlon(_SITE_LAT, _SITE_LON, self._FLEET), pl.location_uncertainty_km(self._FLEET)
+
+    def test_a_node_on_probation_is_at_no_site(self, monkeypatch):
+        assert self._after_refresh(monkeypatch) == self.alone
+        assert self._after_refresh(monkeypatch, self._DESKTOP) != self.alone
+        state.connected_nodes.pop(self._DESKTOP)  # its position is only remembered from here on
+        assert self._after_refresh(monkeypatch) == self.alone
+
+    def test_an_approved_node_joins_and_the_fleet_stays_where_it_was(self, monkeypatch):
+        minted = {"dsk0000000a": 56, "dsk0000000b": -60, "bla0000000c": -60}
+        for node_id, metres in {"ret2b3c4d5e": 56, **minted}.items():
+            _connect(node_id, _SITE_LAT + metres / 111_195.0, _SITE_LON)
+        assert self._after_refresh(monkeypatch, *minted)[0] == self.alone[0]
+        assert {ns.site_identity(node_id) for node_id in ("ret2b3c4d5e", *minted)} == {self._FLEET}
+
+    def test_a_failed_trust_read_leaves_the_sites_as_they_were(self, monkeypatch):
+        joined = self._after_refresh(monkeypatch, self._DESKTOP)
+        assert self._after_refresh(monkeypatch, error=RuntimeError("database is locked")) == joined
+        assert ns.site_identity(self._DESKTOP) == self._FLEET
+        assert ns._expires_at <= time.monotonic() + ns._ERROR_RETRY_S
 
 
 def test_km_between_is_the_real_distance():

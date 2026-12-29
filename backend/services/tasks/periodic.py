@@ -25,6 +25,7 @@ from config.constants import (
     is_num,
 )
 from core import state
+from services import probation
 from services.adsb_regions import Box, Region, is_position_absent, is_usable, regions_for_nodes
 from services.frame_processor import flush_all_archive_buffers
 from services.geo import haversine_km
@@ -294,23 +295,24 @@ async def _fetch_external_adsb() -> bool:
     not earned.
     """
     active_nodes = [
-        info
-        for info in list(state.connected_nodes.values())
+        (node_id, info)
+        for node_id, info in list(state.connected_nodes.items())
         if info.get("status") != "disconnected" and info.get("config")
     ]
     if not active_nodes:
         return False
 
-    if all(info.get("is_synthetic", False) for info in active_nodes):
+    if all(info.get("is_synthetic", False) for _, info in active_nodes):
         logging.debug("All nodes synthetic — skipping external ADS-B fetch")
         return False
 
-    real_nodes = [n for n in active_nodes if not n.get("is_synthetic", False)]
+    real_nodes = [(node_id, n) for node_id, n in active_nodes if not n.get("is_synthetic", False)]
     source_nodes = real_nodes if real_nodes else active_nodes
     positions = []
+    on_probation = []
     half_positioned = 0
     over_margin: list[float] = []
-    for n in source_nodes:
+    for node_id, n in source_nodes:
         lat, lon = n["config"].get("rx_lat"), n["config"].get("rx_lon")
         # Half a fix is no fix.  Substituting 0.0 for the missing half puts the
         # node on the prime meridian off West Africa, which is_usable cannot
@@ -322,6 +324,7 @@ async def _fetch_external_adsb() -> bool:
                 half_positioned += 1
             continue
         positions.append((lat, lon))
+        on_probation.append(probation.in_probation(node_id))
         # The margin every region is padded by is an assumption about the fleet's
         # configuration; node_config accepts max_range_km up to 1000 km. A node
         # beyond the margin detects aircraft its region never asks for, so the
@@ -344,7 +347,7 @@ async def _fetch_external_adsb() -> bool:
             max(over_margin),
         )
 
-    regions = regions_for_nodes(positions)
+    regions = regions_for_nodes(positions, on_probation)
     if not regions:
         # HTTP-ingest nodes are registered with `{"node_id": ...}` as their
         # whole config, which passes the truthiness filter above and carries

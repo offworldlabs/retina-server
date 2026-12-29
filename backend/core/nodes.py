@@ -478,8 +478,9 @@ class NodeEvent(Base):
     a desktop starting a new epoch, oldest first and never rewritten.
 
     Keyed to `nodes` without a cascade, so the record of who released a
-    radar's data outlives its registration. `actor` is `admin:<email>` for an
-    administrator and `poller` for the poller.
+    node's data outlives its registration. `actor` is `admin:<email>` for an
+    administrator, the account's id for an owner, `poller` for the poller and
+    `node` for a desktop whose own configuration started the epoch.
     """
 
     __tablename__ = "node_events"

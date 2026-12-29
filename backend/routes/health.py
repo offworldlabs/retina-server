@@ -10,6 +10,7 @@ import os
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from core.node_ids import DESKTOP
 from routes.sim_ingest import synthetic_fleet_enabled
 from services import blah2_poller, polled_registration, probation
 from services.health import compute_health_issues
@@ -37,10 +38,11 @@ async def health(strict: bool = Query(False)):
     ``polled_radar_probation`` rides along on the same terms: it says whether
     this deployment holds unvetted polled radars back from the solve, the
     archive and the public map. On by default;
-    POLLED_RADAR_PROBATION_ENABLED=0 switches it off. ``polled_radar_polling``
-    says whether this deployment polls registered radars at all, which exactly
-    one environment may, and ``polled_radar_registration`` whether it takes new
-    ones.
+    POLLED_RADAR_PROBATION_ENABLED=0 switches it off. ``desktop_probation`` says
+    the same of linked desktops, and DESKTOP_PROBATION_ENABLED=0 switches that
+    off. ``polled_radar_polling`` says whether this deployment polls registered
+    radars at all, which exactly one environment may, and
+    ``polled_radar_registration`` whether it takes new ones.
 
     The strict body is left alone. A readiness probe's caller reads the status
     code and nothing else, and an uptime monitor parsing a 503 for a feature
@@ -51,6 +53,7 @@ async def health(strict: bool = Query(False)):
     fleet = {
         "synthetic_fleet": synthetic_fleet_enabled(os.environ),
         "polled_radar_probation": probation.enabled(),
+        "desktop_probation": probation.enabled(DESKTOP),
         "polled_radar_polling": blah2_poller.enabled(),
         "polled_radar_registration": polled_registration.enabled(),
     }
