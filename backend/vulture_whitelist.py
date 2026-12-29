@@ -395,31 +395,15 @@ pad_lon
 location_name
 
 
-# ── core/node_links.py, services/desktops.py, routes/node_schemas.py ──────────
-# The link tables and models land one commit ahead of the routes that use them.
-# This block goes with those routes.
-PENDING_S
-APPROVED_S
-DENIED
-REGISTERED
-_.user_code_hash
-_.app_version
-_.source_hash
-new_device_code
-same_network
-LinkStartRequest
-machine_id
-LinkStartResponse
-device_code
-user_code
+# ── routes/node_schemas.py, LinkStartResponse ─────────────────────────────────
+# Fields only the serialiser reads, on their way to the computer that asked.
 verification_uri
 verification_uri_complete
-LinkPollRequest
-LinkPollResponse
-LinkRegisterRequest
-LinkRegisterResponse
-MAX_DESKTOPS_PER_ACCOUNT
-_.released_owned_since
+
+# ── services/node_linking.py ──────────────────────────────────────────────────
+# SQLAlchemy reads it when it writes an error out: it keeps the statement's
+# parameters, codes' hashes among them, out of the text.
+_.hide_parameters
 
 
 # ── core/nodes.py, ProbationEvidence ──────────────────────────────────────────

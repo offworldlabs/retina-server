@@ -40,11 +40,14 @@ FRAME = {
 }
 
 # Every operationId the contract has published: the four the frozen 1.1.1
-# document carried, plus 1.2.0's `putContact` and 1.3.0's three claim
-# operations. A generated client turns these into method names, so they are as
+# document carried, plus 1.2.0's `putContact`, 1.3.0's three claim operations
+# and 1.9.0's three for linking a computer. A generated client turns these into method names, so they are as
 # much part of the contract as any field.
 OPERATION_IDS = {
     ("/v1/nodes/register", "post"): "registerNode",
+    ("/v1/nodes/link", "post"): "startNodeLink",
+    ("/v1/nodes/link/poll", "post"): "pollNodeLink",
+    ("/v1/nodes/link/register", "post"): "registerLinkedNode",
     ("/v1/nodes/detection", "post"): "postDetection",
     ("/v1/nodes/heartbeat", "post"): "postHeartbeat",
     ("/v1/nodes/config", "put"): "putConfig",
@@ -53,6 +56,9 @@ OPERATION_IDS = {
     ("/v1/nodes/claim", "get"): "getClaim",
     ("/v1/nodes/claim/resend", "post"): "resendClaim",
 }
+
+# The ones a node calls before it has a token, to get one.
+UNAUTHENTICATED = {operation for operation in OPERATION_IDS if operation[0].endswith(("/register", "/link", "/poll"))}
 
 X_RETRY_VALUES = {"never", "retry-after", "backoff"}
 
@@ -205,11 +211,14 @@ def test_the_timestamps_are_still_typed_as_datetimes(document):
 
 CONFIG_REF = {"$ref": "#/components/schemas/NodeConfig"}
 
-# The two places a configuration enters the API.
+# The places a configuration enters the API.
 CONFIG_BODIES = {
     "POST /v1/nodes/register": lambda document: document["components"]["schemas"]["RegisterRequest"]["properties"][
         "config"
     ],
+    "POST /v1/nodes/link/register": lambda document: document["components"]["schemas"]["LinkRegisterRequest"][
+        "properties"
+    ]["config"],
     "PUT /v1/nodes/config": lambda document: document["paths"]["/v1/nodes/config"]["put"]["requestBody"]["content"][
         "application/json"
     ]["schema"],
@@ -328,7 +337,7 @@ def test_the_bearer_scheme_is_published(document):
 def test_every_endpoint_but_registration_requires_the_bearer(document):
     requires = {(path, method) for path, method, operation in _operations(document) if operation.get("security")}
 
-    assert requires == set(OPERATION_IDS) - {("/v1/nodes/register", "post")}
+    assert requires == set(OPERATION_IDS) - UNAUTHENTICATED
 
 
 # ── behaviour the schema cannot carry on its own ─────────────────────────────
@@ -346,7 +355,10 @@ def test_every_refusal_is_annotated_with_what_the_node_may_do(document):
 def test_only_a_refused_credential_is_terminal(document):
     """`x-terminal` means an operator has to act, and a node that keeps retrying
     is making things worse. If anything else acquires it, the vocabulary in the
-    application description needs rewriting rather than this test relaxing."""
+    application description needs rewriting rather than this test relaxing.
+
+    A desktop's token used on another computer is refused as one, on every
+    operation that takes a token."""
     terminal = {name for name, response in _error_responses(document) if response["x-terminal"]}
 
     assert terminal == {
@@ -357,13 +369,14 @@ def test_only_a_refused_credential_is_terminal(document):
         "POST /v1/nodes/claim/resend 401",
         "POST /v1/nodes/detection 401",
         "POST /v1/nodes/heartbeat 401",
-    }
+    } | {f"{method.upper()} {path} 403" for path, method in set(OPERATION_IDS) - UNAUTHENTICATED}
 
 
 def test_only_the_operations_that_cost_a_mailbox_or_the_pipeline_are_rate_limited(document):
     """A declared 429 an operation cannot emit is a refusal a node writes a
     handler for and never sees. The claim GET reads three rows and is polled
-    every few seconds by design, so it does not carry one."""
+    every few seconds by design, so it does not carry one. Linking a computer
+    takes no token, so anybody at all can call it."""
     limited = {f"{method.upper()} {path}" for path, method, op in _operations(document) if "429" in op["responses"]}
 
     assert limited == {
@@ -371,6 +384,9 @@ def test_only_the_operations_that_cost_a_mailbox_or_the_pipeline_are_rate_limite
         "POST /v1/nodes/heartbeat",
         "PUT /v1/nodes/claim",
         "POST /v1/nodes/claim/resend",
+        "POST /v1/nodes/link",
+        "POST /v1/nodes/link/poll",
+        "POST /v1/nodes/link/register",
     }
 
 

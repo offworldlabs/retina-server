@@ -155,6 +155,7 @@ def _clean_db():
         NodeClaimChallenge,
         NodeConfig,
         NodeEvent,
+        NodeReport,
         NodeReregisterApproval,
         NodeReregisterHold,
         NodeToken,
@@ -212,8 +213,8 @@ def _clean_db():
             await session.execute(delete(User))
             # Children before parent: node_events, polled_radars, node_configs,
             # node_tokens, node_claims, node_claim_challenges,
-            # node_reregister_approvals, node_reregister_holds, desktops and
-            # probation_evidence all carry a foreign key to nodes (and
+            # node_reregister_approvals, node_reregister_holds, node_reports,
+            # desktops and probation_evidence all carry a foreign key to nodes (and
             # polled_radar_endpoint_history one to polled_radars), and PRAGMA
             # foreign_keys=ON (core/users.py) enforces it on every connection.
             await session.execute(delete(NodeEvent))
@@ -227,6 +228,7 @@ def _clean_db():
             await session.execute(delete(NodeClaim))
             await session.execute(delete(NodeReregisterApproval))
             await session.execute(delete(NodeReregisterHold))
+            await session.execute(delete(NodeReport))
             await session.execute(delete(Node))
             # The Mender mirror: no keys to anything, but a snapshot left
             # behind would make the next test's mirror fresh.
@@ -282,6 +284,7 @@ def _reset_module_state():
         infrastructure,
         known_claiming,
         node_bias,
+        node_linking,
         node_refs,
         probation,
         publication,
@@ -306,6 +309,7 @@ def _reset_module_state():
         known_claiming,
         dark_follow,
         node_bias,
+        node_linking,
         node_refs,
         probation,
         publication,

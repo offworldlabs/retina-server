@@ -1,6 +1,7 @@
-"""Fixed-window rate limits for the node API, and for probing a polled radar.
+"""Fixed-window rate limits for the node API, for probing a polled radar, and for
+guessing the code a computer shows.
 
-Four limiters, because four things need bounding and they are not the same
+Five limiters, because five things need bounding and they are not the same
 thing. The authenticated paths are limited per (node_id, endpoint) and refuse
 with a 429: the caller already holds a token, so telling it that it is going too
 fast leaks nothing it does not know. Registration has no token, so it is limited
@@ -8,10 +9,12 @@ on the node_id in the request body and refuses with the shared 403 rather than a
 429. Claiming is authenticated but is bounded on the address as well as the
 node, because what it spends is somebody else's mailbox rather than this
 server's time. Probing a polled radar is limited per account, because each probe
-is a request this server sends to a host the caller chose.
+is a request this server sends to a host the caller chose. A wrong code on the
+link page is limited per account and per source, because a right one links
+somebody's computer.
 
 The claim limiter counts in the database, in core/rate_counters.py, and the
-other three count in process memory. An allowance of mail to somebody else's
+other four count in process memory. An allowance of mail to somebody else's
 mailbox bounds nothing if a restart refills it or a second worker doubles it.
 
 Detections are held to 8 a second, sized against the 2 Hz contract ceiling
@@ -186,6 +189,22 @@ class FixedWindowCounters:
             for key in keys:
                 if key in self._counters:
                     self._counters[key] = (self._counters[key][0], 0)
+
+    def give_back(self, keys: Sequence[tuple[str, object]]) -> None:
+        """Take one admitted request off each of these keys, in the window they
+        are in, for a caller that spends before it knows whether the request
+        counts.
+
+        A key with nothing left on it is let go of. Kept, requests that didn't
+        count could fill a `refuse_when_full` map, with no limit to stop them.
+        """
+        with self._lock:
+            for key in keys:
+                window_end, count = self._counters.get(key, (0.0, 0))
+                if count > 1:
+                    self._counters[key] = (window_end, count - 1)
+                else:
+                    self._counters.pop(key, None)
 
     def _reclaim_if_crowded(self, now: float) -> None:
         """Drop counters whose window has passed, and warn about what is left.
@@ -471,3 +490,46 @@ class PolledProbeRateLimiter:
 
 
 polled_probe_limiter = PolledProbeRateLimiter()
+
+
+# (wrong codes, window in seconds) on the page where an owner types the code
+# their computer shows. The first bounds one account guessing, the second one
+# person with many accounts.
+LINK_CODE_ACCOUNT_LIMIT = (10, 900)
+LINK_CODE_SOURCE_LIMIT = (30, 900)
+
+# As MAX_POLLED_PROBE_KEYS: accounts are cheap and so are sources.
+MAX_LINK_CODE_KEYS = 20_000
+
+
+class LinkCodeLimiter:
+    """Per account and per source, for a wrong code on the site's link page.
+
+    A try is spent before the code is looked up and given back when it was a
+    real one, so guesses sent at once cannot all be let through on the count
+    before them.
+    """
+
+    def __init__(self, clock: Clock = time.monotonic, max_tracked: int = MAX_LINK_CODE_KEYS) -> None:
+        self._counters = FixedWindowCounters(clock, max_tracked, refuse_when_full=True, label="link code limit map")
+
+    def reset(self) -> None:
+        """Clear every tracked counter. For test fixtures only."""
+        self._counters.reset()
+
+    def admit(self, user_id: str, source: str) -> int | None:
+        """Spend one try, or answer how many seconds to wait for the next."""
+        account, caller = self._keys(user_id, source)
+        wait_s = self._counters.admit([(account, *LINK_CODE_ACCOUNT_LIMIT), (caller, *LINK_CODE_SOURCE_LIMIT)])
+        return None if wait_s is None else max(1, math.ceil(wait_s))
+
+    def give_back(self, user_id: str, source: str) -> None:
+        """The try just spent was a real code."""
+        self._counters.give_back(self._keys(user_id, source))
+
+    @staticmethod
+    def _keys(user_id: str, source: str) -> tuple[tuple[str, object], tuple[str, object]]:
+        return (user_id, "link_code_account"), (source, "link_code_source")
+
+
+link_code_limiter = LinkCodeLimiter()

@@ -63,6 +63,8 @@ class NodeLinkRequest(Base):
     device_type: Mapped[str] = mapped_column(String(32))
     app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_hash: Mapped[str] = mapped_column(String(80))
+    # The same of the /48 around an IPv6 source, null for any other.
+    ipv6_48_hash: Mapped[str | None] = mapped_column(String(80), nullable=True)
     state: Mapped[str] = mapped_column(String(16), default=PENDING)
     created_at: Mapped[float] = mapped_column(Float)
     # The end of the wait the request is in, which an approval moves on. The
@@ -109,7 +111,7 @@ def user_code_hash(typed: str) -> str:
 
 def source_hash(source: str) -> str:
     """Where a request came from, as its row keeps it: `source` is what
-    services.client_source.client_source made of the caller.
+    services.client_source made of the caller.
 
     The address family stays readable in front, for `same_network`.
     """

@@ -36,3 +36,18 @@ def client_source(request: Request) -> str:
             return str(address.ipv4_mapped)
         return str(ip_network(f"{address}/64", strict=False))
     return str(address)
+
+
+def ipv6_48(source: str) -> str | None:
+    """The /48 an IPv6 `source` of client_source's lies in, None for any other.
+
+    One customer can be given a whole /48, which is 65,536 sources, so a limit
+    kept per source alone doesn't hold them. Where a provider gives out less,
+    the /48 is many homes: a limit on it goes beside the one per source, and
+    has to leave room for all of them.
+    """
+    try:
+        network = ip_network(source)
+    except ValueError:
+        return None
+    return str(network.supernet(new_prefix=48)) if network.version == 6 else None

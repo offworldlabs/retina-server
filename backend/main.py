@@ -107,6 +107,7 @@ from routes.data_v1 import router as data_v1_router
 from routes.detections_archive import router as detections_archive_router
 from routes.fleet_mender_sync import router as fleet_mender_sync_router
 from routes.health import router as health_router
+from routes.link import LinkCodeLogFilter
 from routes.link import router as link_router
 from routes.map_nodes import router as map_nodes_router
 from routes.mender_sync import router as mender_sync_router
@@ -192,6 +193,9 @@ if _owns_logging:
 # handshake, a denial response it sent whole; see RefusedUpgradeLogFilter. On
 # its logger, whoever configured logging, since that error is uvicorn's own.
 logging.getLogger("uvicorn.error").addFilter(RefusedUpgradeLogFilter())
+# And its access log prints each request's path, which on the link page's routes
+# holds the code that links a computer.
+logging.getLogger("uvicorn.access").addFilter(LinkCodeLogFilter())
 
 log_destination()
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RETINA node ingest
-  version: 1.8.0
+  version: 1.9.0
   description: |
     The RETINA server's HTTP API. The paths under `/v1/nodes` are the RETINA node
     ingest contract, generated from the server and versioned as a unit; everything
@@ -19,11 +19,12 @@ info:
     |---|---|
     | `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema |
     | `401` | The bearer token is bad, revoked or expired |
-    | `403` | Registration refused, without saying why |
+    | `403` | Registration refused, without saying why. For a desktop also `link_invalid` or `desktop_limit`, when it registers, and `wrong_machine`, its token used on another computer |
+    | `404` | `not_found`: this server does not link computers |
     | `409` | The frame names a `config_version` this server never issued, or the node already has an owner |
     | `413` | The body exceeded the cap for its path |
     | `429` | Rate limited |
-    | `503` | `mail_unavailable`: this server cannot send mail, so nothing was sent and nothing was recorded |
+    | `503` | `mail_unavailable`: this server cannot send mail, so nothing was sent and nothing was recorded. `unavailable`: a computer could not be linked just now, and nothing was recorded |
 
     One refusal does not carry `Error`, and it is the only one: the `409` on
     `PUT /v1/nodes/claim` answers with `ClaimResponse` instead. Nothing the node can
@@ -32,7 +33,7 @@ info:
     reconciles against without a second call. Every other refusal under this prefix
     wears `Error`.
 
-    `403` is deliberately opaque: unknown device, not yet accepted by Mender, a
+    Registration's `403` is deliberately opaque: unknown device, not yet accepted by Mender, a
     signature that does not verify or is missing where one is needed, registered and
     not yet allowed to register again, and in cooldown are one response, at one
     latency, with one `Retry-After`. Registration is limited per `node_id` and
@@ -43,7 +44,8 @@ info:
     A path under the prefix this server does not route, or a routed one called with
     the wrong method, answers in this same taxonomy too, as `{"error": "not_found"}`
     or `{"error": "method_not_allowed"}` respectively. Neither is a per-operation
-    response, so neither is declared on any individual operation below.
+    response, so neither is declared on any individual operation below, apart from
+    the `404` on the three that link a computer, which a server can have switched off.
 
     ## Retry semantics: `x-retry` and `x-terminal`
 
@@ -60,8 +62,10 @@ info:
     | `backoff` | Retry with exponential backoff and jitter |
 
     `x-terminal: true` says the condition will not clear by anything the node can do:
-    it needs an operator. Only a refused credential is terminal, and the response
-    that carries it is the one case where continuing to retry makes things worse.
+    it needs an operator, or the owner of a desktop. Only a refused credential is
+    terminal, a token that is dead or one used on another computer than its own, and
+    the responses that carry it are the cases where continuing to retry makes things
+    worse.
 
     ## Body cap: `x-max-body-bytes`
 
@@ -272,6 +276,384 @@ paths:
           x-terminal: false
       x-cadence: once per node lifetime, plus operator reactivation
       x-max-body-bytes: 8192
+  /v1/nodes/link:
+    post:
+      tags:
+      - registration
+      summary: Ask for a code to link this computer with.
+      description: |-
+        Unauthenticated. How a program on its owner's own computer, a desktop node, becomes a node:
+
+        1. it asks for a code here, when somebody at the computer wants it linked;
+        2. it shows `user_code` and `verification_uri`, and polls `POST /v1/nodes/link/poll`;
+        3. the owner opens the address, signs in, compares the code and confirms;
+        4. it registers with `POST /v1/nodes/link/register`, and is a node like any other.
+
+        This is the device flow of RFC 8628, with the names that document gives the fields.
+
+        `machine_id` says which computer is asking: the SHA-256 of an id the operating system gives the
+        computer, as 64 lowercase hex digits, so the id itself never leaves it. It has to come out the
+        same every time and different on every computer. It lets the owner be asked whether this is a
+        computer they had before, and it is sent with every later call: here, when registering, and
+        beside the token as `Retina-Machine-Id`.
+
+        `device_code` is a secret. Whoever has it can register as the node its owner approved, so keep
+        it in a file nobody else can read, send it nowhere but to the two calls below, and never show or
+        log it. `user_code` is the one to show, large and exactly as given, and
+        `verification_uri_complete` is the address with the code in it, for a link or a QR code. Show
+        the code beside such a link all the same: comparing it is how the owner knows the request is
+        their own.
+
+        The code waits 15 minutes for an answer. Nothing else has happened by then: no node exists, and an
+        old node the owner means to replace keeps running until this computer has registered.
+      operationId: startNodeLink
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkStartRequest'
+        required: true
+      responses:
+        '200':
+          description: Show `user_code`, keep `device_code` secret, and start polling.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkStartResponse'
+        '400':
+          description: The body failed the schema, as `invalid_body`. `detail` names the offending field
+            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+            unchanged will not help.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '404':
+          description: '`not_found`: this server does not link computers. Say so, and ask again only when
+            somebody at the computer does.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '413':
+          description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
+            parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
+            alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
+            puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '429':
+          description: '`rate_limited`: too many calls from this network address, or, when asking for
+            a code, too many codes still waiting for an answer. Nothing was recorded, and a code already
+            given stays as good as it was.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        '503':
+          description: '`unavailable`: the server could not do this just now. Nothing was recorded, and
+            a code already given stays as good as it was. Send the same request again after `Retry-After`.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        5XX:
+          description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
+            and carries whatever body that gateway sends instead of this `Error`. Abandon the request
+            and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
+            the node''s next frame or beat rather than a resend of this one, while registration and configuration
+            retry the identical body.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: backoff
+          x-terminal: false
+      x-cadence: when somebody at the computer asks for it, and never automatically
+      x-max-body-bytes: 2048
+  /v1/nodes/link/poll:
+    post:
+      tags:
+      - registration
+      summary: Ask whether the owner has answered.
+      description: |-
+        Unauthenticated. Whether the owner has answered.
+
+        Wait `interval` seconds between two polls, 5 to begin with, and always the number in the last
+        answer. After no answer at all, or a `5XX`, wait longer each time.
+
+        | `status` | What to do |
+        |---|---|
+        | `pending` | Nobody has answered yet. Keep polling |
+        | `slow_down` | The same, but this poll came too soon and `interval` has gone up. Keep to the new one from now on |
+        | `approved` | Register with `POST /v1/nodes/link/register`. There are 24 hours for it, so somebody can finish setting the node up first, and nothing to poll for meanwhile |
+        | `denied` | The owner refused. Forget the code, and ask for another only when somebody at the computer wants to |
+        | `expired` | The code is no longer good: nobody answered in time, it has been used, or the server does not know it. As with `denied` |
+      operationId: pollNodeLink
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkPollRequest'
+        required: true
+      responses:
+        '200':
+          description: Where the request stands, and how long to wait before the next poll.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkPollResponse'
+        '400':
+          description: The body failed the schema, as `invalid_body`. `detail` names the offending field
+            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+            unchanged will not help.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '404':
+          description: '`not_found`: this server does not link computers. Say so, and ask again only when
+            somebody at the computer does.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '413':
+          description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
+            parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
+            alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
+            puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '429':
+          description: '`rate_limited`: too many calls from this network address, or, when asking for
+            a code, too many codes still waiting for an answer. Nothing was recorded, and a code already
+            given stays as good as it was.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        '503':
+          description: '`unavailable`: the server could not do this just now. Nothing was recorded, and
+            a code already given stays as good as it was. Send the same request again after `Retry-After`.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        5XX:
+          description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
+            and carries whatever body that gateway sends instead of this `Error`. Abandon the request
+            and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
+            the node''s next frame or beat rather than a resend of this one, while registration and configuration
+            retry the identical body.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: backoff
+          x-terminal: false
+      x-cadence: every `interval` seconds while a code waits for its answer
+      x-max-body-bytes: 1024
+  /v1/nodes/link/register:
+    post:
+      tags:
+      - registration
+      summary: Register an approved computer and obtain its bearer token.
+      description: |-
+        Unauthenticated, but for the code. Turns an approval into a node with a token of its own.
+
+        Call it once `POST /v1/nodes/link/poll` says `approved` and the node has a configuration to send.
+        `device_code` and `machine_id` are the ones of the request that was approved: a code is good on
+        its own computer only. `config` is the same object as on `POST /v1/nodes/register`, and the
+        agreements are the same but for remote management, which a desktop does not have.
+
+        The answer carries `node_id`, which the server chooses. It can be the id of a node the owner had
+        before, when they said that this is the same computer or replaces one, and that node's earlier
+        token is dead from then on. Store the token as any node does, readable by nobody else, and send
+        it with `Retina-Machine-Id`. From here on a desktop is a node like any other: heartbeats,
+        configuration and detections.
+
+        ## If the answer is lost
+
+        Register again with the same code. Until the token it gave has been used, the answer is the same
+        node with a new token, and the token before it is dead. So store the token before the first
+        call that uses it. Once it has been used, the code is spent.
+
+        ## What a refusal means
+
+        A `400` or a `503` leaves the approval good, and so does `desktop_limit`: put right what it names,
+        and register again with the same code. `link_invalid` is the end of the code.
+
+        ## When the token stops working
+
+        A `401` later on means the owner unlinked this computer, or another one took its node over. Stop
+        sending, say so, and ask for a new code only when somebody at the computer wants to link it again.
+        Never do it automatically: the owner has to confirm every code.
+      operationId: registerLinkedNode
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkRegisterRequest'
+        required: true
+      responses:
+        '200':
+          description: Registered. Store `node_id` and the token together, then move on to heartbeat and
+            detections.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkRegisterResponse'
+        '400':
+          description: '`invalid_body` for anything that failed the schema, or `invalid_config` for a
+            configuration value out of range, which is only looked at once the code has been found good.
+            The approval stays good: correct the value and register again with the same code. `detail`
+            names the offending field and nothing else, so retina-gui can put the message next to the
+            input it belongs to. Retrying unchanged will not help.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '403':
+          description: '`link_invalid`: the code is no good for registering, and this does not say why.
+            It is unknown, not approved, more than 24 hours past its approval, used already, or another
+            computer''s, or what its owner chose can no longer be done. Forget the code, and ask for a
+            new one when somebody wants to link this computer. `desktop_limit`: the owner has as many
+            desktops as an account may have. Say so. The approval stays good for its 24 hours, so registering
+            again with the same code works once they have unlinked one.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '404':
+          description: '`not_found`: this server does not link computers. Say so, and ask again only when
+            somebody at the computer does.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '413':
+          description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
+            parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
+            alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
+            puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: never
+          x-terminal: false
+        '429':
+          description: '`rate_limited`: too many calls from this network address, or, when asking for
+            a code, too many codes still waiting for an answer. Nothing was recorded, and a code already
+            given stays as good as it was.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        '503':
+          description: '`unavailable`: the server could not do this just now. Nothing was recorded, and
+            a code already given stays as good as it was. Send the same request again after `Retry-After`.'
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
+          x-terminal: false
+        5XX:
+          description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
+            and carries whatever body that gateway sends instead of this `Error`. Abandon the request
+            and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
+            the node''s next frame or beat rather than a resend of this one, while registration and configuration
+            retry the identical body.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: backoff
+          x-terminal: false
+      x-cadence: once per approved code, and again only while the answer is missing
+      x-max-body-bytes: 8192
   /v1/nodes/config:
     put:
       tags:
@@ -290,13 +672,19 @@ paths:
         rotate the node's public `node_ref`, which the node learns from its next heartbeat. This
         response does not mention it, and nothing about streaming depends on the node noticing.
       operationId: putConfig
-      requestBody:
-        description: The full configuration, in the same shape as `config` on `POST /v1/nodes/register`.
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NodeConfig'
-        required: true
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
       responses:
         '200':
           description: The active configuration version, whether or not this call created it.
@@ -304,54 +692,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConfigResponse'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The configuration failed validation, as `invalid_config`. A body that is not JSON
             at all lands here too, since the remedy is the same. `detail` names the offending field and
             nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '401':
           description: 'Token bad, revoked or expired. Stop streaming, surface it locally, and keep heartbeating.
             Do not re-register: recovering a token needs an operator to reactivate the node, and treating
             a 401 as the trigger turns a deliberate revocation into a registration storm.'
+          x-retry: never
+          x-terminal: true
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
         '413':
           description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
             parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
             alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
             and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
             the node''s next frame or beat rather than a resend of this one, while registration and configuration
             retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
       x-cadence: on local configuration change, on `config_stale`, and on a 409 from a frame
       x-max-body-bytes: 8192
+      requestBody:
+        required: true
+        description: The full configuration, in the same shape as `config` on `POST /v1/nodes/register`.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeConfig'
   /v1/nodes/contact:
     put:
       tags:
@@ -367,13 +773,19 @@ paths:
         What is stored is unverified and is used to reach the owner about their own node. It is
         not an account, and it grants nothing.
       operationId: putContact
-      requestBody:
-        description: The full contact document. Fields omitted are cleared.
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NodeContact'
-        required: true
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
       responses:
         '200':
           description: When the stored details last changed.
@@ -381,97 +793,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ContactResponse'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The contact details failed validation, as `invalid_contact`. A body that is not
             JSON at all lands here too, since the remedy is the same. `detail` names the offending field
             and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '401':
           description: 'Token bad, revoked or expired. Surface it locally and leave the details unsent:
             they are sent again whenever they change, so nothing is lost by waiting for a credential.
             Do not re-register, for the reason detection and heartbeat give on their own 401s.'
+          x-retry: never
+          x-terminal: true
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
         '413':
           description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
             parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
             alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
             and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
             the node''s next frame or beat rather than a resend of this one, while registration and configuration
             retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
       x-cadence: on local change only
       x-max-body-bytes: 2048
+      requestBody:
+        required: true
+        description: The full contact document. Fields omitted are cleared.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeContact'
   /v1/nodes/claim:
-    get:
-      tags:
-      - claim
-      summary: Read where this node's claim stands.
-      description: |-
-        Where this node's claim stands. Cheap, and safe to poll every few seconds while a setup
-        page is open; `HeartbeatResponse` carries the same three fields for the rest of the
-        node's life, so there is no reason to keep polling once the page closes.
-      operationId: getClaim
-      responses:
-        '200':
-          description: Where the claim stands.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClaimResponse'
-        '401':
-          description: 'Token bad, revoked or expired. Surface it locally and leave the address unsent:
-            nothing is lost by waiting for a credential, since an address can be offered at any point
-            in a node''s life. Do not re-register, for the reason detection and heartbeat give on their
-            own 401s.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
-        5XX:
-          description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
-            and carries whatever body that gateway sends instead of this `Error`. Abandon the request
-            and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
-            the node''s next frame or beat rather than a resend of this one, while registration and configuration
-            retry the identical body.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
-      x-cadence: every few seconds while a setup page is open, and not otherwise
     put:
       tags:
       - claim
@@ -505,13 +893,19 @@ paths:
         Afterwards stop: `HeartbeatResponse` carries the same three fields once a minute, which
         is how a release performed months later reaches a node that stopped polling long ago.
       operationId: putClaim
-      requestBody:
-        description: The address to claim this node with.
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NodeClaimRequest'
-        required: true
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
       responses:
         '200':
           description: Where the claim stands after this call.
@@ -519,70 +913,84 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClaimResponse'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The address failed validation, as `invalid_claim`. A body that is not JSON at all
             lands here too, since the remedy is the same. `detail` names the offending field and nothing
             else, so retina-gui can put the message next to the input it belongs to. Retrying unchanged
             will not help.
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '401':
           description: 'Token bad, revoked or expired. Surface it locally and leave the address unsent:
             nothing is lost by waiting for a credential, since an address can be offered at any point
             in a node''s life. Do not re-register, for the reason detection and heartbeat give on their
             own 401s.'
+          x-retry: never
+          x-terminal: true
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
         '409':
           description: 'The node already has an owner, so there is nothing for this call to do: a nomination
             names an address that is not theirs, and a resend would mail a link for a claim already settled.
             Nothing was written. The body is a `ClaimResponse` rather than an `Error`: this is the one
             refusal a node reconciles from rather than corrects, so it carries the state and the address
             that won. A node that believed itself unclaimed should adopt what this says and stop offering
-            to claim. Releasing is the owner''s to do, from the dashboard, and cannot be done from here.'
+            to claim. Releasing is the owner''s to do, from the dashboard, and cannot be done from here.
+            A desktop always gets it: its owner is the account that linked it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClaimResponse'
-          x-retry: never
-          x-terminal: false
         '413':
           description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
             parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
             alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '429':
           description: 'Rate limited, per token and per endpoint. The skipped frames are best dropped
             rather than accumulated: a frame delivered late carries an old timestamp and is rejected by
             the association gate rather than paired against whatever is current.'
+          x-retry: retry-after
+          x-terminal: false
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
               required: true
               schema:
                 type: integer
-                maximum: 86400.0
-                minimum: 0.0
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: retry-after
-          x-terminal: false
         '503':
           description: '`mail_unavailable`: this server cannot send mail, so it did not start the claim,
             and recorded nothing, neither an address nor a link. The claim stands as it did before the
@@ -590,36 +998,107 @@ paths:
             the server cannot send mail right now, and send the request again after `Retry-After`. Not
             terminal: it clears once mail is configured on the server, and asking again costs nothing
             in the meantime.'
+          x-retry: retry-after
+          x-terminal: false
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
               required: true
               schema:
                 type: integer
-                maximum: 86400.0
-                minimum: 0.0
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: retry-after
-          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
             and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
             the node''s next frame or beat rather than a resend of this one, while registration and configuration
             retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
       x-cadence: on local change only
       x-max-body-bytes: 2048
+      requestBody:
+        required: true
+        description: The address to claim this node with.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeClaimRequest'
+    get:
+      tags:
+      - claim
+      summary: Read where this node's claim stands.
+      description: |-
+        Where this node's claim stands. Cheap, and safe to poll every few seconds while a setup
+        page is open; `HeartbeatResponse` carries the same three fields for the rest of the
+        node's life, so there is no reason to keep polling once the page closes.
+      operationId: getClaim
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
+      responses:
+        '200':
+          description: Where the claim stands.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimResponse'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '401':
+          description: 'Token bad, revoked or expired. Surface it locally and leave the address unsent:
+            nothing is lost by waiting for a credential, since an address can be offered at any point
+            in a node''s life. Do not re-register, for the reason detection and heartbeat give on their
+            own 401s.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        5XX:
+          description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
+            and carries whatever body that gateway sends instead of this `Error`. Abandon the request
+            and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
+            the node''s next frame or beat rather than a resend of this one, while registration and configuration
+            retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+      x-cadence: every few seconds while a setup page is open, and not otherwise
   /v1/nodes/claim/resend:
     post:
       tags:
@@ -640,6 +1119,19 @@ paths:
         nothing: a link already sent, if one is still live, keeps working. Ask again after
         `Retry-After`.
       operationId: resendClaim
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
       responses:
         '200':
           description: Where the claim stands after this call.
@@ -647,92 +1139,104 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClaimResponse'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '401':
           description: 'Token bad, revoked or expired. Surface it locally and leave the address unsent:
             nothing is lost by waiting for a credential, since an address can be offered at any point
             in a node''s life. Do not re-register, for the reason detection and heartbeat give on their
             own 401s.'
+          x-retry: never
+          x-terminal: true
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
         '409':
           description: 'The node already has an owner, so there is nothing for this call to do: a nomination
             names an address that is not theirs, and a resend would mail a link for a claim already settled.
             Nothing was written. The body is a `ClaimResponse` rather than an `Error`: this is the one
             refusal a node reconciles from rather than corrects, so it carries the state and the address
             that won. A node that believed itself unclaimed should adopt what this says and stop offering
-            to claim. Releasing is the owner''s to do, from the dashboard, and cannot be done from here.'
+            to claim. Releasing is the owner''s to do, from the dashboard, and cannot be done from here.
+            A desktop always gets it: its owner is the account that linked it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClaimResponse'
-          x-retry: never
-          x-terminal: false
         '413':
           description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
             parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
             alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '429':
           description: 'Rate limited, per token and per endpoint. The skipped frames are best dropped
             rather than accumulated: a frame delivered late carries an old timestamp and is rejected by
             the association gate rather than paired against whatever is current.'
+          x-retry: retry-after
+          x-terminal: false
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
               required: true
               schema:
                 type: integer
-                maximum: 86400.0
-                minimum: 0.0
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: retry-after
-          x-terminal: false
         '503':
           description: '`mail_unavailable`: this server cannot send mail, so nothing was sent and nothing
             changed. A link already sent, if one is still live, keeps working. Say that the server cannot
             send mail right now, and ask again after `Retry-After`. Not terminal: it clears once mail
             is configured on the server, and asking again costs nothing in the meantime.'
+          x-retry: retry-after
+          x-terminal: false
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
               required: true
               schema:
                 type: integer
-                maximum: 86400.0
-                minimum: 0.0
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: retry-after
-          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
             and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
             the node''s next frame or beat rather than a resend of this one, while registration and configuration
             retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
       x-cadence: when somebody asks for the mail again, and never automatically
       x-max-body-bytes: 2048
   /v1/nodes/detection:
@@ -791,12 +1295,25 @@ paths:
         that turns a deliberate revocation into a registration storm. It is the only response here
         carrying `x-terminal: true`.
       operationId: postDetection
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/DetectionFrame'
-        required: true
       responses:
         '202':
           description: Accepted. Every ack restates the derived state in full rather than on change, so
@@ -805,80 +1322,91 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DetectionAck'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The frame failed the schema, as `invalid_body`. `detail` names the offending field
             and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '401':
           description: 'Token bad, revoked or expired. Stop streaming, surface it locally, and keep heartbeating.
             Do not re-register: recovering a token needs an operator to reactivate the node, and treating
             a 401 as the trigger turns a deliberate revocation into a registration storm.'
+          x-retry: never
+          x-terminal: true
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
         '409':
           description: 'Unknown `config_version`: this server never issued it, so the frame cannot be
             interpreted. `PUT /v1/nodes/config`, adopt the version that comes back, then resume. A version
             the server issued and has since replaced is not this, and those frames are accepted with `config_stale`
             set instead.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '413':
           description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
             parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
             alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '429':
           description: 'Rate limited, per token and per endpoint. The skipped frames are best dropped
             rather than accumulated: a frame delivered late carries an old timestamp and is rejected by
             the association gate rather than paired against whatever is current.'
+          x-retry: retry-after
+          x-terminal: false
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
               required: true
               schema:
                 type: integer
-                maximum: 86400.0
-                minimum: 0.0
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: retry-after
-          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
             and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
             the node''s next frame or beat rather than a resend of this one, while registration and configuration
             retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
       x-cadence: one request per CPI, no timer
       x-max-body-bytes: 65536
   /v1/nodes/heartbeat:
@@ -907,12 +1435,25 @@ paths:
         They are stored with `state`, and `errors` is kept across beats, for the network's operators
         to read when a node needs diagnosing. Nothing sent here is published.
       operationId: postHeartbeat
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Retina-Machine-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Retina-Machine-Id
+        description: 'Required of a desktop, a node whose id starts with `dsk`: the `machine_id` it was
+          linked with, worked out again at every start rather than kept beside the token. Any other node
+          leaves it out, and it is ignored there.'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/HeartbeatRequest'
-        required: true
       responses:
         '200':
           description: Acknowledged. The `errors` list can be cleared.
@@ -920,69 +1461,80 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HeartbeatResponse'
+        '403':
+          description: '`wrong_machine`, and only to a desktop, a node whose id starts with `dsk`: the
+            `Retina-Machine-Id` header is missing, or names another computer than the one the node was
+            linked on, as it does once the node''s files have been copied. Nothing was recorded, and the
+            token stays good on its own computer. Stop sending, keep the identity where it is, and say
+            that this node was linked on another computer. To use this computer, ask for a code of its
+            own with `POST /v1/nodes/link`, and only when somebody asks for it.'
+          x-retry: never
+          x-terminal: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The heartbeat failed the schema, as `invalid_body`. `detail` names the offending
             field and nothing else, so retina-gui can put the message next to the input it belongs to.
             Retrying unchanged will not help.
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '401':
           description: 'Token bad, revoked or expired. Stop streaming, surface it locally, and keep heartbeating.
             Do not re-register: recovering a token needs an operator to reactivate the node, and treating
             a 401 as the trigger turns a deliberate revocation into a registration storm.'
+          x-retry: never
+          x-terminal: true
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: true
         '413':
           description: 'The body exceeded this path''s cap, which is checked from `Content-Length` before
             parsing. Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors`
             alone permits 16 KiB of strings, `RegisterRequest.config` carries no bound at all, and JSON
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
+          x-retry: never
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: never
-          x-terminal: false
         '429':
           description: 'Rate limited, per token and per endpoint. The skipped frames are best dropped
             rather than accumulated: a frame delivered late carries an old timestamp and is rejected by
             the association gate rather than paired against whatever is current.'
+          x-retry: retry-after
+          x-terminal: false
           headers:
             Retry-After:
               description: Seconds to wait before retrying. Honour it, then back off with jitter.
               required: true
               schema:
                 type: integer
-                maximum: 86400.0
-                minimum: 0.0
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: retry-after
-          x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,
             and carries whatever body that gateway sends instead of this `Error`. Abandon the request
             and retry, backing off with jitter if it persists: on detection and heartbeat that retry is
             the node''s next frame or beat rather than a resend of this one, while registration and configuration
             retry the identical body.'
+          x-retry: backoff
+          x-terminal: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
-          x-retry: backoff
-          x-terminal: false
-      security:
-      - bearerAuth: []
       x-cadence: every 60 s, phase-offset at random within the interval
       x-max-body-bytes: 8192
 components:
@@ -1376,6 +1928,180 @@ components:
       - claim_email
       - claim_undeliverable
       title: HeartbeatResponse
+    LinkAgreements:
+      properties:
+        licence:
+          $ref: '#/components/schemas/AcceptanceRecord'
+        publication:
+          $ref: '#/components/schemas/PublicationChoice'
+      additionalProperties: false
+      type: object
+      required:
+      - licence
+      - publication
+      title: LinkAgreements
+      description: |-
+        What the owner of a desktop accepts. Nobody manages a desktop remotely,
+        so there is no such record to send.
+    LinkPollRequest:
+      properties:
+        device_code:
+          type: string
+          maxLength: 128
+          title: Device Code
+      additionalProperties: false
+      type: object
+      required:
+      - device_code
+      title: LinkPollRequest
+    LinkPollResponse:
+      properties:
+        status:
+          type: string
+          enum:
+          - pending
+          - slow_down
+          - approved
+          - denied
+          - expired
+          title: Status
+        interval:
+          type: integer
+          minimum: 1.0
+          title: Interval
+      type: object
+      required:
+      - status
+      - interval
+      title: LinkPollResponse
+      description: |-
+        Where a request stands.
+
+        `slow_down` is a poll that came too soon, and raises the `interval` to keep
+        from then on. `expired` covers a code that is unknown or already used too.
+    LinkRegisterRequest:
+      properties:
+        device_code:
+          type: string
+          maxLength: 128
+          title: Device Code
+        machine_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Machine Id
+        board_model:
+          type: string
+          maxLength: 64
+          title: Board Model
+        agreements:
+          $ref: '#/components/schemas/LinkAgreements'
+        config:
+          $ref: '#/components/schemas/NodeConfig'
+      additionalProperties: false
+      type: object
+      required:
+      - device_code
+      - machine_id
+      - board_model
+      - agreements
+      - config
+      title: LinkRegisterRequest
+    LinkRegisterResponse:
+      properties:
+        token:
+          type: string
+          maxLength: 128
+          minLength: 32
+          title: Token
+        node_ref:
+          type: string
+          pattern: ^(nde|sim)[0-9a-z]{12}$
+          title: Node Ref
+        config_version:
+          type: integer
+          minimum: 1.0
+          title: Config Version
+        server_time:
+          type: string
+          format: date-time
+          title: Server Time
+        node_id:
+          type: string
+          pattern: ^dsk[0-9a-f]{8}$
+          title: Node Id
+      type: object
+      required:
+      - token
+      - node_ref
+      - config_version
+      - server_time
+      - node_id
+      title: LinkRegisterResponse
+      description: As a registration's, with the id the server gave the node or kept for it.
+    LinkStartRequest:
+      properties:
+        machine_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Machine Id
+        device_type:
+          type: string
+          pattern: ^desktop-(macos|linux|windows)-(arm64|amd64)$
+          title: Device Type
+        app_version:
+          anyOf:
+          - type: string
+            pattern: ^[0-9A-Za-z.+_-]{1,32}$
+          - type: 'null'
+          title: App Version
+      additionalProperties: false
+      type: object
+      required:
+      - machine_id
+      - device_type
+      title: LinkStartRequest
+      description: A computer asking for a code its owner can link it with.
+    LinkStartResponse:
+      properties:
+        device_code:
+          type: string
+          maxLength: 128
+          minLength: 32
+          title: Device Code
+        user_code:
+          type: string
+          maxLength: 32
+          title: User Code
+        verification_uri:
+          type: string
+          title: Verification Uri
+        verification_uri_complete:
+          type: string
+          title: Verification Uri Complete
+        expires_in:
+          type: integer
+          minimum: 1.0
+          title: Expires In
+        interval:
+          type: integer
+          minimum: 1.0
+          title: Interval
+      type: object
+      required:
+      - device_code
+      - user_code
+      - verification_uri
+      - verification_uri_complete
+      - expires_in
+      - interval
+      title: LinkStartResponse
+      description: |-
+        The two codes of one request, named as in RFC 8628, section 3.2.
+
+        `device_code` is a secret the computer keeps: it polls and registers with
+        it. `user_code` is shown to the owner, who confirms it at
+        `verification_uri` while signed in, or opens `verification_uri_complete`,
+        which has the code in it.
     NodeClaimRequest:
       type: object
       title: NodeClaimRequest
@@ -1918,7 +2644,7 @@ components:
   securitySchemes:
     bearerAuth:
       type: http
-      description: 'The token minted by `POST /v1/nodes/register`, persisted at mode 0600 under `/data`.
-        Sent as `Authorization: Bearer <token>`. There is no expiry: a token dies by being revoked and
-        by nothing else.'
+      description: 'The token minted by `POST /v1/nodes/register` or `POST /v1/nodes/link/register`, persisted
+        at mode 0600 under `/data`. Sent as `Authorization: Bearer <token>`. There is no expiry: a token
+        dies by being revoked and by nothing else.'
       scheme: bearer

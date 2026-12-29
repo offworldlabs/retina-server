@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from config.constants import IQ_COMMITMENTS_MAX_PER_NODE
 from core import state
+from core.node_ids import DESKTOP, system_of
 from services import node_registration
 from services.custody import MalformedEntry, RegisterNodeRequest, ingest_chain_entry
 from services.feed_helpers import adsb_capture_ts_ms, adsb_store
@@ -105,6 +106,16 @@ def _validate_node_config(config: dict) -> str | None:
     return None
 
 
+def _desktop_id_named(msg: dict) -> str | None:
+    """The desktop's id a message names, if it names one. A desktop speaks only
+    the v1 API, with its own token, so no TCP connection may use its id."""
+    capture = msg.get("capture")
+    for named in (msg.get("node_id"), capture.get("node_id") if isinstance(capture, dict) else None):
+        if isinstance(named, str) and system_of(named) == DESKTOP:
+            return named
+    return None
+
+
 async def _send_msg(writer: asyncio.StreamWriter, msg: dict):
     writer.write(json.dumps(msg).encode("utf-8") + b"\n")
     await writer.drain()
@@ -160,6 +171,15 @@ async def handle_tcp_client(reader: asyncio.StreamReader, writer: asyncio.Stream
                 if not isinstance(msg, dict):
                     logging.debug("Radar TCP: non-object message from %s", peer)
                     continue
+
+                # Before node_id is taken from the message: the disconnect
+                # below would otherwise mark the desktop itself as gone.
+                desktop_id = _desktop_id_named(msg)
+                if desktop_id:
+                    logging.warning("Radar TCP: AUTH_FAIL from %s (%s) — a desktop's id", desktop_id, peer)
+                    await _send_msg(writer, {"type": "AUTH_FAIL", "error": "desktop nodes use the v1 API"})
+                    writer.close()
+                    return
 
                 msg_type = msg.get("type")
 

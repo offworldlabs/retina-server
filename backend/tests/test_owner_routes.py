@@ -78,6 +78,7 @@ OWNER_NODE_KEYS = {
     "location_private",
     "claimed_with",
     "polled",
+    "desktop",
 }
 LOCATION_KEYS = ("rx_lat", "rx_lon", "rx_alt_ft", "tx_lat", "tx_lon", "tx_alt_ft")
 RF_KEYS = (

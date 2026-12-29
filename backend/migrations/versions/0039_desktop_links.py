@@ -22,13 +22,14 @@ def upgrade() -> None:
         "node_link_requests",
         # SHA-256 hex of the device code the computer holds.
         sa.Column("device_hash", sa.String(length=64), nullable=False),
-        # HMAC-SHA256 hex under the server's secret, as source_hash is behind
-        # its address family.
+        # HMAC-SHA256 hex under the server's secret, as source_hash and
+        # ipv6_48_hash are behind their address family.
         sa.Column("user_code_hash", sa.String(length=64), nullable=False),
         sa.Column("machine_hash", sa.String(length=64), nullable=False),
         sa.Column("device_type", sa.String(length=32), nullable=False),
         sa.Column("app_version", sa.String(length=32), nullable=True),
         sa.Column("source_hash", sa.String(length=80), nullable=False),
+        sa.Column("ipv6_48_hash", sa.String(length=80), nullable=True),
         sa.Column("state", sa.String(length=16), nullable=False),
         sa.Column("created_at", sa.Float(), nullable=False),
         sa.Column("expires_at", sa.Float(), nullable=False),
