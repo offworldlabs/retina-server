@@ -10,6 +10,7 @@ import { PolledRadars } from "../pages/admin/PolledRadars";
 // The node page's own methods too, for the one test that renders it whole.
 vi.mock("../api/client", () => ({
   api: {
+    adminDesktops: vi.fn().mockResolvedValue([]),
     adminPolledRadars: vi.fn(),
     setAdminPolledRadarTrust: vi.fn(),
     adminWithdrawPolledRadar: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("../api/client", () => ({
     adminNodeRefs: vi.fn().mockResolvedValue({}),
   },
 }));
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({ desktopLinking: false }) }));
 
 const ON_PROBATION = {
   node_id: "bla0a1b2c3d",

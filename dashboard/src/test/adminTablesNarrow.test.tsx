@@ -12,6 +12,7 @@ import { stubViewport } from "./matchMedia";
 
 vi.mock("../api/client", () => ({
   api: {
+    adminDesktops: vi.fn().mockResolvedValue([]),
     nodes: vi.fn(),
     analytics: vi.fn(),
     aircraft: vi.fn().mockResolvedValue({ aircraft: [] }),
@@ -26,6 +27,7 @@ vi.mock("../api/client", () => ({
     mlatHistory: vi.fn(),
   },
 }));
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({ desktopLinking: false }) }));
 
 const REF = "nde1a2b3c4d00";
 const NODE_ID = "ret1a2b3c4d";

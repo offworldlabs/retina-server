@@ -5,6 +5,7 @@ import { api } from "../../../api/client";
 import { Dialog } from "../../../components/Dialog";
 import { Notice } from "../../../components/Notice";
 import type { AdminClaim, AdminUser } from "../../../types";
+import { isDesktopId } from "../../../utils/nodeKind";
 import { messageOf, sentence } from "../users/userChange";
 import "./claims.css";
 
@@ -118,7 +119,9 @@ export function OwnerReassignDialog({ mode, nodeId, nodeName, owner, onClose, on
     const not = mode === "unassign" ? "Not unassigned" : owner ? "Not reassigned" : "Not assigned";
     if (e instanceof HttpError && e.status === 409 && mode === "unassign") {
       setError(
-        `${not}: a polled radar keeps an owner while it is polled. Reassign it to another account, or have its owner remove it.`,
+        isDesktopId(nodeId)
+          ? `${not}: a desktop keeps its owner while it is linked. Have its owner unlink it.`
+          : `${not}: a polled radar keeps an owner while it is polled. Reassign it to another account, or have its owner remove it.`,
       );
       return;
     }

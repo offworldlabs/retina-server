@@ -9,6 +9,7 @@ import { useFetch } from "../../hooks/usePolling";
 import { TABLET } from "../../styles/breakpoints";
 import { formatAvailability, formatMHz } from "../../utils/format";
 import { PositionStatusBadge } from "../../components/PositionStatusBadge";
+import { Desktops } from "./Desktops";
 import { PolledRadars } from "./PolledRadars";
 import { RetnodeLink } from "../../components/RetnodeLink";
 import { StatusBadge } from "../../components/StatusBadge";
@@ -229,6 +230,7 @@ export default function NodeManagementPage() {
       {nodeList}
       {/* Fetched for itself: a radar on probation is missing from the list above in every state. */}
       <PolledRadars />
+      <Desktops />
     </>
   );
 }

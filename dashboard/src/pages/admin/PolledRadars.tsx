@@ -5,10 +5,11 @@ import { FetchNotice, Notice, nothingLoaded } from "../../components/Notice";
 import { useFetch } from "../../hooks/usePolling";
 import type { PolledRadar, PolledRadarListing, PolledRadarTrust } from "../../types";
 import { ConnectRadar } from "./ConnectRadar";
+import { ProbationEvidence } from "./ProbationEvidence";
 
 // The last column is the buttons, which the card gives a line of their own.
 const HINTS: (ColumnHint | undefined)[] = [
-  "title", "primary", "primary", "primary", "secondary", "primary", "secondary", undefined,
+  "title", "primary", "primary", "primary", "secondary", "primary", "primary", "secondary", undefined,
 ];
 
 const TRUST_LABEL: Record<PolledRadarTrust, string> = {
@@ -16,7 +17,7 @@ const TRUST_LABEL: Record<PolledRadarTrust, string> = {
   graduated: "Graduated",
 };
 
-const DECISION_LABEL: Record<string, string> = {
+export const DECISION_LABEL: Record<string, string> = {
   registered: "Registered",
   graduated: "Graduated",
   returned_to_probation: "Returned to probation",
@@ -24,7 +25,7 @@ const DECISION_LABEL: Record<string, string> = {
   retuned: "Retuned",
 };
 
-function decidedBy(actor: string): string {
+export function decidedBy(actor: string): string {
   if (actor.startsWith("admin:")) return actor.slice("admin:".length);
   if (actor === "poller") return "the radar";
   // Any other actor is the owner's account id.
@@ -89,7 +90,7 @@ export function PolledRadars() {
   const radars = listing?.radars ?? [];
   return (
     <>
-      <div className="card">
+      <div className="card evidence-table">
         <div className="card-header">
           <h3>Polled radars</h3>
         </div>
@@ -106,7 +107,7 @@ export function PolledRadars() {
         )}
         {!nothingLoaded(polled) && (
           <DataTable
-            headers={["Node ID", "Address", "Owner", "Liveness", "Epoch", "Trust", "Last decision", ""]}
+            headers={["Node ID", "Address", "Owner", "Liveness", "Epoch", "Trust", "Evidence", "Last decision", ""]}
             hints={HINTS}
             count={radars.length}
             empty="No polled radars are registered"
@@ -118,7 +119,9 @@ export function PolledRadars() {
               return (
                 <tr key={radar.node_id}>
                   <td className="mono">{radar.node_id}</td>
-                  <td className="mono">{radar.endpoint}</td>
+                  <td className="mono">
+                    <div className="radar-address">{radar.endpoint}</div>
+                  </td>
                   <td>
                     {radar.owner?.email ?? "—"}
                     {waiting && (
@@ -135,6 +138,13 @@ export function PolledRadars() {
                       {TRUST_LABEL[radar.trust_state]}
                     </span>
                   </td>
+                  {radar.trust_state === "graduated" && !radar.evidence ? (
+                    <td>—</td>
+                  ) : (
+                    <td className="evidence-cell">
+                      <ProbationEvidence evidence={radar.evidence ?? null} />
+                    </td>
+                  )}
                   <td>{lastDecision(radar)}</td>
                   <td data-label="">
                     <div className="btn-row">

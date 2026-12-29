@@ -4,6 +4,7 @@ import { HttpError } from "@retina/shared";
 import { api } from "../../../api/client";
 import { Dialog } from "../../../components/Dialog";
 import { Notice } from "../../../components/Notice";
+import { useAuth } from "../../../context/AuthContext";
 import type { AdminUser } from "../../../types";
 import { messageOf, sentence, type UserChange } from "./userChange";
 
@@ -15,17 +16,23 @@ interface Props {
 }
 
 /** What deleting does to the nodes the account owns: each is released, but
- *  a polled radar they connected is removed. */
-function releasedNodes(count: number): string {
+ *  a polled radar they connected is removed, and a desktop they linked is
+ *  unlinked. */
+function releasedNodes(count: number, desktopLinking: boolean): string {
   if (count === 0) return "They own no nodes.";
-  return count === 1
-    ? "Their 1 node is released, or removed if it is a polled radar they connected."
-    : `Their ${count} nodes are released; any polled radar they connected is removed.`;
+  if (count === 1) {
+    return desktopLinking
+      ? "Their 1 node is released, removed if it is a polled radar they connected, or unlinked if it is a desktop they linked."
+      : "Their 1 node is released, or removed if it is a polled radar they connected.";
+  }
+  const desktops = desktopLinking ? " and any desktop they linked is unlinked" : "";
+  return `Their ${count} nodes are released; any polled radar they connected is removed${desktops}.`;
 }
 
 /** Deleting an account, which cannot be undone, so it waits for the address
  *  to be typed out. Open while mounted. */
 export function DeleteUserDialog({ user, onClose, onChanged }: Props) {
+  const { desktopLinking } = useAuth();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +62,7 @@ export function DeleteUserDialog({ user, onClose, onChanged }: Props) {
       title="Delete this account?"
       description={
         <>
-          <strong>{user.email}</strong> is removed for good. {releasedNodes(user.node_count)} Every session
+          <strong>{user.email}</strong> is removed for good. {releasedNodes(user.node_count, desktopLinking)} Every session
           they hold ends.
         </>
       }

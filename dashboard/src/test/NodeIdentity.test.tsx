@@ -11,6 +11,7 @@ import CustodyPage from "../pages/admin/CustodyPage";
 // effect and takes the render with it.
 vi.mock("../api/client", () => ({
   api: {
+    adminDesktops: vi.fn().mockResolvedValue([]),
     nodes: vi.fn(),
     analytics: vi.fn(),
     aircraft: vi.fn().mockResolvedValue({ aircraft: [] }),
@@ -24,6 +25,7 @@ vi.mock("../api/client", () => ({
     setAdminPolledRadarTrust: vi.fn(),
   },
 }));
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({ desktopLinking: false }) }));
 
 // The public feeds key on node_ref and carry no node_id, which is the whole
 // point of the boundary — so that is how the fixtures are shaped.
