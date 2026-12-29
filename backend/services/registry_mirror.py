@@ -42,7 +42,10 @@ user_sessions. Not copied: node_tokens (credentials), node_claim_challenges
 third-party radars, and their secrets are encrypted under production's key),
 node_contacts (personal details beyond an owner's address) and
 retired_legacy_tokens (the JWT cookies from before sessions are signed with
-production's key, which no receiver holds). Nor is nodes.proved_key_fingerprint:
+production's key, which no receiver holds), and desktops, node_link_requests and
+probation_evidence (which computer a node runs on and how far production trusts
+it are production's own; without its row a mirrored desktop stays on
+probation). Nor is nodes.proved_key_fingerprint:
 a node registers with each server on its own, and production's row would
 overwrite the key it proved to a receiver.
 
