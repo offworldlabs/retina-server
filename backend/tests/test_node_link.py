@@ -6,6 +6,7 @@ approve what, is tests/test_link_routes.py.
 """
 
 import asyncio
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,11 +14,15 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+from starlette.requests import Request
 
 from core.node_links import NodeLinkRequest
 from core.nodes import Desktop, Node, NodeClaim, NodeConfig, NodeEvent, NodeToken
-from core.users import User, async_session_maker
+from core.users import User, async_session_maker, engine
 from services import node_linking
+from services.node_auth import bearer_node, token_hash
 from services.node_rate_limits import FixedWindowCounters
 from tests.claim_mail_helpers import HOST_APP
 from tests.desktop_helpers import (
@@ -130,6 +135,27 @@ def test_a_token_is_good_on_its_own_computer_only(app, ada):
         assert _said(beat(app, bearer, machine)) == WRONG_MACHINE
     assert _rows(select(NodeToken.last_used_at)) == [(None,)]
     assert beat(app, bearer).status_code == 200
+
+
+def test_the_first_request_gets_through_while_somebody_else_is_writing(app, ada):
+    node_id, bearer = link(app, ada)
+    request = Request({"type": "http", "headers": [(b"authorization", f"Bearer {bearer}".encode())]})
+
+    async def ask():
+        # An engine of its own that doesn't wait for the lock, so the shared
+        # connections keep their timeout.
+        impatient = create_async_engine(engine.url, poolclass=NullPool, connect_args={"timeout": 0})
+        other = sqlite3.connect(engine.url.database, isolation_level=None)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            async with AsyncSession(impatient, expire_on_commit=False) as session:
+                return await bearer_node(request, session, MACHINE)
+        finally:
+            other.close()
+
+    assert asyncio.run(ask()) == node_id
+    assert request.state.desktop_token == token_hash(bearer)
+    assert _rows(select(NodeToken.last_used_at)) == [(None,)]
 
 
 def test_a_node_that_is_not_a_desktop_is_not_asked_which_computer_it_is(node_client, registered_node):

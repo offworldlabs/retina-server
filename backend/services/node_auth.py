@@ -146,10 +146,11 @@ async def bearer_node(
         raise HTTPException(status_code=401, detail="unauthorized")
     node_id = row.node_id
     if system_of(node_id) == DESKTOP:
+        # Before the calls below: a rollback in them expires `row`.
+        request.state.desktop_token = row.token_hash
         await _check_machine(session, node_id, machine_id)
         if row.last_used_at is None:
             await _record_first_use(session, row.id)
-        request.state.desktop_token = row.token_hash
     return node_id
 
 
