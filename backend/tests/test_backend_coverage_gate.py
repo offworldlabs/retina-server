@@ -114,11 +114,19 @@ def test_a_deploy_waits_on_the_threshold_and_not_only_on_the_tests(jobs):
 
 def test_the_combine_job_reads_with_the_coverage_the_shards_wrote_with(jobs):
     """A data file's format belongs to the version that wrote it, and the two
-    pins live in different files: the shards get theirs from uv.lock through
-    pytest-cov, the combine job installs its own."""
+    come from different files: the shards get theirs from uv.lock through
+    pytest-cov, the combine job reads the pin in pyproject.toml. Its command is
+    run with uv only printing what it was asked for."""
     installs = [step["run"] for step in jobs["backend-coverage"]["steps"] if "coverage==" in step.get("run", "")]
     assert len(installs) == 1, f"backend-coverage installs coverage {len(installs)} times"
-    reader = re.search(r"coverage==(\S+)", installs[0]).group(1)
+    asked = subprocess.run(  # noqa: S603, S607
+        ["bash", "-ec", f'uv() {{ printf "%s\\n" "$@"; }}\n{installs[0]}'],
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    (reader,) = re.findall(r"^coverage==(\S+)$", asked.stdout, re.M)
     lock = tomllib.loads((BACKEND / "uv.lock").read_text())["package"]
     writer = [package["version"] for package in lock if package["name"] == "coverage"]
     assert writer == [reader], f"combine job reads with coverage {reader}, shards write with {writer}"

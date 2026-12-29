@@ -298,9 +298,10 @@ def _legacy_hash(token: str) -> str:
     """The SHA-256 of a verified JWT, spelled the way it was minted.
 
     A signature decodes the same from several spellings (the spare bits of its
-    last character, trailing padding) and PyJWT accepts each of them, so a
-    retired cookie re-spelled would otherwise hash as one never seen. Only the
-    signature can vary: the two segments before it are what it signs.
+    last character, trailing padding) and PyJWT accepts more than one, which
+    ones depending on its version, so a retired cookie re-spelled would
+    otherwise hash as one never seen. Only the signature can vary: the two
+    segments before it are what it signs.
     """
     signed, signature = token.rsplit(".", 1)
     return _hash_token(f"{signed}.{base64url_encode(base64url_decode(signature)).decode()}")

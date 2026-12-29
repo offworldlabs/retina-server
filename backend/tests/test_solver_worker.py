@@ -1951,7 +1951,8 @@ class TestSolverProcessPool:
         _config_rows(request, _CPI_S)
         attached = solver_weights.with_weights(s_in, cfgs)
         weights = [m.get("weight") for m in attached["measurements"]]
-        assert weights == pytest.approx([_WEIGHTS[0], _WEIGHTS[1], None], rel=1e-9)
+        assert weights[:2] == pytest.approx(_WEIGHTS, rel=1e-9)
+        assert weights[2:] == [None]
         alts = [5.0, 12.0]
         weighted, plain = solve_multinode(attached, cfgs), solve_multinode(s_in, cfgs)
         assert weighted is not None and plain is not None and _dump(weighted) != _dump(plain)

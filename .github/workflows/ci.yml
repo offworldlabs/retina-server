@@ -206,10 +206,11 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-uv
-      # Pinned to the version uv.lock gives the shards, where pytest-cov drives
-      # it: a data file's format is tied to the coverage that wrote it, and a
-      # newer reader is not guaranteed to accept an older fragment.
-      - run: uv pip install --system coverage==7.16.2
+      # The version pyproject.toml pins, which uv.lock gives the shards, where
+      # pytest-cov drives it: a data file's format is tied to the coverage that
+      # wrote it, and a newer reader is not guaranteed to accept an older
+      # fragment.
+      - run: uv pip install --system "$(grep -oE 'coverage==[0-9.]+' pyproject.toml)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*

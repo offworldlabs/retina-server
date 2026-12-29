@@ -827,7 +827,8 @@ def _respelled(cookie: str) -> list[str]:
     """Other spellings of a cookie whose signature decodes to the same bytes.
 
     A 32-byte HMAC is 43 characters of base64url, the last carrying 2 spare
-    bits, and the decoder takes padding as well.
+    bits, and the decoder takes padding as well. PyJWT before 2.14 accepts all
+    of these, and 2.15.1 the one padded to a multiple of 4.
     """
     signed, signature = cookie.rsplit(".", 1)
     last = _BASE64URL.index(signature[-1])
@@ -841,11 +842,11 @@ async def test_a_retired_cookie_stays_retired_however_its_signature_is_spelled()
     spellings = _respelled(cookie)
     assert len(spellings) == 5
     for spelling in spellings:
-        # Each is accepted, and as the same cookie.
+        # Whichever is accepted is accepted as the same cookie.
         resolved = await resolve(spelling, now=T0)
-        assert resolved is not None and resolved.legacy_hash == _hash(cookie)
+        assert resolved is None or resolved.legacy_hash == _hash(cookie)
 
-    retiring = await resolve(spellings[0], now=T0)
+    retiring = await resolve(f"{cookie}=", now=T0)
     assert retiring is not None
     await end(retiring, now=T0)
 
