@@ -18,8 +18,21 @@ export type PolledRadarTrust = "probation" | "graduated";
 /** One human decision about a node, or a retune the poller let keep its trust,
  *  from node_events. */
 export interface NodeEvent {
-  kind: "registered" | "graduated" | "returned_to_probation" | "removed" | "retuned";
-  /** The radar's epoch the decision applied to. */
+  kind:
+    | "registered"
+    | "graduated"
+    | "returned_to_probation"
+    | "removed"
+    | "retuned"
+    | "linked"
+    | "linked_again"
+    | "replaced"
+    | "unlinked"
+    | "moved"
+    | "transmitter_changed"
+    | "position_removed"
+    | (string & {});
+  /** The node's epoch the decision applied to. */
   epoch: number | null;
   /** `admin:<email>` for an administrator, `poller` for the poller, or the
    *  owner's account id. */
@@ -52,6 +65,7 @@ export interface PolledRadar {
   /** Newest first. */
   events: NodeEvent[];
   owner: PolledRadarOwner | null;
+  evidence?: ProbationEvidence | null;
 }
 
 export interface PolledRadarListing {
@@ -100,6 +114,93 @@ export interface OwnedPolledRadar {
   unprotected: boolean;
   liveness: PolledRadarLiveness;
   trust_state: PolledRadarTrust;
+}
+
+/* ---- Desktops ---- */
+
+/** A desktop's trust, which means what a polled radar's does. */
+export type DesktopTrust = PolledRadarTrust;
+
+/** A desktop as its owner sees it, under `desktop` in their node list. */
+export interface OwnedDesktop {
+  trust_state: DesktopTrust;
+  /** For people: "macOS", "Windows" or "Linux". */
+  system: string;
+  device_type: string;
+  app_version: string | null;
+  linked_at: string;
+  epoch: number;
+}
+
+/** One of the account's desktops, as the page that links one offers it. */
+export interface LinkableDesktop {
+  node_id: string;
+  name: string | null;
+  online: boolean;
+  /** False for one the owner unlinked, which can be linked back. */
+  linked: boolean;
+  last_seen_at: string | null;
+}
+
+/** What asks to be linked under a code, and what it can become. */
+export interface LinkRequest {
+  code: string;
+  system: string;
+  device_type: string;
+  app_version: string | null;
+  requested_at: string;
+  expires_at: string;
+  /** Null when it can't be told. */
+  same_network: boolean | null;
+  /** The account's nodes this very computer has been before. */
+  recognised: LinkableDesktop[];
+  /** The account's other desktops. */
+  replaceable: LinkableDesktop[];
+  /** An administrator blocked this computer's node. */
+  blocked: boolean;
+  /** How many desktops an account can have. */
+  limit: number;
+  limit_reached: boolean;
+}
+
+export type LinkChoice = "new" | "same" | "replace";
+
+/** How well a node on probation saw the aircraft it should have, over its current epoch. */
+export interface ProbationEvidence {
+  epoch: number;
+  first_day: string;
+  updated_at: string;
+  frames: number;
+  detections: number;
+  minutes_online: number;
+  /** `chance` is what clutter alone would have matched. */
+  aircraft: { expected: number; matched: number; chance: number };
+  looks: { expected: number; matched: number; chance: number };
+  delay_us: { n: number; mean: number | null; rms: number | null };
+  doppler_hz: { n: number; mean: number | null; rms: number | null };
+  position: { verdict: "fits" | "does_not_fit" | "unclear"; offset_us: number | null };
+}
+
+/** A linked desktop, as administrators see it. */
+export interface AdminDesktop {
+  node_id: string;
+  node_ref: string;
+  name: string | null;
+  device_type: string;
+  system: string;
+  app_version: string | null;
+  status: "active" | "retired" | "blocked";
+  linked_at: string;
+  last_seen_at: string | null;
+  epoch: number;
+  /** Null on epoch 0, before one has started. */
+  epoch_started_at: string | null;
+  trust_state: DesktopTrust;
+  has_position: boolean;
+  owner: PolledRadarOwner | null;
+  /** Newest first. */
+  events: NodeEvent[];
+  evidence: ProbationEvidence | null;
 }
 
 /** The geometry of one owned node as configured, the true positions. Nulls
@@ -154,6 +255,8 @@ export interface OwnedNode {
   claimed_with: string | null;
   /** Null for every node but a polled radar. */
   polled: OwnedPolledRadar | null;
+  /** Null for every node but a desktop. */
+  desktop: OwnedDesktop | null;
 }
 
 /** What an owner may change on a node. A null or empty `name` clears the label. */

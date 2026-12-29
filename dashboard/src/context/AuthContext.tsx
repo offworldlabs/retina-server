@@ -30,6 +30,7 @@ export interface AuthContextValue {
   deleteAccount: (email: string, leave?: () => void) => Promise<AccountDeleted>;
   syntheticFleet: boolean;
   polledRadarRegistration: boolean;
+  desktopLinking: boolean;
   /** A sign-out request is in flight. */
   signingOut: boolean;
   /** The last sign-out the server did not confirm, until one goes through or
@@ -63,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const syntheticFleet = Boolean(user?.synthetic_fleet);
   // Whether the radar registration page's routes answer here.
   const polledRadarRegistration = Boolean(user?.polled_radar_registration);
+  const desktopLinking = Boolean(user?.desktop_linking_enabled);
 
   const [signingOut, setSigningOut] = useState(false);
   const [signOutFailure, setSignOutFailure] = useState<RequestFailure | null>(null);
@@ -273,6 +275,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       deleteAccount,
       syntheticFleet,
       polledRadarRegistration,
+      desktopLinking,
       signingOut,
       signOutFailure,
       retrySignOut,
@@ -289,6 +292,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       deleteAccount,
       syntheticFleet,
       polledRadarRegistration,
+      desktopLinking,
       signingOut,
       signOutFailure,
       retrySignOut,

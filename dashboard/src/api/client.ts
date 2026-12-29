@@ -10,6 +10,7 @@ import type {
   AccountSession,
   AdminAccount,
   AdminClaim,
+  AdminDesktop,
   AdminEvent,
   AdminFleet,
   AdminFleetPerformance,
@@ -25,8 +26,11 @@ import type {
   ConfigVersion,
   ConnectionCheck,
   CreatedApiKey,
+  DesktopTrust,
   EmailChangeSent,
   Leaderboard,
+  LinkChoice,
+  LinkRequest,
   MyClaim,
   NodePerformance,
   NodeReport,
@@ -334,6 +338,20 @@ export const api = {
       timeoutMs: RADAR_PROBE_TIMEOUT_MS,
     }),
 
+  // Linking a desktop by the code its app shows, taken in any case and with or
+  // without its dash. A refusal is an HttpError whose body carries a `code`:
+  // 404 link_not_found, 409 link_answered or link_choice, 403 desktop_limit or
+  // node_blocked, 429 too_many_tries with a Retry-After. All three take a
+  // session: linkRequest only says what is asking and links nothing.
+  linkRequest: (code: string): Promise<LinkRequest> => request(`/api/link/${encodeURIComponent(code)}`),
+  approveLink: (code: string, choice: LinkChoice, nodeId: string | null): Promise<{ status: "approved" }> =>
+    request(`/api/link/${encodeURIComponent(code)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ choice, node_id: nodeId }),
+    }),
+  denyLink: (code: string): Promise<{ status: "denied" }> =>
+    request(`/api/link/${encodeURIComponent(code)}/deny`, { method: "POST" }),
+
   // Claiming a node. The first three take no session: whoever clicked the link
   // in their mail may have no account yet, which is the point. They go through
   // the wrapper anyway so that a claim page opened by somebody already signed
@@ -633,6 +651,15 @@ export const api = {
   adminPolledRadars: (): Promise<PolledRadarListing> => request("/api/admin/polled-radars"),
   setAdminPolledRadarTrust: (nodeId: string, trustState: PolledRadarTrust, epoch: number) =>
     request(`/api/admin/polled-radars/${encodeURIComponent(nodeId)}/trust`, {
+      method: "PUT",
+      body: JSON.stringify({ trust_state: trustState, epoch }),
+    }),
+  // Admin: linked desktops and the trust decision on each. The trust call
+  // rejects 404 for an unknown node and 409 with a `code`: epoch_moved (with the
+  // epoch and trust_state now), no_position or not_linked.
+  adminDesktops: (): Promise<AdminDesktop[]> => request("/api/admin/desktops"),
+  setAdminDesktopTrust: (nodeId: string, trustState: DesktopTrust, epoch: number) =>
+    request(`/api/admin/desktops/${encodeURIComponent(nodeId)}/trust`, {
       method: "PUT",
       body: JSON.stringify({ trust_state: trustState, epoch }),
     }),

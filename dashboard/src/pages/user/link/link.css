@@ -1,0 +1,296 @@
+/* Linking a computer by the code on its screen: one card, read from the top
+   down, with the two answers at its foot. Every rule reads the tokens, so both
+   themes come with them. */
+
+.desklink-card {
+  max-width: 640px;
+}
+
+.desklink-card .card-body {
+  padding: 28px;
+}
+
+/* A gap set by each block, so that whatever is left out leaves none behind. */
+.desklink-card .card-body > * + *,
+.desklink-form > * + * {
+  margin-top: 16px;
+}
+
+.desklink-card .notice {
+  margin-bottom: 0;
+  color: var(--text-primary);
+}
+
+/* Told from the words around it by more than its colour, which the wash
+   under it would leave too faint. */
+.desklink-card .notice a {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.desklink-title {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Focused as each step opens; a ring would only say that focus moved, which a
+   reader already hears. */
+.desklink-title:focus {
+  outline: none;
+}
+
+.desklink-text,
+.desklink-outcome {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.desklink-text strong,
+.desklink-outcome strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.desklink-outcome > p + p {
+  margin-top: 10px;
+}
+
+.desklink-outcome .badge {
+  margin-right: 4px;
+}
+
+/* ── The code ────────────────────────────────────────────────────────────── */
+
+/* Large enough to compare letter by letter with a screen across the desk, and
+   never broken over two lines. */
+.desklink-code {
+  display: block;
+  margin-bottom: 16px;
+  padding: 18px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunk);
+  font-family: "SF Mono", "Fira Code", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.desklink-field {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  padding: 12px 14px;
+  font-family: "SF Mono", "Fira Code", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 20px;
+  letter-spacing: 0.08em;
+}
+
+.desklink-field[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+/* The error ink rather than the hue, which reads below 4.5:1 on a light card. */
+.desklink-error {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--error-ink);
+}
+
+/* ── What asks ───────────────────────────────────────────────────────────── */
+
+.desklink-facts {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.desklink-facts > div {
+  display: flex;
+  gap: 16px;
+  padding: 3px 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.desklink-facts dt {
+  flex: 0 0 130px;
+  color: var(--text-secondary);
+}
+
+.desklink-facts dd {
+  min-width: 0;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* ── What it becomes ─────────────────────────────────────────────────────── */
+
+/* A fieldset is as wide as its widest word unless told otherwise. */
+.desklink-choices {
+  min-width: 0;
+  border: none;
+}
+
+.desklink-choices legend {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.desklink-choices > * + * {
+  margin-top: 10px;
+}
+
+.desklink-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desklink-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.desklink-option:hover {
+  border-color: var(--accent);
+}
+
+.desklink-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+
+.desklink-option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.desklink-option:has(input:disabled) {
+  border-color: var(--border-light);
+  cursor: default;
+}
+
+.desklink-option input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  outline: none;
+  accent-color: var(--accent);
+}
+
+.desklink-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.desklink-option-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* The quiet way to the other answer: a link's looks, a button's behaviour. */
+.desklink-turn {
+  display: block;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 14px;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.desklink-turn:hover {
+  color: var(--text-primary);
+}
+
+.desklink-turn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ── The answers ─────────────────────────────────────────────────────────── */
+
+.desklink-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.desklink-actions .btn {
+  padding: 10px 20px;
+  font-size: 14px;
+  line-height: 1.4;
+  justify-content: center;
+}
+
+.desklink-actions .btn:focus-visible,
+.desklink-turn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The one pressed says what it is doing, so it stays readable. */
+.desklink-actions .btn[aria-busy="true"] {
+  opacity: 0.8;
+  cursor: progress;
+}
+
+.desklink-warning {
+  color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  .desklink-card .card-body {
+    padding: 20px 16px;
+  }
+
+  .desklink-field {
+    max-width: none;
+  }
+
+  .desklink-facts dt {
+    flex-basis: 112px;
+  }
+
+  .desklink-actions {
+    flex-direction: column;
+  }
+
+  .desklink-actions .btn {
+    width: 100%;
+  }
+
+  .desklink-turn {
+    min-height: 44px;
+  }
+}
