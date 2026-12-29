@@ -9,7 +9,6 @@ import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -170,18 +169,14 @@ def test_the_same_computer_comes_back_to_its_node(app, ada):
     assert dict(_rows(select(NodeClaim.node_id, NodeClaim.email))) == {node_id: ADA, theirs: BOB}
 
 
-def test_a_computer_that_comes_back_changes_only_an_older_choice_of_privacy(app, ada):
+def test_a_location_hidden_on_the_site_stays_hidden_when_the_computer_is_set_up_again(app, ada):
     node_id, _bearer = link(app, ada)
     as_user(app, ada)
     assert app.patch(f"/api/auth/me/nodes/{node_id}", json={"location_private": True}).status_code == 200
-    [(hidden_at,)] = _rows(select(Node.publication_chosen_at))
-    before, after = hidden_at - timedelta(minutes=1), hidden_at + timedelta(minutes=1)
-
-    for at, stands in ((before, ("private", None, hidden_at)), (after, ("public", "2", after))):
-        accepted = {"version": "2", "accepted_at": at.isoformat()}
-        agreements = {"licence": accepted, "publication": {**accepted, "choice": "public"}}
-        link(app, ada, choice="same", node_id=node_id, agreements=agreements)
-        assert _rows(select(Node.publication, Node.publication_version, Node.publication_chosen_at)) == [stands]
+    later = {"version": "2", "accepted_at": "2099-01-01T00:00:00Z"}
+    agreements = {"licence": later, "publication": {**later, "choice": "public"}}
+    link(app, ada, choice="same", node_id=node_id, agreements=agreements)
+    assert _rows(select(Node.publication, Node.publication_version, Node.licence_version)) == [("private", None, "2")]
 
 
 def test_another_computer_takes_a_node_over_when_it_registers(app, ada):

@@ -424,10 +424,11 @@ async def _write_registration(
     # No remote management record: nobody manages a desktop remotely.
     node.licence_version = agreements.licence.version
     node.licence_accepted_at = agreements.licence.accepted_at
-    # The computer sends the choice made when it was set up, however long ago. One
-    # its owner has made on the site since then stands. Both times are aware.
+    # A computer's setup doesn't ask about the location: it always sends "public".
+    # So a choice its owner made on the site, stored without a version, stands,
+    # whatever the date on the computer's record.
     asked = agreements.publication
-    if node.publication_chosen_at is None or asked.accepted_at > node.publication_chosen_at:
+    if node.publication_chosen_at is None or node.publication_version is not None:
         node.publication = asked.choice
         node.publication_version = asked.version
         node.publication_chosen_at = asked.accepted_at

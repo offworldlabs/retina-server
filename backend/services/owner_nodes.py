@@ -362,8 +362,8 @@ async def _write_publication(
     create_polled_radar): the choice and when it was made, and no version, since
     no versioned text was put to the owner here. It stands until the node
     registers again, whose own record replaces it as it replaces any choice
-    (routes/node_register.py, _apply_agreements); a desktop linked again keeps
-    the newer of the two (services/node_linking.py, _write_registration).
+    (routes/node_register.py, _apply_agreements); on a desktop it stands however
+    often that is linked again (services/node_linking.py, _write_registration).
     """
     choice = "private" if private else "public"
     changed = await session.execute(
