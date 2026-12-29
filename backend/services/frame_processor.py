@@ -23,7 +23,7 @@ from config.constants import (
 )
 from core import state
 from pipeline.passive_radar import PassiveRadarPipeline
-from services import node_tracks, probation, solver_input_purity
+from services import node_tracks, probation, probation_evidence, solver_input_purity
 from services.geo import (
     valid_latlon,
 )
@@ -42,6 +42,7 @@ _archive_buffer_lock = threading.Lock()
 # counted per-occurrence in known_claims_errors but logged at most 1/min.
 _last_claim_error_log = [0.0]
 _last_node_tracks_error_log = [0.0]
+_last_evidence_error_log = [0.0]
 _ARCHIVE_FLUSH_INTERVAL = ARCHIVE_FLUSH_INTERVAL_S
 _ARCHIVE_BATCH_MAX = ARCHIVE_BATCH_MAX
 # Hard cap on buffer growth when writes fail repeatedly. Beyond this we drop
@@ -457,6 +458,17 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
     # A node on probation feeds its own analytics and tracker and nothing else:
     # no claiming, association, solver input, shared ADS-B cache or archive.
     _probation = probation.in_probation(node_id)
+    if _probation:
+        # Counted against the server's own ADS-B, for the administrator who
+        # decides about the node and nobody else.  Fail open, as claiming does
+        # below: the node's tracker gets the frame whatever happens here.
+        try:
+            probation_evidence.observe(node_id, frame)
+        except Exception:
+            now = time.time()
+            if now - _last_evidence_error_log[0] > 60:
+                _last_evidence_error_log[0] = now
+                logging.exception("probation evidence: could not count a frame from %s", node_id)
 
     # The node's own tracker runs first now.  Association used to see the raw
     # detection frame, which at n=2 is untestable — two nodes give 4

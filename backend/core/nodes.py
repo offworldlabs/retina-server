@@ -647,21 +647,24 @@ class ProbationEvidence(Base):
     frames: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     detections: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     minutes_online: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # An aircraft in one frame the node should have seen it in, and whether a
-    # detection was where it was predicted.
+    # An aircraft in one 10 s bucket the node should have seen it in, and
+    # whether a detection was where it was predicted.
     looks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     matches: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # The same for a prediction moved off the truth: what clutter alone matches.
+    # The same count for a prediction moved well outside the gates: what clutter
+    # alone matches.
     chance_matches: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # In microseconds and hertz, over the matches.
     delay_error_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     delay_error_sq_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     doppler_error_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     doppler_error_sq_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
-    # Counts per fixed bin.
+    # Counts per fixed bin, in two rows each: the matches' own errors and the
+    # moved prediction's.
     delay_histogram: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     doppler_histogram: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
-    # Past the matching gate on both sides, where a wrong position shows as an offset.
+    # Every delay error at a fitting Doppler, matched or not, out past the
+    # matching gate on both sides, where a wrong position shows as an offset.
     wide_delay_histogram: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     # Hex to [looks, matches, chance_matches].
     aircraft: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")

@@ -407,14 +407,11 @@ _.hide_parameters
 
 
 # ── core/nodes.py, ProbationEvidence ──────────────────────────────────────────
-# Columns the evidence for polled radars and desktops is written to and read
-# from. This block goes with the code that does it.
+# Columns of the evidence for polled radars and desktops, which
+# services/probation_evidence.py reads and writes by name.
 _.minutes_online
 _.chance_matches
 _.delay_error_sum
 _.delay_error_sq_sum
 _.doppler_error_sum
 _.doppler_error_sq_sum
-_.delay_histogram
-_.doppler_histogram
-_.wide_delay_histogram

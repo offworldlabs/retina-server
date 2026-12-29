@@ -190,7 +190,7 @@ def test_the_list_shows_a_desktop_as_its_owner_named_it(client):
     at = _NOW.isoformat()
     node = {"node_id": _NODE, "node_ref": _REF, "name": "Roof", "status": "active", "last_seen_at": at}
     computer = {"device_type": "desktop-macos-arm64", "system": "macOS", "app_version": None, "linked_at": at}
-    trust = {"epoch": 1, "epoch_started_at": at, "trust_state": "graduated", "has_position": True}
+    trust = {"epoch": 1, "epoch_started_at": at, "trust_state": "graduated", "has_position": True, "evidence": None}
     owner = {"owner": {"email": "owner@example.com", "signed_in": True}}
     events = {"events": [{"kind": "linked", "epoch": 1, "actor": "owner", "at": at}]}
     assert client.get("/api/admin/desktops").json() == [node | computer | trust | owner | events]

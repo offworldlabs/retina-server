@@ -356,6 +356,11 @@ are in [`arc-display.md`](arc-display.md).
   add up), the transmitter's callsign changes or a position is taken away. A
   retune or a first position keeps the epoch. `node_events` gets at most 20 such
   moves of a node in an hour; past that, epochs start without a row.
+- **`services/probation_evidence.py`** — while a desktop or a polled radar is
+  on probation, its detections are compared with the server's own ADS-B, per
+  epoch and day, and with a moved prediction that shows what clutter alone
+  would match. The administrator sees a verdict, `fits`, `does_not_fit` or
+  `unclear`. Nothing graduates by itself.
 - **`routes/tracks_archive.py`** — archive routes; `services/track_writer.py`
   stores solves with track key, lane, position sigma, anomaly flags, node kind,
   solve count and the refs their contributors were published under, one row

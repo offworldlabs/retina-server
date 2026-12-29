@@ -215,9 +215,10 @@ class TestListing:
             "trust_state",
             "events",
             "owner",
+            "evidence",
         }
-        # Seeded with no claim, so nobody owns it.
-        assert radar["owner"] is None
+        # Seeded with no claim, so nobody owns it, and nothing it sent was counted.
+        assert (radar["owner"], radar["evidence"]) == (None, None)
         assert radar["node_ref"].startswith("nde")
         assert radar["endpoint"] == f"{_RADAR}.example.com:3000"
         assert (radar["liveness"], radar["epoch"], radar["trust_state"]) == ("streaming", 2, "probation")

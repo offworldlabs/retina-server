@@ -41,6 +41,7 @@ TASK_EXPECTED_INTERVAL_S: dict[str, int] = {
     # late.  Switched off it never reports, and a task that never reported is not stale.
     "adsb_snapshot": 180,
     "activity_flush": 180,  # flushes every 60 s; alert if >3x late
+    "probation_evidence_flush": 180,  # flushes every 60 s; alert if >3x late
     # Hourly by default (ENTITLEMENT_REFRESH_INTERVAL_S), so stale after 4 h; a
     # longer configured interval needs this raised.
     "entitlement_refresh": 7200,

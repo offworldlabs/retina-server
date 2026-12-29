@@ -65,6 +65,7 @@ import math
 import os
 import time
 from collections import deque
+from collections.abc import Container
 
 import numpy as np
 from retina_analytics.association import (
@@ -1071,6 +1072,118 @@ def _claim_holds(
     return out
 
 
+def visible_candidates(
+    geo, states: dict[str, dict], node_world: str, frame_ts_s: float, uncounted: Container[str] | None = None
+) -> tuple[list[tuple[str, dict, float, float, float, float, float]], int, int]:
+    """The ADS-B states a node can see at the frame's instant, each with what
+    it predicts the node would measure.
+
+    Returns (candidates, visibility rejects, world rejects), a candidate being
+    (hexn, state, pred_delay_us, pred_doppler_hz, gate_scale, dr_lat, dr_lon).
+    ``geo`` is the geometry visibility is judged against (_claim_visibility_geo).
+    A reject is tallied unless its hex is in ``uncounted``, and none is while
+    that is None.  Reads its arguments and nothing else, and writes nothing.
+    """
+    cands = []
+    visibility_rejects = 0
+    world_rejects = 0
+    # Prescreen constants, hoisted: geo is fixed for the whole loop, and
+    # these cost a haversine and a cos each.  See the prescreen below.
+    screen_r0_km = geo.effective_radius_km * _SCREEN_MARGIN
+    screen_r_max_km = screen_r0_km + _V_MAX_MS * KNOWN_CLAIM_MAX_FIX_AGE_S / 1000.0
+    # km per degree of longitude at the highest |latitude| any candidate
+    # inside the screen could sit at, not at rx_lat: cos shrinks away from
+    # the equator, so this is the SMALLEST scale factor in play and the
+    # east-west term can only ever be understated.  Understating widens
+    # the screen, which is the safe direction; using rx_lat would overstate
+    # it for a candidate poleward of the node and could reject one the gate
+    # would have passed.
+    screen_km_per_lon = km_per_deg_lon(abs(geo.rx_lat) + screen_r_max_km / KM_PER_DEG_LAT)
+    for hexn, st in states.items():
+        counts_as_reject = uncounted is not None and hexn not in uncounted
+        # World gate: a synthetic node's echoes can only ever be of
+        # simulated aircraft, and a hardware node's only of real ones, so
+        # a candidate from the other world is no candidate whatever its
+        # residuals say — delay/Doppler are two numbers a wrong aircraft
+        # matches by coincidence, and the visibility gate cannot help
+        # when real traffic is injected over the same footprint the
+        # simulated fleet flies in.  Untagged entries pass: no writer in
+        # this tree leaves world unset, so an untagged entry is prior
+        # state (tests, a not-yet-updated pusher) where rejecting would
+        # silently disable the lane rather than fail toward dark.
+        cand_world = st.get("world")
+        if cand_world is not None and cand_world != node_world:
+            world_rejects += int(counts_as_reject)
+            continue
+        age_s = frame_ts_s - st.get("timestamp_ms", 0) / 1000.0
+        if abs(age_s) > KNOWN_CLAIM_MAX_FIX_AGE_S:
+            continue
+        # Range prescreen on the REPORTED position, ahead of the DR offset
+        # and _point_in_beam's haversine + bearing.  Provably weaker than
+        # the gate, so it can only reject what the gate rejects too:
+        #   * every branch of _point_in_beam starts by failing anything
+        #     farther from rx than effective_radius_km (footprint widened
+        #     to the learned FOV's reach) and only tightens from there, so
+        #     that radius is the gate's hard ceiling;
+        #   * the gate tests the DEAD-RECKONED position, which sits at most
+        #     _V_MAX_MS * |age_s| from the reported one — no aircraft in
+        #     this system exceeds that speed (association._V_MAX_MS is the
+        #     library's own ceiling on a physically possible velocity);
+        #   * equirectangular distance overstates the great-circle one only
+        #     by a third-order term in the angular separation (well under
+        #     0.1% at these ranges) once the longitude scale is taken at the
+        #     poleward end as above, and _SCREEN_MARGIN leaves 2% on top.
+        # Squared comparison — the sqrt buys nothing a squared radius can't
+        # answer, and this runs per cached aircraft per frame per node.
+        dy = (st["lat"] - geo.rx_lat) * KM_PER_DEG_LAT
+        # Wrapped to (-180, 180]: the raw difference reads ~359 degrees for
+        # a close neighbour across the antimeridian, which would fail the
+        # screen for a candidate the gate's haversine (which measures the
+        # short way round) passes.
+        dlon = st["lon"] - geo.rx_lon
+        if dlon > 180.0:
+            dlon -= 360.0
+        elif dlon < -180.0:
+            dlon += 360.0
+        dx = dlon * screen_km_per_lon
+        screen_r_km = screen_r0_km + _V_MAX_MS * abs(age_s) / 1000.0
+        if dx * dx + dy * dy > screen_r_km * screen_r_km:
+            # A prescreen failure IS a visibility reject — same event, same
+            # tally, so the published rate keeps meaning what it did.
+            visibility_rejects += int(counts_as_reject)
+            continue
+        dr_lat, dr_lon = offset_latlon_m(
+            st["lat"],
+            st["lon"],
+            east_m=st.get("vel_east", 0.0) * age_s,
+            north_m=st.get("vel_north", 0.0) * age_s,
+        )
+        # The associator's own visibility predicate (beam wedge, footprint,
+        # learned FOV) rather than a looser bespoke one: a false accept puts
+        # a fix this node never saw into the known lane and charges its
+        # residual to the node's trust.  Minus the learned coverage prior,
+        # which this lane feeds and so must not be gated by — see
+        # _claim_visibility_geo.
+        if not _point_in_beam(dr_lat, dr_lon, geo):
+            visibility_rejects += int(counts_as_reject)
+            continue
+        pred_d, pred_f = predict_observation(
+            geo,
+            dr_lat,
+            dr_lon,
+            st.get("alt_m", 0.0) / 1000.0,
+            st.get("vel_east", 0.0),
+            st.get("vel_north", 0.0),
+        )
+        # dr_lat/dr_lon ride along: they are the position a calibration
+        # point from this claim records, and re-deriving them at the
+        # recording site would be a second offset_latlon_m that could
+        # silently disagree with the one the prediction was built from.
+        cands.append((hexn, st, pred_d, pred_f, _gate_scale(age_s), dr_lat, dr_lon))
+
+    return cands, visibility_rejects, world_rejects
+
+
 def claim_known_targets(node_id: str, frame: dict, follow_claimed: set[int] | None = None) -> set[int]:
     """Run the claiming stage for one frame; return the claimed detection
     indices.
@@ -1191,23 +1304,6 @@ def claim_known_targets(node_id: str, frame: dict, follow_claimed: set[int] | No
     # to be judged against the other aircraft the cache knows about too, and
     # those are exactly the candidates the old early-out threw away.
     free = [i for i in range(len(delays)) if i not in claimed_idx]
-    # (hexn, state, pred_delay_us, pred_doppler_hz, gate_scale, dr_lat, dr_lon)
-    cands = []
-    visibility_rejects = 0
-    world_rejects = 0
-    node_world = state.node_world(node_id)
-    # Prescreen constants, hoisted: geo is fixed for the whole loop, and
-    # these cost a haversine and a cos each.  See the prescreen below.
-    screen_r0_km = geo.effective_radius_km * _SCREEN_MARGIN
-    screen_r_max_km = screen_r0_km + _V_MAX_MS * KNOWN_CLAIM_MAX_FIX_AGE_S / 1000.0
-    # km per degree of longitude at the highest |latitude| any candidate
-    # inside the screen could sit at, not at rx_lat: cos shrinks away from
-    # the equator, so this is the SMALLEST scale factor in play and the
-    # east-west term can only ever be understated.  Understating widens
-    # the screen, which is the safe direction; using rx_lat would overstate
-    # it for a candidate poleward of the node and could reject one the gate
-    # would have passed.
-    screen_km_per_lon = km_per_deg_lon(abs(geo.rx_lat) + screen_r_max_km / KM_PER_DEG_LAT)
     # The cached fixes plus the lane's own published positions for hexes
     # whose fix has gone stale (see _follow_states).  update() rather than
     # a second loop so each hex appears exactly once in the assignment;
@@ -1216,95 +1312,20 @@ def claim_known_targets(node_id: str, frame: dict, follow_claimed: set[int] | No
     rx = (geo.rx_lat, geo.rx_lon)
     cand_states = state._adsb_for_seeding(rx)
     cand_states.update(_follow_states(frame_ts_s, claimed_hexes, rx))
-    for hexn, st in cand_states.items():
-        # No claimed_hexes skip here — it moved to the column build below,
-        # so an already-claimed hex stays visible to the exclusivity test
-        # while still being unassignable.  The published reject tallies are
-        # what the ASSIGNMENT rejected, though, and widening the candidate
-        # population must not silently inflate them: a hex another path
-        # already took was never a path-2 candidate, and a frame with nothing
-        # free never ran path 2 at all.  Both are counted exactly as they were
-        # before the widening.
-        counts_as_reject = bool(free) and hexn not in claimed_hexes
-        # World gate: a synthetic node's echoes can only ever be of
-        # simulated aircraft, and a hardware node's only of real ones, so
-        # a candidate from the other world is no candidate whatever its
-        # residuals say — delay/Doppler are two numbers a wrong aircraft
-        # matches by coincidence, and the visibility gate cannot help
-        # when real traffic is injected over the same footprint the
-        # simulated fleet flies in.  Untagged entries pass: no writer in
-        # this tree leaves world unset, so an untagged entry is prior
-        # state (tests, a not-yet-updated pusher) where rejecting would
-        # silently disable the lane rather than fail toward dark.
-        cand_world = st.get("world")
-        if cand_world is not None and cand_world != node_world:
-            world_rejects += int(counts_as_reject)
-            continue
-        age_s = frame_ts_s - st.get("timestamp_ms", 0) / 1000.0
-        if abs(age_s) > KNOWN_CLAIM_MAX_FIX_AGE_S:
-            continue
-        # Range prescreen on the REPORTED position, ahead of the DR offset
-        # and _point_in_beam's haversine + bearing.  Provably weaker than
-        # the gate, so it can only reject what the gate rejects too:
-        #   * every branch of _point_in_beam starts by failing anything
-        #     farther from rx than effective_radius_km (footprint widened
-        #     to the learned FOV's reach) and only tightens from there, so
-        #     that radius is the gate's hard ceiling;
-        #   * the gate tests the DEAD-RECKONED position, which sits at most
-        #     _V_MAX_MS * |age_s| from the reported one — no aircraft in
-        #     this system exceeds that speed (association._V_MAX_MS is the
-        #     library's own ceiling on a physically possible velocity);
-        #   * equirectangular distance overstates the great-circle one only
-        #     by a third-order term in the angular separation (well under
-        #     0.1% at these ranges) once the longitude scale is taken at the
-        #     poleward end as above, and _SCREEN_MARGIN leaves 2% on top.
-        # Squared comparison — the sqrt buys nothing a squared radius can't
-        # answer, and this runs per cached aircraft per frame per node.
-        dy = (st["lat"] - geo.rx_lat) * KM_PER_DEG_LAT
-        # Wrapped to (-180, 180]: the raw difference reads ~359 degrees for
-        # a close neighbour across the antimeridian, which would fail the
-        # screen for a candidate the gate's haversine (which measures the
-        # short way round) passes.
-        dlon = st["lon"] - geo.rx_lon
-        if dlon > 180.0:
-            dlon -= 360.0
-        elif dlon < -180.0:
-            dlon += 360.0
-        dx = dlon * screen_km_per_lon
-        screen_r_km = screen_r0_km + _V_MAX_MS * abs(age_s) / 1000.0
-        if dx * dx + dy * dy > screen_r_km * screen_r_km:
-            # A prescreen failure IS a visibility reject — same event, same
-            # tally, so the published rate keeps meaning what it did.
-            visibility_rejects += int(counts_as_reject)
-            continue
-        dr_lat, dr_lon = offset_latlon_m(
-            st["lat"],
-            st["lon"],
-            east_m=st.get("vel_east", 0.0) * age_s,
-            north_m=st.get("vel_north", 0.0) * age_s,
-        )
-        # The associator's own visibility predicate (beam wedge, footprint,
-        # learned FOV) rather than a looser bespoke one: a false accept puts
-        # a fix this node never saw into the known lane and charges its
-        # residual to the node's trust.  Minus the learned coverage prior,
-        # which this lane feeds and so must not be gated by — see
-        # _claim_visibility_geo.
-        if not _point_in_beam(dr_lat, dr_lon, claim_geo):
-            visibility_rejects += int(counts_as_reject)
-            continue
-        pred_d, pred_f = predict_observation(
-            geo,
-            dr_lat,
-            dr_lon,
-            st.get("alt_m", 0.0) / 1000.0,
-            st.get("vel_east", 0.0),
-            st.get("vel_north", 0.0),
-        )
-        # dr_lat/dr_lon ride along: they are the position a calibration
-        # point from this claim records, and re-deriving them at the
-        # recording site would be a second offset_latlon_m that could
-        # silently disagree with the one the prediction was built from.
-        cands.append((hexn, st, pred_d, pred_f, _gate_scale(age_s), dr_lat, dr_lon))
+    # No claimed_hexes skip here — it moved to the column build below, so an
+    # already-claimed hex stays visible to the exclusivity test while still
+    # being unassignable.  The published reject tallies are what the ASSIGNMENT
+    # rejected, though, and widening the candidate population must not silently
+    # inflate them: a hex another path already took was never a path-2
+    # candidate, and a frame with nothing free never ran path 2 at all.  Both
+    # are counted exactly as they were before the widening.
+    cands, visibility_rejects, world_rejects = visible_candidates(
+        claim_geo,
+        cand_states,
+        state.node_world(node_id),
+        frame_ts_s,
+        uncounted=claimed_hexes if free else None,
+    )
 
     # Once per frame, not per candidate: one lock acquisition on a path
     # that runs for every frame every node sends.

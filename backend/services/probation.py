@@ -165,3 +165,10 @@ def standing(node_id: str | None) -> bool | None:
 def in_probation(node_id: str | None) -> bool:
     """Whether a node's data is held back from everything but its own analytics and tracker."""
     return standing(node_id) is not False
+
+
+def held_epoch(node_id: str | None) -> int | None:
+    """The epoch a node on probation is in. None for a node that is not on
+    probation, and for one no row or no read says the epoch of."""
+    system = _fenced_system(node_id)
+    return None if system is None or node_id is None else _answer(system).held.get(node_id)

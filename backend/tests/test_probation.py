@@ -242,6 +242,11 @@ class TestInProbation:
         _seed_polled(status="retired", **{_DESKTOP: "graduated"})
         assert probation.in_probation(_DESKTOP)
 
+    def test_held_epoch_names_the_epoch_of_a_node_on_probation_only(self):
+        _seed_polled(**{_HELD_DESKTOP: "probation", _PROBATION: "probation", _DESKTOP: "graduated"})
+        assert (probation.held_epoch(_HELD_DESKTOP), probation.held_epoch(_PROBATION)) == (3, 1)
+        assert {probation.held_epoch(nid) for nid in (_DESKTOP, _FLEET, _UNKNOWN)} == {None}
+
 
 # ── The privacy boundary ─────────────────────────────────────────────────────
 

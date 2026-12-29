@@ -2573,9 +2573,10 @@ Partition days are the hourly flush time, so a day near midnight may shift by up
 to an hour. Without object storage only the ~3 days of local raw parts can be
 filled.
 
-**Stale tasks.** `activity_flush` (stale after 6 min) and `entitlement_refresh`
-(stale after 4 h) show in `stale_tasks` of `/api/admin/metrics` like the other
-background tasks. A longer `ENTITLEMENT_REFRESH_INTERVAL_S` needs
-`entitlement_refresh` raised in `backend/core/task_registry.py`.
+**Stale tasks.** `activity_flush` and `probation_evidence_flush` (stale after
+6 min) and `entitlement_refresh` (stale after 4 h) show in `stale_tasks` of
+`/api/admin/metrics` like the other background tasks. A longer
+`ENTITLEMENT_REFRESH_INTERVAL_S` needs `entitlement_refresh` raised in
+`backend/core/task_registry.py`.
 
 ---

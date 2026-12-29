@@ -26,7 +26,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from core.node_ids import DESKTOP, POLLED_BLAH2, system_of
 from core.nodes import Desktop, Node, NodeClaim, NodeEvent, PolledRadar
 from core.users import User, accounts_by_id
-from services import probation
+from services import probation, probation_evidence
 from services.desktops import system_name
 from services.owner_nodes import current_labels
 
@@ -172,6 +172,7 @@ async def listing(session: AsyncSession) -> list[dict]:
     epochs = {radar.node_id: radar.epoch for radar, _ in radars}
     events = await _events(session, epochs)
     owners = await _owners(session, epochs)
+    evidence = await probation_evidence.summaries(session, epochs)
     return [
         {
             "node_id": radar.node_id,
@@ -183,14 +184,15 @@ async def listing(session: AsyncSession) -> list[dict]:
             "trust_state": radar.trust_state,
             "events": events[radar.node_id],
             "owner": owners.get(radar.node_id),
+            "evidence": evidence.get(radar.node_id),
         }
         for radar, node_ref in radars
     ]
 
 
 async def desktop_listing(session: AsyncSession) -> list[dict]:
-    """Every desktop with its trust and the decisions about it, newest linked
-    first.
+    """Every desktop with its trust, the evidence for it and the decisions about
+    it, newest linked first.
 
     One its owner unlinked stays in the list, as retired and with no owner. The
     computer's hash is not shown.
@@ -206,6 +208,7 @@ async def desktop_listing(session: AsyncSession) -> list[dict]:
     events = await _events(session, epochs)
     owners = await _owners(session, epochs)
     labels = await current_labels(session, epochs)
+    evidence = await probation_evidence.summaries(session, epochs)
     return [
         {
             "node_id": desktop.node_id,
@@ -224,6 +227,7 @@ async def desktop_listing(session: AsyncSession) -> list[dict]:
             "has_position": None not in (desktop.anchor_rx_lat, desktop.anchor_tx_lat),
             "events": events[desktop.node_id],
             "owner": owners.get(desktop.node_id),
+            "evidence": evidence.get(desktop.node_id),
         }
         for desktop, node in desktops
     ]

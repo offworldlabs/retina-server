@@ -139,6 +139,7 @@ from services import (
     mail_outbox,
     node_activity,
     performance_store,
+    probation_evidence,
     publication,
     push_config,
     push_watcher,
@@ -378,6 +379,7 @@ async def lifespan(app: FastAPI):
                 archive_lifecycle_task,
                 users_backup_task,
                 node_activity.activity_flush_task,
+                probation_evidence.evidence_flush_task,
                 entitlement_refresh_task,
                 # Returns at once when AIRCRAFT_DB_ENABLED=0.
                 aircraft_db_refresh_task,
@@ -439,6 +441,10 @@ async def lifespan(app: FastAPI):
                 await node_activity.flush_activity()
             except Exception:
                 logging.exception("Final activity flush failed")
+            try:
+                await probation_evidence.flush_evidence()
+            except Exception:
+                logging.exception("Final probation evidence flush failed")
             await server.wait_closed()
             workers_stopped = await asyncio.to_thread(stop_solver_workers)
             unfinished = unfinished_task_executors()
