@@ -347,8 +347,9 @@ are in [`arc-display.md`](arc-display.md).
   `Retina-Machine-Id` of the computer it was linked on. A desktop is unvetted
   too, so each link starts on probation until an administrator graduates it in
   the Desktops card on the admin Nodes page (`services/probation.py`).
-  Unlinking retires the node until the same account links it again. See
-  [Desktop nodes](runbook.md#desktop-nodes).
+  Unlinking retires the node until the same account links it again. Two
+  computers sending with one token are both stopped
+  (`services/desktop_twins.py`). See [Desktop nodes](runbook.md#desktop-nodes).
 - **`services/desktop_trust.py`** — a desktop's probation has its own switch,
   `DESKTOP_PROBATION_ENABLED`, and graduation holds for one epoch. A new
   configuration starts a new epoch, on probation, when either position moves

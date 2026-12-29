@@ -26,6 +26,7 @@ const KIND_LABEL = new Map([
   ["moved", "Receiver moved, probation starts again"],
   ["transmitter_changed", "Transmitter changed, probation starts again"],
   ["position_removed", "Position removed, probation starts again"],
+  ["two_computers", "Two computers ran as this node, both were stopped"],
 ]);
 
 /** The dot's tone: what took a node off the network, back towards it, or onto
@@ -41,6 +42,7 @@ const KIND_TONE = new Map([
   ["moved", "warning"],
   ["transmitter_changed", "warning"],
   ["position_removed", "warning"],
+  ["two_computers", "warning"],
   ["unlinked", "error"],
 ]);
 

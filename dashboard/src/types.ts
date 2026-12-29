@@ -31,6 +31,7 @@ export interface NodeEvent {
     | "moved"
     | "transmitter_changed"
     | "position_removed"
+    | "two_computers"
     | (string & {});
   /** The node's epoch the decision applied to. */
   epoch: number | null;
@@ -340,6 +341,7 @@ export type OwnerEventKind =
   | "renamed"
   | "made_private"
   | "made_public"
+  | "two_computers"
   | (string & {});
 
 /** One entry of an owned node's history, newest first. The stored actor is

@@ -838,7 +838,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -A 'Mozilla/5.0' -X POST "https://${API
   the Desktops card on the admin Nodes page, once it has sent both its receiver
   and its transmitter position.
 - It goes back to probation when it is linked again, to the same computer or
-  another, and when the receiver or transmitter moves more than 150 m
+  another, when two computers ran as this node (see "What the computer is told"),
+  and when the receiver or transmitter moves more than 150 m
   (`NODE_FUZZ_SITE_KM`) from where that probation began, the transmitter's
   callsign changes, or a position is taken away. A retune or a small correction
   does none of this.
@@ -906,6 +907,14 @@ to probation.
 | 403 `wrong_machine` | The node's files are on another computer than the one they were linked on: a copy, a clone or a reinstalled system. Nothing is sent from there, and the original is not affected. The owner links this computer, as a new node or in place of the old one. |
 | 403 `link_invalid` | The confirmation no longer holds: it is over 24 hours old or already used, or the account or the chosen node has changed or been blocked since. The owner gets a new code. |
 | 403 `desktop_limit` | The account has 10 desktops already. The owner unlinks one, and the computer gets in by itself: it tries again every five minutes. |
+
+A computer copied after it was linked, such as a cloned virtual machine, runs as
+the same node as the original. Once both have been running for a few minutes, the
+server stops them both: each gets a 401 and has to be linked again, and the node's
+history says "Two computers ran as this node, both were stopped". The node
+stays its owner's, with its name and history. On the `/link` page the owner links
+one of the computers as this node and, if the other should run too, that one as a
+new node.
 
 ---
 

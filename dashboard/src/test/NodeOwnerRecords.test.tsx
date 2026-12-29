@@ -404,6 +404,7 @@ describe("NodeOwnerRecords: history", () => {
     ["renamed", "Label changed"],
     ["made_private", "Location made private"],
     ["made_public", "Location made public"],
+    ["two_computers", "Two computers ran as this node, both were stopped"],
     // A kind the console has no words for yet, under its own name.
     ["config_pushed_by_ops", "Config pushed by ops"],
     // And one that an object lookup would answer with Object's own.

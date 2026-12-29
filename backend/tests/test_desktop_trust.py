@@ -58,6 +58,14 @@ def _send(client, token: str, **change) -> None:
     assert client.put("/v1/nodes/config", headers=headers, json=CONFIG | change).status_code == 200
 
 
+def _beats(client, token: str, boots: str) -> list[int]:
+    """The answers to a heartbeat from each of these processes, one letter each."""
+    headers = {"Authorization": f"Bearer {token}", "Retina-Machine-Id": _MACHINE}
+    beat = {"state": "streaming", "uptime_s": 1, "config_version": 1}
+    sent = [client.post("/v1/nodes/heartbeat", headers=headers, json=beat | {"boot_id": b * 16}) for b in boots]
+    return [r.status_code for r in sent]
+
+
 def _decide(client, trust_state: str, epoch: int = 1, *, node_id: str = _NODE, among: str = "desktops"):
     return client.put(f"/api/admin/{among}/{node_id}/trust", json={"trust_state": trust_state, "epoch": epoch})
 
@@ -140,6 +148,23 @@ def test_a_node_that_keeps_moving_is_held_every_time_but_stops_filling_its_histo
     epoch, trust_state, events = _held(client)
     assert (epoch, trust_state) == (26, "probation")
     assert events == [f"moved {n} node" for n in range(21, 1, -1)] + [_LINKED]
+
+
+def test_two_computers_taking_turns_as_one_node_are_both_stopped(client):
+    token = _seed()
+    assert not probation.in_probation(_NODE)  # The approval is cached from here on.
+    assert _beats(client, token, "ababa") == [200, 200, 200, 200, 401]
+    assert probation.in_probation(_NODE)
+    assert _beats(client, token, "ba") == [401, 401]
+    assert _held(client) == (2, "probation", ["two_computers 2 node", _LINKED])
+
+
+@pytest.mark.parametrize("boots", ["aababb", "abcdefg", "ababcbcdcd"])
+def test_restarts_are_not_a_second_computer(client, boots):
+    """One with a late heartbeat of the process before, a loop, and a loop of late ones."""
+    token = _seed()
+    assert set(_beats(client, token, boots)) == {200}
+    assert _held(client) == (1, "graduated", [_LINKED])
 
 
 def test_an_approval_releases_the_node_at_once_and_can_be_taken_back(client):

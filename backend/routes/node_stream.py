@@ -19,13 +19,14 @@ import logging
 import time
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import NODE_HEARTBEAT_INTERVAL_S
 from core import state
+from core.node_ids import DESKTOP, system_of
 from core.nodes import Node, NodeConfig
 from core.users import get_async_session
 from routes.node_responses import (
@@ -45,7 +46,7 @@ from routes.node_schemas import (
     HeartbeatRequest,
     HeartbeatResponse,
 )
-from services import detection_mirror
+from services import desktop_twins, detection_mirror
 from services.node_auth import bearer_node, node_bearer_scheme
 from services.node_claim_store import claim_status
 from services.node_pipeline import mark_heard, pipeline_frame, register_with_pipeline, submit_frame
@@ -335,6 +336,7 @@ async def post_detection(
     },
 )
 async def post_heartbeat(
+    request: Request,
     beat: HeartbeatRequest,
     node_id: str = Depends(bearer_node),
     session: AsyncSession = Depends(get_async_session),
@@ -348,12 +350,18 @@ async def post_heartbeat(
     server decides whether a node is working from its own record of frame
     arrivals, since `blah2: "up"` reads the same on a wedged node as a working
     one.
+
+    `boot_id` is the exception, for a desktop: it shows two computers running as
+    one node, and both are answered as a revoked token is from then on.
     """
     refusal = token_rate_limiter.admit(node_id, "heartbeat")
     if refusal is not None:
         return _refused(refusal)
 
     node = await _authenticated_node(session, node_id)
+    if system_of(node_id) == DESKTOP and desktop_twins.two_alive(request.state.desktop_token, beat.boot_id):
+        await desktop_twins.stop(session, node_id, request.state.desktop_token)
+        raise HTTPException(status_code=401, detail="unauthorized")
     now = datetime.now(UTC)
     node.last_seen_at = now
 

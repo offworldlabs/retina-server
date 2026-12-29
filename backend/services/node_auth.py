@@ -103,6 +103,19 @@ async def revoke_tokens(session: AsyncSession, node_id: str, *, reason: str) -> 
     return len(rows)
 
 
+async def revoke_live_token(session: AsyncSession, hashed: str, *, reason: str) -> bool:
+    """Revoke the one token with this hash, and answer whether it was live until
+    now. In a single write, so of two callers at once one is told so. The caller
+    commits."""
+    ended = await session.scalar(
+        update(NodeToken)
+        .where(NodeToken.token_hash == hashed, NodeToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC), revoked_reason=reason)
+        .returning(NodeToken.id)
+    )
+    return ended is not None
+
+
 async def bearer_node(
     request: Request,
     session: AsyncSession = Depends(get_async_session),
@@ -112,7 +125,8 @@ async def bearer_node(
 
     The only authentication predicate is a live row: there is no expiry, so a
     token dies by being revoked and by nothing else. A desktop's has to come
-    from its own computer besides, or it is a 403.
+    from its own computer besides, or it is a 403, and its hash is left on
+    `request.state.desktop_token`.
     """
     scheme, _, presented = request.headers.get("authorization", "").partition(" ")
     # RFC 7235 makes auth-scheme case-insensitive, so `bearer` is as good as
@@ -135,6 +149,7 @@ async def bearer_node(
         await _check_machine(session, node_id, machine_id)
         if row.last_used_at is None:
             await _record_first_use(session, row.id)
+        request.state.desktop_token = row.token_hash
     return node_id
 
 

@@ -480,7 +480,8 @@ class NodeEvent(Base):
     Keyed to `nodes` without a cascade, so the record of who released a
     node's data outlives its registration. `actor` is `admin:<email>` for an
     administrator, the account's id for an owner, `poller` for the poller and
-    `node` for a desktop whose own configuration started the epoch.
+    `node` for a desktop whose own configuration started the epoch, or which ran
+    on two computers at once.
     """
 
     __tablename__ = "node_events"

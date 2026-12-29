@@ -19,7 +19,8 @@ from core.nodes import Desktop, NodeEvent
 from services.geo import haversine_km
 from services.node_config import canonical_config
 
-# The node_events actor of an epoch the node's own configuration started.
+# The node_events actor of an epoch the node itself started, by its
+# configuration or by running on two computers at once.
 NODE_ACTOR = "node"
 
 # Events a node may write itself in an hour. A configuration can change many
