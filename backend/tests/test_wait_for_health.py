@@ -3,9 +3,10 @@
 It is the only health wait the three deploys and rollback.sh have, and none of
 those runs on a pull request; short of dispatching deploy-test.yml at a branch,
 this is where the loop runs before a merge. `docker` and `sleep` are replaced
-by exported shell functions: the stub answers the probe on a chosen attempt, and
-`sleep` advances bash's SECONDS instead of waiting, so the whole budget runs at
-once.
+by shell functions: the stub answers the probe on a chosen attempt, and `sleep`
+advances SECONDS instead of waiting, so the whole budget runs at once. Nothing
+else advances it: bash's own SECONDS follows the real clock, which adds a second
+of its own whenever a run crosses one.
 """
 
 import re
@@ -18,8 +19,11 @@ WAIT_SH = BACKEND.parent / "deploy" / "wait-for-health.sh"
 COMPOSE = BACKEND.parent / "docker-compose.yml"
 
 # Every docker call is logged to $CALLS; the probe answers on attempt
-# $ANSWER_ON and reports anything it finds on stdin.
+# $ANSWER_ON and reports anything it finds on stdin. SECONDS is bash's clock
+# until it is unset, and an ordinary variable from then on.
 STUBS = r"""
+unset SECONDS
+SECONDS=0
 docker() {
   echo "$*" >> "$CALLS"
   case "$1 $2" in
@@ -32,21 +36,24 @@ docker() {
   esac
 }
 sleep() { SECONDS=$((SECONDS + $1)); }
-export -f docker sleep
 """
 
 
 def _run(tmp_path: Path, answer_on: int | None, *, body: str = f"bash {WAIT_SH}") -> tuple:
     calls = tmp_path / "calls"
     calls.touch()
+    stubs = tmp_path / "stubs.sh"
+    stubs.write_text(STUBS)
     env = {
         "PATH": "/usr/bin:/bin",
+        # Read by every bash before its script, the one `body` starts included.
+        "BASH_ENV": str(stubs),
         "CALLS": str(calls),
         "ATTEMPTS": "0",
         "ANSWER_ON": str(answer_on) if answer_on else "never",
     }
     result = subprocess.run(  # noqa: S603, S607
-        ["bash", "-c", f"{STUBS}\n{body}\n"],
+        ["bash", "-c", body],
         env=env,
         input="the rest of the caller's script\n",
         capture_output=True,

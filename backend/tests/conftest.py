@@ -443,32 +443,40 @@ def _serve_mender_devices(monkeypatch, devices: list) -> None:
 
 @pytest.fixture()
 def client():
-    """A TestClient against the main app, with the lifespan run, less the mail outbox's worker.
+    """A TestClient against the main app, with the lifespan run, less two of its tasks.
 
     The context-manager form starts the background tasks, so a test asserting on
     what a handler left in state.frame_queue wants `node_client` below instead.
 
-    The outbox worker is the one task left out. It sends whatever is due at its
-    next poll or wake, and with mail configured (tests/claim_mail_helpers.py) the
-    send succeeds, so a test asserting that a mail it queued is still queued, or
-    was cancelled, would pass or fail by where that poll fell. Mail queued under
-    this client stays as the test left it until the test drains it by hand with
+    One is the analytics refresh. It rebuilds the node, analytics and leaderboard
+    listings five seconds after the app starts, so a test that sets one up by hand
+    and is held up that long would read the refresh's answer instead. A test that
+    wants a refresh calls it.
+
+    The other is the outbox worker. It sends whatever is due at its next poll or
+    wake, and with mail configured (tests/claim_mail_helpers.py) the send
+    succeeds, so a test asserting that a mail it queued is still queued, or was
+    cancelled, would pass or fail by where that poll fell. Mail queued under this
+    client stays as the test left it until the test drains it by hand with
     mail_outbox.run_once. A test that wants the app's own worker sending runs the
     lifespan itself, as tests/test_magic_link_routes.py does.
     """
     from fastapi.testclient import TestClient
 
-    from main import app
+    import main
     from services import mail_outbox
 
-    async def _no_mail_worker() -> None:
+    async def _no_task() -> None:
         """Returns at once, as an unarmed background task does."""
 
     with ExitStack() as stack:
-        # Swapped only while the lifespan starts, which is when it looks the
-        # worker up, so a test that starts a worker of its own gets the real one.
-        with patch.object(mail_outbox, "outbox_worker_task", _no_mail_worker):
-            c = stack.enter_context(TestClient(app, raise_server_exceptions=False))
+        # Swapped only while the lifespan starts, which is when it looks them
+        # up, so a test that starts either task itself gets the real one.
+        with (
+            patch.object(mail_outbox, "outbox_worker_task", _no_task),
+            patch.object(main, "analytics_refresh_task", _no_task),
+        ):
+            c = stack.enter_context(TestClient(main.app, raise_server_exceptions=False))
         yield c
 
 

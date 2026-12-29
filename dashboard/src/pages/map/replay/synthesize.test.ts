@@ -11,7 +11,7 @@ import {
   synthesizeFrame,
   type ReplayIndex,
 } from "./synthesize";
-import type { ReplayFrame, TrackRow, TracksResponse } from "./types";
+import type { ReplayAircraft, ReplayFrame, TrackRow, TracksResponse } from "./types";
 import { FLEET_ALL, KEYED, LEGACY } from "./__fixtures__/scenarios";
 
 /* ---- helpers ---------------------------------------------------- */
@@ -592,33 +592,47 @@ describe("synthesizeFrame: rule 4, entry fields", () => {
 /* ---- rule 5: recent_positions ----------------------------------- */
 
 describe("synthesizeFrame: rule 5, recent_positions", () => {
+  /** The first point at which `pts` breaks the rule, and how, or null; `known` holds the published rows' points as JSON. */
+  function firstBreak(pts: ReplayAircraft["recent_positions"], known: Set<string>): string | null {
+    for (let i = 0; i < pts.length; i++) {
+      // Each condition is what must hold, negated, so a NaN breaks it too.
+      if (!known.has(JSON.stringify(pts[i]))) return `point ${i} is no published row's`;
+      if (i === 0) continue;
+      if (!(pts[i][3] > pts[i - 1][3])) return `point ${i} is not later than the one before`;
+      if (!(pts[i][3] - pts[i - 1][3] <= TRAIL_STALE_MS / 1000 + 0.1)) return `point ${i} follows a gap that cuts the trail`;
+      const moved = Math.abs(pts[i][0] - pts[i - 1][0]) >= TRAIL_DEDUP_DEG || Math.abs(pts[i][1] - pts[i - 1][1]) >= TRAIL_DEDUP_DEG;
+      if (!moved) return `point ${i} repeats the one before`;
+    }
+    return null;
+  }
+
   it.each(ALL)("keeps every %s trail ascending, deduped, bounded and no later than the clock", (_n, resp) => {
     const index = buildReplayIndex(resp);
-    const tracks = tracksByHex(resp);
+    const tracks = new Map([...tracksByHex(resp)].map(([hex, rows]) => [hex, { rows, n: 0, points: new Set<string>() }]));
     const first = Math.min(...resp.rows.map(published));
     const last = Math.max(...resp.rows.map((r) => r.frame_ts_ms)) + ADSB_EXPIRY_MS;
     let entries = 0;
     for (let clock = first; clock <= last; clock += 700) {
       for (const a of synthesizeFrame(index, clock).aircraft) {
-        const rows = tracks.get(a.hex).filter((r) => published(r) <= clock);
-        const shown = rows[rows.length - 1];
-        expect(a.frame_ts_ms).toBe(shown.frame_ts_ms);
-        const pts = a.recent_positions;
-        const points = new Set(rows.map((r) => JSON.stringify(pointOf(r))));
-        expect(pts.length).toBeGreaterThan(0);
-        expect(pts.length).toBeLessThanOrEqual(MAX_TRAIL_POINTS);
-        for (const p of pts) expect(points.has(JSON.stringify(p))).toBe(true);
-        for (let i = 1; i < pts.length; i++) {
-          expect(pts[i][3]).toBeGreaterThan(pts[i - 1][3]);
-          expect(pts[i][3] - pts[i - 1][3]).toBeLessThanOrEqual(TRAIL_STALE_MS / 1000 + 0.1);
-          const moved = Math.abs(pts[i][0] - pts[i - 1][0]) >= TRAIL_DEDUP_DEG || Math.abs(pts[i][1] - pts[i - 1][1]) >= TRAIL_DEDUP_DEG;
-          expect(moved).toBe(true);
+        const at = (what: string) => `${a.hex} at ${clock}: ${what}`;
+        // Rows are in publication order and the clock only moves on, so the published ones, the first n, only grow.
+        const track = tracks.get(a.hex);
+        for (; track.n < track.rows.length && published(track.rows[track.n]) <= clock; track.n++) {
+          track.points.add(JSON.stringify(pointOf(track.rows[track.n])));
         }
+        const shown = track.rows[track.n - 1];
+        expect(a.frame_ts_ms, at("the row shown")).toBe(shown?.frame_ts_ms);
+        const pts = a.recent_positions;
+        expect(pts.length, at("trail length")).toBeGreaterThan(0);
+        expect(pts.length, at("trail length")).toBeLessThanOrEqual(MAX_TRAIL_POINTS);
+        // Not an expect per point: a window has up to 70,000 to check, and those took nearly all of the test's time.
+        const broken = firstBreak(pts, track.points);
+        if (broken) expect.fail(at(broken));
         const end = pts[pts.length - 1];
-        expect(end[3]).toBeLessThanOrEqual(clock / 1000);
+        expect(end[3], at("the trail's end")).toBeLessThanOrEqual(clock / 1000);
         const isShown = JSON.stringify(end) === JSON.stringify(pointOf(shown));
         const dedupedShown = Math.abs(end[0] - shown.lat) < TRAIL_DEDUP_DEG && Math.abs(end[1] - shown.lon) < TRAIL_DEDUP_DEG;
-        expect(isShown || dedupedShown).toBe(true);
+        expect(isShown || dedupedShown, at("the trail ends on the row shown")).toBe(true);
         entries++;
       }
     }
