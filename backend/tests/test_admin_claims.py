@@ -42,7 +42,9 @@ from services import claim_links, node_refs, registry_mirror, reregistration
 from services.node_claim_store import claim_status, mark_undeliverable, put_challenge, set_claim_address
 from services.node_claiming import complete_claim
 from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
+from tests.desktop_helpers import answer, link, open_linking, start
 from tests.migration_helpers import _alembic
+from tests.owner_helpers import as_user, sign_in, user_id_of
 from tests.ownership_helpers import register_node_row, set_node_owner
 
 OPERATOR = "operator@example.com"
@@ -356,6 +358,29 @@ class TestAnOwnerAssignedByAnySpellingOfTheId:
         after = _claim(client)
         assert after["owner"]["user_id"] == str(user.id)
         assert (after["email"], after["verified"], after["owned_since"]) == (ADA, True, before["owned_since"])
+
+
+class TestADesktopsOwner:
+    def test_is_not_cleared_while_it_runs_and_the_one_before_a_hand_over_cannot_take_it_back(self, client, monkeypatch):
+        open_linking(monkeypatch)
+        ada, bob = sign_in(client, ADA), sign_in(client, "bob@example.com")
+        node_id, _ = link(client, ada)
+        path = f"/api/admin/nodes/{node_id}/owner"
+
+        def given_to(user_id: str | None) -> int:
+            as_user(client, None)
+            return client.put(path, json={"user_id": user_id}, headers=AS_ADMIN).status_code
+
+        assert given_to(None) == 409
+        assert _claim(client, node_id)["owner"]["user_id"] == user_id_of(ADA)
+
+        as_user(client, ada)
+        assert client.delete(f"/api/auth/me/nodes/{node_id}/claim").status_code == 200
+        assert given_to(user_id_of("bob@example.com")) == 200
+        assert given_to(None) == 200
+        for token in (ada, bob):
+            code = start(client).json()["user_code"]
+            assert answer(client, token, code, "same", node_id).json()["code"] == "link_choice"
 
 
 # What the owner route stored for Ada while it kept the spelling it was sent:

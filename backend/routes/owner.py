@@ -242,11 +242,14 @@ async def edit_my_node(owned: Owned, body: NodeEdit):
 
 @router.delete("/nodes/{node_id}/claim")
 async def release_my_node(owned: Owned):
-    """Hand a node back, so its next owner can claim it, or remove a polled radar.
+    """Hand a node back, so its next owner can claim it, remove a polled radar,
+    or unlink a desktop.
 
     Guarded the same way every owner-scoped route here is, so a node somebody
     else owns answers exactly as one that does not exist. A polled radar is
     removed rather than handed back, since nothing can claim one afterwards.
+    A desktop's data stops at once, and only the same account can link it again,
+    to the same id and history.
     Deleting an account hands its nodes back the same way
     (services/accounts.py, release_owned_node).
     """

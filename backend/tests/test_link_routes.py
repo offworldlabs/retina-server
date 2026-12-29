@@ -1,4 +1,5 @@
-"""An owner answering a computer that asks to be linked (/api/link/{code}).
+"""An owner answering a computer that asks to be linked (/api/link/{code}), and
+unlinking one and linking it back.
 
 Through the app, its own database and the computer's side of the API
 (tests/desktop_helpers.py), with requests answered by their session alone.
@@ -14,8 +15,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 
 from core import node_links
-from core.nodes import Node, NodeReport
+from core.auth import get_user_tenures
+from core.nodes import Desktop, Node, NodeClaim, NodeConfig, NodeEvent, NodeReport, NodeToken
 from core.users import async_session_maker
+from services import desktop_unlink
 from services.node_rate_limits import link_code_limiter
 from tests.desktop_helpers import (
     MACHINE,
@@ -69,6 +72,11 @@ def _refusal(response) -> tuple[int, str | None]:
 def _nodes(client, token) -> dict[str, dict]:
     as_user(client, token)
     return {node["node_id"]: node for node in client.get("/api/auth/me/nodes").json()}
+
+
+def _unlink(client, token, node_id: str):
+    as_user(client, token)
+    return client.delete(f"/api/auth/me/nodes/{node_id}/claim")
 
 
 def _run(statement) -> list:
@@ -196,6 +204,72 @@ def test_an_approval_waiting_for_its_computer_takes_a_place(client):
     assert _look(client, ada, code).json()["limit_reached"] is True
     assert _refusal(answer(client, ada, code)) == (403, "desktop_limit")
     assert answer(client, ada, code, "replace", mine[0]).status_code == 200
+
+
+def test_a_blocked_computer_cannot_be_linked_and_unlinking_it_is_no_way_around(client):
+    ada = sign_in(client, ADA)
+    blocked, _ = link(client, ada)
+    other, _ = link(client, ada, OTHER_MACHINE)
+    _block(blocked)
+    assert _unlink(client, ada, blocked).status_code == 200
+    assert _run(select(Node.status).where(Node.node_id == blocked)) == ["blocked"]
+    code = _code(client)
+
+    seen = _look(client, ada, code).json()
+    assert (seen["blocked"], seen["recognised"]) == (True, [])
+    for choice, node_id in (("new", None), ("same", blocked), ("replace", other)):
+        assert _refusal(answer(client, ada, code, choice, node_id)) == (403, "node_blocked")
+    assert _refusal(answer(client, ada, _code(client, "c" * 64), "replace", blocked)) == (409, "link_choice")
+
+
+def test_an_unlinked_computer_stops_and_only_its_owner_links_it_back_to_the_same_node(client):
+    ada, bob = sign_in(client, ADA), sign_in(client, BOB)
+    node_id, bearer = link(client, ada)
+    owner = user_id_of(ADA)
+    listed = _nodes(client, ada)[node_id]["desktop"]
+    assert datetime.fromisoformat(listed.pop("linked_at")) > datetime.now(UTC) - timedelta(minutes=1)
+    assert listed == {
+        "trust_state": "probation",
+        "system": "macOS",
+        "device_type": "desktop-macos-arm64",
+        "app_version": "0.2.0",
+        "epoch": 1,
+    }
+    since = asyncio.run(get_user_tenures(owner))[node_id]
+
+    assert asyncio.run(desktop_unlink.unlink(node_id, user_id_of(BOB))) is False
+    assert beat(client, bearer).status_code == 200
+    assert _unlink(client, ada, node_id).json() == {"ok": True}
+
+    assert beat(client, bearer).status_code == 401
+    assert _run(select(NodeToken.revoked_reason)) == ["unlinked"]
+    assert _nodes(client, ada) == {}
+    assert _run(select(Node.status)) == ["retired"]
+    assert _run(select(NodeConfig.node_id)) == [node_id]
+    code = _code(client)
+    assert _look(client, bob, code).json()["recognised"] == []
+    assert _refusal(answer(client, bob, code, "same", node_id)) == (409, "link_choice")
+    [mine] = _look(client, ada, code).json()["recognised"]
+    assert (mine["node_id"], mine["linked"], mine["online"]) == (node_id, False, False)
+
+    again, bearer = link(client, ada, choice="same", node_id=node_id)
+    assert again == node_id
+    assert beat(client, bearer).status_code == 200
+    assert _nodes(client, ada)[node_id]["desktop"]["epoch"] == 2
+    assert asyncio.run(get_user_tenures(owner))[node_id] == since
+    events = _run(select(NodeEvent.kind).order_by(NodeEvent.id)), _run(select(NodeEvent.epoch).order_by(NodeEvent.id))
+    assert events == (["linked", "unlinked", "linked_again"], [1, 1, 2])
+
+
+def test_a_desktop_known_from_another_servers_registry_alone_is_unlinked_too(client):
+    ada = sign_in(client, ADA)
+    node_id, _ = link(client, ada)
+    _run(delete(Desktop))
+
+    assert _nodes(client, ada)[node_id]["desktop"] is None
+    assert _unlink(client, ada, node_id).status_code == 200
+    assert _run(select(Node.status)) == ["retired"]
+    assert _run(select(NodeClaim.node_id)) == []
 
 
 def test_only_a_signed_in_account_answers_and_only_where_linking_is_on(client, monkeypatch):

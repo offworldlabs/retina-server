@@ -30,7 +30,8 @@ from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlert
 from core.api_access import ApiKey, Entitlement
 from core.auth import create_magic_link, peek_magic_link
 from core.mail_outbox import MailOutbox
-from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
+from core.node_links import NodeLinkRequest
+from core.nodes import Desktop, Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
 from core.push import NodePushMute, NotificationPreference, PushToken
 from core.rate_counters import RateCounter
 from core.sessions import COOKIE_NAME, LEGACY_TOKEN_LIFETIME
@@ -50,6 +51,7 @@ from services.node_claim_store import put_challenge, set_claim_address
 from services.node_claiming import ClaimOutcome, complete_claim
 from services.polled_radars import create_polled_radar
 from tests.claim_mail_helpers import Transport, configure_mail
+from tests.desktop_helpers import approved, beat, link, open_linking, register
 from tests.owner_helpers import real_sessions
 from tests.ownership_helpers import get_node_owner, own_registered_node, register_node_row
 from tests.test_polled_radars import _args as _radar_args
@@ -812,6 +814,45 @@ class TestARacingClaim:
         # The last to land is the account's; those before it were handed back.
         assert await _owned_by(ada_id) == {NODES[2]}
         assert [await get_node_owner(n) for n in NODES[:2]] == [None, None]
+
+
+class TestItsDesktops:
+    async def test_every_computer_stops_and_nothing_ties_one_to_the_account_or_to_its_next_node(
+        self, client, monkeypatch
+    ):
+        """One unlinked before, one linked, and one that registers with its
+        approval while the account is being deleted."""
+        open_linking(monkeypatch)
+        cookie = await _sign_in(client)
+        machines = ["a" * 64, "b" * 64, "c" * 64]
+        linked = [link(client, cookie, machine) for machine in machines[:2]]
+        client.delete(f"/api/auth/me/nodes/{linked[0][0]}/claim")
+        waiting = approved(client, cookie, machines[2])
+        approved(client, cookie, "d" * 64)
+        remove = sessions.remove_account
+
+        async def registers_first(user_id, **kw):
+            if len(linked) == 2:
+                # Off the app's own event loop, which the call needs.
+                body = (await asyncio.to_thread(register, client, waiting, machines[2])).json()
+                linked.append((body["node_id"], body["token"]))
+            return await remove(user_id, **kw)
+
+        monkeypatch.setattr(sessions, "remove_account", registers_first)
+
+        assert _delete(client, cookie).json() == {"ok": True, "released": 2}
+
+        for machine, (node_id, bearer) in zip(machines, linked, strict=True):
+            assert beat(client, bearer, machine).status_code == 401
+            [desktop] = await _rows(Desktop, node_id=node_id)
+            kept = desktop.machine_hash, desktop.released_by_user_id, desktop.released_owned_since
+            assert kept == (None, None, None)
+        assert await _rows(NodeLinkRequest) == []
+        assert await _rows(NodeClaim) == []
+
+        monkeypatch.setattr(sessions, "remove_account", remove)
+        anew, _ = link(client, await _sign_in(client), machines[0])
+        assert anew not in [node_id for node_id, _ in linked]
 
 
 # ── A deletion that fails part way ───────────────────────────────────────────

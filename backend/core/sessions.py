@@ -47,7 +47,8 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from core.anomaly_alerts import delete_account_alert_data
 from core.auth import INTENT_SIGNIN, _hash_token
-from core.nodes import NodeClaim
+from core.node_links import NodeLinkRequest
+from core.nodes import Desktop, NodeClaim
 from core.users import (
     JWT_SECRET,
     MagicLink,
@@ -760,6 +761,9 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     commit finds no account, as the claim checks the account again in its own
     write (services/node_claiming.py, complete_claim).
 
+    A computer registering to it binds a claim under the same lock, so it is
+    seen the same way. Afterwards its approval is gone with the account.
+
     False when there is no such account.
     """
     account_id = _user_uuid(user_id)
@@ -804,6 +808,14 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
                 delete(MagicLink).where(
                     MagicLink.token_hash.in_(waiting), MagicLink.intent == account_email.INTENT_EMAIL_CHANGE
                 )
+            )
+            # The computers it answered, and what lets it link back the desktops
+            # it unlinked. What is left of those names no person and no computer.
+            await db.execute(delete(NodeLinkRequest).where(NodeLinkRequest.user_id == user_key))
+            await db.execute(
+                update(Desktop)
+                .where(Desktop.released_by_user_id == user_key)
+                .values(released_by_user_id=None, released_owned_since=None, machine_hash=None)
             )
             await db.execute(delete(User).where(User.id == account_id))
     _wake_watches(account_id)
