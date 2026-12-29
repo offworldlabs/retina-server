@@ -5,7 +5,16 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from core import node_ids
-from core.node_ids import FLEET, MINT_ATTEMPTS, POLLED_BLAH2, SYSTEMS, add_with_minted_id, system_of
+from core.node_ids import (
+    DESKTOP,
+    FLEET,
+    MINT_ATTEMPTS,
+    MINTED_SYSTEMS,
+    POLLED_BLAH2,
+    SYSTEMS,
+    add_with_minted_id,
+    system_of,
+)
 from core.nodes import Node
 from services.node_auth import mint_node_ref
 from services.tcp_handler import SYNTHETIC_NODE_PREFIXES
@@ -16,6 +25,7 @@ from services.tcp_handler import SYNTHETIC_NODE_PREFIXES
     [
         ("ret1a2b3c4d", FLEET),
         ("bla1a2b3c4d", POLLED_BLAH2),
+        ("dsk1a2b3c4d", DESKTOP),
         ("xyz1a2b3c4d", None),
         ("ret1A2B3C4D", None),
         ("ret1a2b3c4", None),
@@ -60,11 +70,12 @@ def _hex_sequence(monkeypatch, *values: str) -> list[str]:
     return calls
 
 
-async def test_a_minted_id_is_the_prefix_and_eight_hex(node_session):
-    node = await add_with_minted_id(node_session, POLLED_BLAH2, _polled_node)
+@pytest.mark.parametrize("system", MINTED_SYSTEMS)
+async def test_a_minted_id_is_the_prefix_and_eight_hex(node_session, system):
+    node = await add_with_minted_id(node_session, system, _polled_node)
     await node_session.commit()
 
-    assert system_of(node.node_id) == POLLED_BLAH2
+    assert system_of(node.node_id) == system
     stored = (await node_session.execute(select(Node.node_id))).scalars().all()
     assert stored == [node.node_id]
 

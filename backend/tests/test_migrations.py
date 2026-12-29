@@ -177,7 +177,7 @@ def _create_all(db_path: Path) -> subprocess.CompletedProcess:
         [
             sys.executable,
             "-c",
-            "import asyncio; import core.anomaly_alerts, core.api_access, core.fleet_mender, core.mail_outbox, core.mender_mirror, core.nodes, core.provider_snapshots, core.push, core.rate_counters;  # noqa: F401  registers the tables\n"
+            "import asyncio; import core.anomaly_alerts, core.api_access, core.fleet_mender, core.mail_outbox, core.mender_mirror, core.node_links, core.nodes, core.provider_snapshots, core.push, core.rate_counters;  # noqa: F401  registers the tables\n"
             "from core.users import create_db_and_tables; "
             "asyncio.run(create_db_and_tables())",
         ],
@@ -1434,3 +1434,41 @@ def test_0037_round_trips_the_fleet_mender_table_and_touches_nothing_else(tmp_pa
     again = _alembic("upgrade", "0037", db_path=db)
     assert again.returncode == 0, again.stdout + again.stderr
     assert _query(db, "SELECT COUNT(*) FROM fleet_mender_devices") == [(0,)]
+
+
+# ── 0039: computers linked to their owner ────────────────────────────────────
+
+
+def test_0039_round_trips_and_keeps_the_nodes(tmp_path):
+    db = tmp_path / "desktops.db"
+    before = _alembic("upgrade", "0038", db_path=db)
+    assert before.returncode == 0, before.stdout + before.stderr
+    con = sqlite3.connect(db)
+    try:
+        con.execute("INSERT INTO nodes (node_id, node_ref) VALUES ('ret1a2b3c4d', 'nde1a2b3c4d00')")
+        con.commit()
+    finally:
+        con.close()
+    schema = "SELECT type, name FROM sqlite_master ORDER BY type, name"
+    held, node = _query(db, schema), _query(db, "SELECT * FROM nodes")
+
+    for _ in range(2):
+        up = _alembic("upgrade", "0039", db_path=db)
+        assert up.returncode == 0, up.stdout + up.stderr
+        added = {name for kind, name in set(_query(db, schema)) - set(held) if kind == "table"}
+        assert added == {"node_link_requests", "desktops", "probation_evidence"}
+        assert _query(db, "SELECT * FROM nodes") == node
+        con = sqlite3.connect(db)
+        try:
+            con.execute(
+                "INSERT INTO desktops (node_id, device_type, linked_at) "
+                "VALUES ('ret1a2b3c4d', 'desktop-linux-amd64', '2026-12-29 10:00:00')"
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        down = _alembic("downgrade", "0038", db_path=db)
+        assert down.returncode == 0, down.stdout + down.stderr
+        assert _query(db, schema) == held
+        assert _query(db, "SELECT * FROM nodes") == node

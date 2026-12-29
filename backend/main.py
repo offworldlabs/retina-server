@@ -92,6 +92,7 @@ from pipeline.passive_radar import DEFAULT_NODE_CONFIG, PassiveRadarPipeline
 from routes.account import router as account_router
 from routes.admin import router as admin_router
 from routes.admin_access import router as admin_access_router
+from routes.admin_desktops import router as admin_desktops_router
 from routes.admin_infrastructure import router as admin_infrastructure_router
 from routes.admin_polled_radars import router as admin_polled_radars_router
 from routes.adsb_archive import router as adsb_archive_router
@@ -106,6 +107,7 @@ from routes.data_v1 import router as data_v1_router
 from routes.detections_archive import router as detections_archive_router
 from routes.fleet_mender_sync import router as fleet_mender_sync_router
 from routes.health import router as health_router
+from routes.link import router as link_router
 from routes.map_nodes import router as map_nodes_router
 from routes.mender_sync import router as mender_sync_router
 from routes.node_responses import API_DESCRIPTION
@@ -655,7 +657,9 @@ for router in (
     admin_access_router,
     admin_infrastructure_router,
     admin_polled_radars_router,
+    admin_desktops_router,
     polled_radar_registration_router,
+    link_router,
     output_router,
     data_v1_router,
     data_stream_router,

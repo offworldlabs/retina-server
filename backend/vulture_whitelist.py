@@ -393,3 +393,44 @@ pad_name
 pad_lat
 pad_lon
 location_name
+
+
+# ── core/node_links.py, services/desktops.py, routes/node_schemas.py ──────────
+# The link tables and models land one commit ahead of the routes that use them.
+# This block goes with those routes.
+PENDING_S
+APPROVED_S
+DENIED
+REGISTERED
+_.user_code_hash
+_.app_version
+_.source_hash
+new_device_code
+same_network
+LinkStartRequest
+machine_id
+LinkStartResponse
+device_code
+user_code
+verification_uri
+verification_uri_complete
+LinkPollRequest
+LinkPollResponse
+LinkRegisterRequest
+LinkRegisterResponse
+MAX_DESKTOPS_PER_ACCOUNT
+_.released_owned_since
+
+
+# ── core/nodes.py, ProbationEvidence ──────────────────────────────────────────
+# Columns the evidence for polled radars and desktops is written to and read
+# from. This block goes with the code that does it.
+_.minutes_online
+_.chance_matches
+_.delay_error_sum
+_.delay_error_sq_sum
+_.doppler_error_sum
+_.doppler_error_sq_sum
+_.delay_histogram
+_.doppler_histogram
+_.wide_delay_histogram

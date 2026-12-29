@@ -474,8 +474,8 @@ class NodeReport(Base):
 
 
 class NodeEvent(Base):
-    """A human decision about a node, or a retune the poller let keep its
-    trust, oldest first and never rewritten.
+    """A human decision about a node, a retune the poller let keep its trust, or
+    a desktop starting a new epoch, oldest first and never rewritten.
 
     Keyed to `nodes` without a cascade, so the record of who released a
     radar's data outlives its registration. `actor` is `admin:<email>` for an
@@ -487,7 +487,7 @@ class NodeEvent(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     node_id: Mapped[str] = mapped_column(String(32), ForeignKey("nodes.node_id"), index=True)
     kind: Mapped[str] = mapped_column(String(32))
-    # The polled radar's epoch the decision applied to.
+    # The polled radar's or the desktop's epoch the decision applied to.
     epoch: Mapped[int | None] = mapped_column(Integer, nullable=True)
     actor: Mapped[str] = mapped_column(String(255))
     # Stamped here to the microsecond rather than left to the server default,
@@ -580,3 +580,91 @@ class PolledRadarEndpointHistory(Base):
 
     def __repr__(self) -> str:
         return f"PolledRadarEndpointHistory(id={self.id!r}, node_id={self.node_id!r})"
+
+
+class Desktop(Base):
+    """What running on its owner's own computer adds to a node.
+
+    The node itself is an ordinary `nodes` row with a configuration version, a
+    token and a claim. This row holds which computer it runs on and how far its
+    data is trusted.
+
+    It stays when the owner unlinks the node, so that the same account can link
+    it back to the same id and history. `released_by_user_id` is that account
+    and `released_owned_since` its NodeClaim.owned_since, and the two count
+    only while the node has no owner. Deleting the account clears them and
+    `machine_hash`, which leaves nothing here that ties the node to a person or
+    a computer.
+    """
+
+    __tablename__ = "desktops"
+
+    node_id: Mapped[str] = mapped_column(String(32), ForeignKey("nodes.node_id"), primary_key=True)
+    # The computer's own hash of its system id. It recognises a computer and
+    # proves nothing. Not unique: copies of one virtual machine share it, and
+    # each may be a node of its own.
+    machine_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    device_type: Mapped[str] = mapped_column(String(32))
+    app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    linked_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    # A new one starts whenever the data may no longer be what was trusted: on
+    # every link, and when the receiver or the transmitter has moved. Probation
+    # restarts with it (services/desktop_trust.py). 0 until the first starts.
+    epoch: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    epoch_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    trust_state: Mapped[str] = mapped_column(String(16), default="probation", server_default="probation")
+    # The positions the epoch started at. A move is measured from here and not
+    # from the last configuration, so many small steps add up to one.
+    anchor_rx_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    anchor_rx_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    anchor_tx_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    anchor_tx_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    anchor_tx_callsign: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    released_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    released_owned_since: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    def __repr__(self) -> str:
+        return f"Desktop(node_id={self.node_id!r}, epoch={self.epoch!r}, trust_state={self.trust_state!r})"
+
+
+class ProbationEvidence(Base):
+    """How a node on probation compared with the ADS-B traffic it should have
+    seen, one row per epoch and UTC day.
+
+    For an administrator deciding whether to graduate the node: nothing
+    graduates on its own. Desktops and polled radars both have these, so the
+    key is to `nodes` alone. The sums and histograms are kept rather than the
+    figures made of them, so that days add up.
+    """
+
+    __tablename__ = "probation_evidence"
+
+    node_id: Mapped[str] = mapped_column(String(32), ForeignKey("nodes.node_id"), primary_key=True)
+    epoch: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # YYYY-MM-DD.
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    frames: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    detections: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    minutes_online: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # An aircraft in one frame the node should have seen it in, and whether a
+    # detection was where it was predicted.
+    looks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    matches: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # The same for a prediction moved off the truth: what clutter alone matches.
+    chance_matches: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # In microseconds and hertz, over the matches.
+    delay_error_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    delay_error_sq_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    doppler_error_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    doppler_error_sq_sum: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    # Counts per fixed bin.
+    delay_histogram: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    doppler_histogram: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Past the matching gate on both sides, where a wrong position shows as an offset.
+    wide_delay_histogram: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Hex to [looks, matches, chance_matches].
+    aircraft: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+    def __repr__(self) -> str:
+        return f"ProbationEvidence(node_id={self.node_id!r}, epoch={self.epoch!r}, day={self.day!r})"

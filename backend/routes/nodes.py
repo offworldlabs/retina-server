@@ -24,6 +24,7 @@ from starlette.requests import Request
 from routes.node_claim import router as node_claim_router
 from routes.node_config import router as node_config_router
 from routes.node_contact import router as node_contact_router
+from routes.node_link import router as node_link_router
 from routes.node_register import router as node_register_router
 from routes.node_responses import NODE_BODY_LIMITS as NODE_BODY_LIMITS
 from routes.node_schemas import ErrorBody
@@ -228,6 +229,7 @@ NODE_API_SERVERS = [
 ]
 
 router.include_router(node_register_router)
+router.include_router(node_link_router)
 router.include_router(node_config_router)
 router.include_router(node_contact_router)
 router.include_router(node_claim_router)
