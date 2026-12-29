@@ -6,13 +6,15 @@ from unittest.mock import patch
 
 import pytest
 
+from core import state
 from core.nodes import Desktop, Node, NodeClaim, NodeConfig, NodeEvent, NodeLabel
 from core.users import async_session_maker
 from routes import node_config
-from services import desktop_trust, node_auth, probation
+from services import desktop_trust, node_auth, node_sites, probation, publication
 from services.node_config import validate_config
+from services.public_location import public_latlon
 from tests.test_node_config_endpoint import CONFIG
-from tests.test_polled_radar_graduation import _ADMIN, _RADAR, _run
+from tests.test_polled_radar_graduation import _ADMIN, _FLEET, _RADAR, _run
 from tests.test_polled_radar_graduation import _seed as _seed_radar
 
 _NODE = "dsk0a1b2c3d"
@@ -97,6 +99,18 @@ def test_a_move_takes_the_approval_away_before_the_pipeline_has_the_new_place(cl
     _send(client, token, **change)
     assert fenced == [True]
     assert _held(client) == (2, "probation", [f"{kind} 2 node", _LINKED])
+
+
+def test_an_approved_desktop_is_at_once_where_the_fleet_node_beside_it_is(client, monkeypatch, request):
+    request.addfinalizer(node_sites._reset_for_tests)
+    node_sites._reset_for_tests()
+    _seed(trust_state="probation")
+    lat, lon = CONFIG["rx_lat"] + 0.0005, CONFIG["rx_lon"]
+    monkeypatch.setitem(state.connected_nodes, _FLEET, {"config": {"rx_lat": lat, "rx_lon": lon}})
+    beside = public_latlon(lat, lon, _FLEET)  # The sites are fresh from here on.
+    assert _decide(client, "graduated").status_code == 200
+    assert not publication.is_private(_NODE)
+    assert public_latlon(CONFIG["rx_lat"], CONFIG["rx_lon"], _NODE) == beside
 
 
 def test_a_retune_and_corrections_keep_the_approval_until_they_add_up_to_a_move(client):

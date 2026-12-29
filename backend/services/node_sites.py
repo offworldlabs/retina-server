@@ -495,6 +495,19 @@ def _ensure_fresh() -> None:
             _expires_at = time.monotonic() + _ERROR_RETRY_S
 
 
+def invalidate() -> None:
+    """Expire the sites after a committed change to who is on probation.
+
+    A node just approved is in no site until they are rebuilt, and would be
+    published at a point of its own next to the ones it stands with. The lock
+    waits out a rebuild already running: that one may have asked before the
+    change, and sets the next expiry when it ends.
+    """
+    global _expires_at
+    with _lock:
+        _expires_at = 0.0
+
+
 def site_identity(node_id: str) -> str:
     """The id this node's public offset is keyed on.
 
