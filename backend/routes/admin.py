@@ -809,7 +809,8 @@ async def admin_set_node_owner(
 def log_reregistration(node_id: str, *, role: str, by: str, expires_at: datetime | None) -> None:
     """Record that `by`, as the node's owner or an administrator (`role`),
     allowed the node to register again until `expires_at`, or withdrew that
-    approval (None). The owner's routes record theirs here too."""
+    approval (None). The owner's routes record theirs here too. `by` is an
+    owner's account id, or an administrator's Access identity."""
     if expires_at is None:
         message, until = f"Re-registration approval for {node_id} cancelled by {role}", None
     else:
@@ -1072,8 +1073,9 @@ async def admin_retire_stale_nodes(
 @router.get("/events")
 async def list_events(limit: int = 200, user_id: str | None = None, _admin=Depends(require_admin)):
     """The event log, newest first. With `user_id`, only the events about that
-    account: naming it as the account acted on, or as the owner a node had
-    before an assignment. Filtered before `limit` is applied."""
+    account: naming it as the account acted on, as the owner a node had before
+    an assignment, or as the owner who let a node register again or withdrew
+    that. Filtered before `limit` is applied."""
     events = list(_events)
     if user_id is not None:
         # Any spelling of an account's id, as the user routes take; recorded ids are canonical.
@@ -1086,7 +1088,10 @@ async def list_events(limit: int = 200, user_id: str | None = None, _admin=Depen
 
 def _names_account(event: dict, user_id: str) -> bool:
     meta = event.get("meta") or {}
-    return user_id in (meta.get("user_id"), meta.get("previous_user_id"))
+    # The one `by` that is an account (log_reregistration). Any other is an
+    # administrator's Access identity, and the event is not about them.
+    owner = meta.get("by") if meta.get("role") == "owner" else None
+    return user_id in (meta.get("user_id"), meta.get("previous_user_id"), owner)
 
 
 # ── Config ────────────────────────────────────────────────────────────────────

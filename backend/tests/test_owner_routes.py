@@ -788,16 +788,17 @@ class TestAllowingRegistrationAgain:
         assert (status["node_id"], status["held_at"], status["approval"]["granted_by"]) == (MINE, None, "owner")
         assert status["approval"]["expires_at"] - status["approval"]["created_at"] == pytest.approx(86400)
         assert client.get(AGAIN).json() == status
-        by = {"node_id": MINE, "role": "owner", "by": "ada@example.com"}
+        ada = user_id_of("ada@example.com")
+        by = {"node_id": MINE, "role": "owner", "by": ada}
         assert admin._events[0]["meta"] == by | {"expires_at": status["approval"]["expires_at"]}
 
         withdrawn = client.delete(AGAIN)
 
         nothing = {"held_at": None, "held_proof": None, "held_key": None, "approval": None}
         assert (withdrawn.status_code, withdrawn.json()) == (200, {"node_id": MINE, "needs_proof": False} | nothing)
-        ada = user_id_of("ada@example.com")
-        assert _approvals() == [(MINE, "owner", ada, "ada@example.com", "ada@example.com")]
+        assert _approvals() == [(MINE, "owner", ada, ada, ada)]
         assert admin._events[0]["meta"] == by | {"expires_at": None}
+        assert b"ada@example.com" not in orjson.dumps(list(admin._events)[:2])
 
     def test_a_node_that_used_up_its_attempts_waiting_registers_once_allowed(
         self, client, confirmed, accepted_in_mender, alerts, limiter

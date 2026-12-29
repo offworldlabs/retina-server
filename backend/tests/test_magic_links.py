@@ -5,23 +5,28 @@ redeem once, and the several ways a redemption must fail. tests/test_auth_routes
 covers what the endpoints do with the answers.
 """
 
+import asyncio
+import contextlib
 import hashlib
 import time
 
 import pytest
 from sqlalchemy import select
 
+from core import state
 from core.auth import (
     INTENT_SIGNIN,
     MAGIC_LINK_EXPIRY_S,
     _hash_token,
     consume_magic_link,
     create_magic_link,
+    create_magic_link_in,
     invalidate_magic_link,
     peek_magic_link,
     redeem_magic_link,
 )
-from core.users import MagicLink
+from core.users import MagicLink, PendingAddressChange, User, async_session_maker
+from services.tasks.link_sweep import link_sweep_task
 
 
 async def _rows(session_maker):
@@ -323,3 +328,37 @@ async def test_invalidating_one_link_leaves_the_others_alone():
     await invalidate_magic_link(_hash_token(doomed))
 
     assert await redeem_magic_link(kept, intent=CLAIM) is not None
+
+
+# ── The timer ────────────────────────────────────────────────────────────────
+
+
+async def test_the_timer_deletes_what_has_expired_for_an_address_that_never_asks_again(monkeypatch):
+    """Links of every kind, and the address change waiting for one. No address
+    here is minted another link, which would clear its expired ones by itself."""
+    monkeypatch.setattr(state, "task_last_success", {})
+    now = time.time()
+    async with async_session_maker() as session, session.begin():
+        for age, minted in (("old", now - 901), ("new", now)):
+            account = User(email=f"{age}@example.com", name=age)
+            session.add(account)
+            await session.flush()
+            for intent in ("signin", "claim", "email_change"):
+                email = f"{age}-{intent}@example.com"
+                token = await create_magic_link_in(session, email, intent=intent, now=minted)
+            change = {"email": email, "handle": _hash_token(token), "created_at": minted, "expires_at": minted + 900}
+            session.add(PendingAddressChange(user_id=str(account.id), **change))
+
+    task = asyncio.create_task(link_sweep_task())
+    async with asyncio.timeout(5):
+        while "link_sweep" not in state.task_last_success:
+            await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    async with async_session_maker() as session:
+        links = set(await session.scalars(select(MagicLink.email)))
+        changes = list(await session.scalars(select(PendingAddressChange.email)))
+    assert links == {"new-signin@example.com", "new-claim@example.com", "new-email_change@example.com"}
+    assert changes == ["new-email_change@example.com"]

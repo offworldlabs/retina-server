@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, text, update
 
-from core.auth import _MAX_OUTSTANDING_MAGIC_LINKS, create_magic_link
+from core.auth import _MAX_OUTSTANDING_MAGIC_LINKS, create_magic_link, sweep_expired_links
 from core.mail_outbox import MailOutbox
 from core.nodes import Node, NodeClaim, NodeClaimChallenge
 from core.rate_counters import RateCounter
@@ -266,6 +266,9 @@ def test_a_link_asks_for_a_fresh_mail_to_the_address_the_node_gave(client):
 def test_an_expired_link_is_what_the_claim_page_renews(client):
     bearer, _ref, first = _claimed(client, NODE, ADA)
     _expire(NODE)
+    # The link's row goes minutes later. The claim it was for stays to be renewed.
+    asyncio.run(sweep_expired_links())
+    assert _read(select(MagicLink)) == []
     assert client.get(f"/api/auth/claim/{first}").status_code == 404
     assert _node_reads(client, bearer)["state"] == "unclaimed"
 
@@ -848,7 +851,7 @@ def test_the_dashboard_cannot_mail_a_declined_claim_again(client):
 
 def test_a_claim_whose_link_was_withdrawn_is_still_listed(client):
     """The state an address change leaves on the claims mailed to the old
-    mailbox (services/account_email.py, _withdraw_claims): the link dead and
+    mailbox (services/account_email.py, withdraw_claims): the link dead and
     the challenge gone, as after a decline, but nobody refused anything. It
     stays the account's to ask for again."""
     _bearer, node_ref, token = _claimed(client, NODE, ADA)

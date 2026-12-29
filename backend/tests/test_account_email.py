@@ -18,12 +18,12 @@ from collections import deque
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 import routes.admin as admin
 from config.constants import EVENT_LOG_MAX
 from core import sessions, users
-from core.auth import _MAX_OUTSTANDING_MAGIC_LINKS, _hash_token, create_magic_link
+from core.auth import _MAX_OUTSTANDING_MAGIC_LINKS, _hash_token, create_magic_link, sweep_expired_links
 from core.mail_outbox import MailOutbox
 from core.nodes import Node, NodeClaim, NodeClaimChallenge
 from core.rate_counters import RateCounter
@@ -918,6 +918,29 @@ def test_a_claim_link_in_the_old_mailbox_dies_with_the_change(client):
     bound = client.post("/api/auth/claim/consume", json={"token": token_in(forwarded)})
     assert (bound.status_code, bound.json()["user"]["id"]) == (200, str(ada))
     assert (_claim(NODE).user_id, _claim(NODE).email) == (str(ada), ADA)
+
+
+def test_a_claim_whose_link_to_the_old_address_has_expired_dies_with_the_change_too(client):
+    """The expired link's row is gone by then, and the challenge it leaves could
+    still renew it from the claim page."""
+    cookie = _signed_in(client, ADA)
+    _ask(client, cookie, NEW)
+    (change,) = _sent()
+    _nominate(client, _register(NODE), ADA)
+
+    async def _expire_and_sweep() -> None:
+        async with async_session_maker() as session, session.begin():
+            of_claims = MagicLink.intent == claim_links.INTENT_CLAIM
+            await session.execute(update(MagicLink).where(of_claims).values(expires_at=time.time() - 1))
+        await sweep_expired_links()
+
+    asyncio.run(_expire_and_sweep())
+    assert _claim_links() == []
+
+    assert _confirm(client, _token(change)).status_code == 200
+
+    assert _challenge(NODE) is None
+    assert _claim_mail() == {NODE: "cancelled"}
 
 
 def test_a_claim_mail_still_queued_for_the_old_address_never_goes(client):

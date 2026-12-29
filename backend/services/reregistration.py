@@ -52,6 +52,9 @@ Public:
   approval in place of any it had, tied to the key the held attempt proved.
 - cancel(session, node_id, by=, now=): cancel the node's approvals.
 
+In both, `by` names who did it, for the record: an owner by their account's id,
+an administrator by their Access identity.
+
 For POST /v1/nodes/register (routes/node_register.py):
 
 - needs_proof(session, node_id): whether the node registers only with a proof.
@@ -306,8 +309,9 @@ async def allow(
     included, since the partial unique index counts it: a new approval replaces
     the last with a fresh expiry. `role` is 'owner' or 'admin'. An owner's
     approval names the owner's account in `user_id`, as node_claims.user_id
-    holds it; ValueError otherwise. `by` is the granter's address, for the
-    record. Who may give an approval is the caller's check.
+    holds it; ValueError otherwise. `by` names the granter, for the record: an
+    owner by their account's id, an administrator by their Access identity. Who
+    may give an approval is the caller's check.
 
     The approval is tied to the key the held attempt proved. With no held
     attempt, or one that proved none, it is tied to no key.
@@ -336,7 +340,8 @@ async def allow(
 
 async def cancel(session: AsyncSession, node_id: str, *, by: str, now: datetime) -> int:
     """Cancel every unclosed row of the node, by `by`, and return how many there
-    were. An expired row counts; a second call finds none and returns 0."""
+    were. An expired row counts; a second call finds none and returns 0. `by`
+    is named as for `allow`."""
     return await _close(session, node_id, by=by, now=now)
 
 
