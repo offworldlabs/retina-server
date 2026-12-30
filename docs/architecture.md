@@ -461,6 +461,12 @@ default.
   the address it was claimed with. Also the mail outbox and the claim rate-limit
   counters. The outbox's bodies are encrypted under `data/mail-outbox.key`,
   which the daily object store backup does not copy.
+- **Node sites** (`data/runtime/node_sites.json`) — how each node is published:
+  which receivers share a point, from which position, and under which key its
+  offset is drawn. A node takes another key when it moves to another place.
+  Beside it, `node_fuzz_salt` keys the offsets when `NODE_FUZZ_SALT` is unset.
+  Both keep published points where they are across restarts, and neither is
+  backed up.
 - **Object store.** S3-compatible: Backblaze B2, with R2 until the move (see
   the runbook). It holds the coverage/track Parquet archives (`archive/`,
   `tracks/`, uploaded after a day and pruned locally), the daily `users.db`
