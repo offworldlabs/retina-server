@@ -25,6 +25,9 @@ window boundary, which is harmless at these sizes and a great deal easier to
 reason about. Only admitted requests are counted, so a caller hammering a closed
 window cannot push its reset further out.
 
+Everybody who registers shares one map of node_ids, so each network has a share
+of it: only so many different node_ids a day (REGISTRATION_NETWORK_LIMIT).
+
 The refusal is returned as data rather than a response. The route layer owns
 FastAPI; this module owns a clock, a dict for each limiter counting in memory,
 and the claim limiter's queries.
@@ -44,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import ReturningInsert
 
 from core.rate_counters import RateCounter
+from services.client_source import ipv6_48
 from services.node_refusals import RATE_LIMITED_BODY, REFUSAL_BODY, refusal_retry_after
 
 logger = logging.getLogger(__name__)
@@ -60,12 +64,16 @@ MAX_TRACKED_KEYS = 512
 # The registration limiter's keys are a node_id an unauthenticated caller supplies in
 # the request body, so this bound is enforced rather than merely reported: a full map
 # refuses identities it has never seen. Its size is therefore a security parameter and
-# not a fleet estimate. Fifty nodes need 100 counters, two per node, and everything
-# above that is what an attacker has to get admitted before the map is full and every
-# node it does not already hold is locked out until the counters expire. At one dict
-# entry each, 25,000 identities cost single-digit megabytes, which the droplet can
-# spare far more easily than it can spare the endpoint.
+# not a fleet estimate. Fifty nodes need 100 counters, two per node, and the map holds
+# 25,000 identities. At one dict entry each they cost single-digit megabytes, which the
+# droplet can spare far more easily than it can spare the endpoint.
 MAX_REGISTRATION_KEYS = 50_000
+
+# (new node_ids, window in seconds): one network's share of that map, a network being
+# an IPv4 address or the /48 around an IPv6 one. Ten times the fifty nodes above, so a
+# whole fleet registering again from behind one address, its own or a carrier's, has
+# room to spare.
+REGISTRATION_NETWORK_LIMIT = (500, 86400)
 
 OVERFLOW_LOG_INTERVAL_S = 60.0
 RECLAIM_INTERVAL_S = 1.0
@@ -99,8 +107,9 @@ class FixedWindowCounters:
     the event loop.
 
     `label` names the map in the two warnings it logs, so an operator can tell
-    which limiter's map is crowded. Each limiter in this module keeps the
-    default; services/archive_rate_limit.py names its own.
+    which limiter's map is crowded. The maps of node_ids and accounts in this
+    module keep the default; the one of networks, and those of
+    services/archive_rate_limit.py, have their own.
     """
 
     def __init__(
@@ -124,6 +133,12 @@ class FixedWindowCounters:
     def tracked_counters(self) -> int:
         with self._lock:
             return len(self._counters)
+
+    def holds(self, keys: Sequence[tuple[str, object]]) -> bool:
+        """Whether any of these keys has a counter whose window is still open."""
+        now = self._clock()
+        with self._lock:
+            return any(self._counters.get(key, (0.0, 0))[0] > now for key in keys)
 
     def reset(self) -> None:
         """Clear every counter and throttle timestamp. For test fixtures only."""
@@ -186,6 +201,22 @@ class FixedWindowCounters:
             for key in keys:
                 if key in self._counters:
                     self._counters[key] = (self._counters[key][0], 0)
+
+    def give_back(self, keys: Sequence[tuple[str, object]]) -> None:
+        """Take one admitted request off each of these keys, in the window they
+        are in, for a caller that spends before it knows whether the request
+        counts.
+
+        A key with nothing left on it is let go of, so the map holds only keys
+        that were counted.
+        """
+        with self._lock:
+            for key in keys:
+                window_end, count = self._counters.get(key, (0.0, 0))
+                if count > 1:
+                    self._counters[key] = (window_end, count - 1)
+                else:
+                    self._counters.pop(key, None)
 
     def _reclaim_if_crowded(self, now: float) -> None:
         """Drop counters whose window has passed, and warn about what is left.
@@ -398,10 +429,23 @@ class RegistrationRateLimiter:
     included. Whether an already-registered node_id may register again is
     decided in services/reregistration.py. Allowing it gives the node_id its
     allowance back, since a node that waited for that has been retrying.
+
+    The map of node_ids is shared by everybody, so each network is held to its
+    share of it: a node_id the map does not hold yet is counted against the
+    network that brings it, and past REGISTRATION_NETWORK_LIMIT that network
+    brings in no more that day. A node_id already held takes no new room and is
+    not counted, whichever network it comes from.
+
+    The networks are counted in a map of their own, with the same bound, which
+    is never the first of the two to be full: a network is counted there only
+    along with a node_id it brought, and the two counters end together.
     """
 
     def __init__(self, clock: Clock = time.monotonic, max_tracked: int = MAX_REGISTRATION_KEYS) -> None:
         self._counters = FixedWindowCounters(clock, max_tracked, refuse_when_full=True)
+        self._networks = FixedWindowCounters(
+            clock, max_tracked, refuse_when_full=True, label="registration rate limit map of networks"
+        )
 
     @property
     def tracked_counters(self) -> int:
@@ -410,21 +454,35 @@ class RegistrationRateLimiter:
     def reset(self) -> None:
         """Clear every tracked counter. For test fixtures only."""
         self._counters.reset()
+        self._networks.reset()
 
-    def admit(self, node_id: str) -> Refusal | None:
+    def admit(self, node_id: str, source: str = "unknown") -> Refusal | None:
         """Spend one registration attempt for this node_id, or refuse.
 
         None means the attempt is admitted and the allowance is spent; call this
-        once per request, not as a predicate to poll.
+        once per request, not as a predicate to poll. `source` is client_source's
+        for the request, "unknown" as there for a caller with no address.
 
         The refusal is the same 403 an unknown device gets, with the same
         jittered Retry-After. A 429, or a Retry-After counting down this node's
         window, would confirm to an unauthenticated caller that the identity it
-        named is one the server is tracking.
+        named is one the server is tracking. A network past its share gets it too.
         """
         specs = [((node_id, i), limit, window_s) for i, (limit, window_s) in enumerate(REGISTRATION_LIMITS)]
+        network = (ipv6_48(source) or source, "new_node_ids")
+        is_new = not self._counters.holds([key for key, _limit, _window_s in specs])
+        # The network first, so a node_id it is refused for takes no room in the map.
+        if is_new and self._networks.admit([(network, *REGISTRATION_NETWORK_LIMIT)]) is not None:
+            return self._refused()
         if self._counters.admit(specs) is None:
             return None
+        if is_new:
+            # The map is full and did not take the node_id.
+            self._networks.give_back([network])
+        return self._refused()
+
+    @staticmethod
+    def _refused() -> Refusal:
         return Refusal(403, dict(REFUSAL_BODY), refusal_retry_after())
 
     def refill(self, node_id: str) -> None:

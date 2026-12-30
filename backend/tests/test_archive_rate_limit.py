@@ -205,6 +205,19 @@ def test_a_full_map_refuses_only_the_addresses_it_does_not_hold(monkeypatch, clo
     assert not [m for m in messages if "203.0.113" in m or "198.51.100" in m]
 
 
+def test_one_ipv6_48_has_eight_budgets_and_leaves_room_for_other_networks(monkeypatch, clock):
+    monkeypatch.setattr(archive_rate_limit, "_limiter", ArchiveRateLimiter(1, 0, clock=clock, max_sources=9))
+
+    def read(address: str) -> int:
+        with _peer(address) as caller:
+            return caller.get(TRACKS).status_code
+
+    # The second read of one /64 is its own to be refused, and costs the /48 nothing.
+    assert [read("2001:db8:1:1::1"), read("2001:db8:1:1::2")] == [ADMITTED, 429]
+    assert [read(f"2001:db8:1:{n}::1") for n in range(2, 12)] == [ADMITTED] * 7 + [429] * 3
+    assert read("203.0.113.1") == ADMITTED
+
+
 @pytest.mark.parametrize(("path", "admitted"), ROUTES.values(), ids=ROUTES.keys())
 def test_every_map_archive_route_spends_from_the_budget(limit, path, admitted):
     limit(ARCHIVE_RATE_BURST="1", ARCHIVE_RATE_PER_MINUTE="0")

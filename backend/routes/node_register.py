@@ -57,6 +57,7 @@ from routes.node_responses import (
 )
 from routes.node_schemas import Agreements, ErrorBody, RegisterRequest, RegisterResponse
 from services import mail_outbox, publication, registration_proof, reregistration
+from services.client_source import client_source
 from services.mender import MenderUnreachable, lookup_device
 from services.node_auth import mint_node_ref, mint_token, revoke_tokens
 from services.node_config import ConfigInvalid, validate_config
@@ -187,11 +188,11 @@ not yet allowed to register again, and an identity in cooldown all answer the sa
 the same latency, with the same `Retry-After`. Rate limiting answers it too. Each response
 carries `x-retry`, which is the field to act on.
 
-Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
-handful of attempts in its lifetime. One waiting to be allowed to register again can use
-them all, and gets them back when it is allowed. The backoff is worth making real and
-jittered: a CGNAT pool rebooting together is a case the server is sized for, but a hot
-loop is not.
+Registration is limited per `node_id` at 5 an hour and 20 a day, and per network at 500
+different nodes a day. An ordinary node uses a handful of attempts in its lifetime. One
+waiting to be allowed to register again can use them all, and gets them back when it is
+allowed. The backoff is worth making real and jittered: a CGNAT pool rebooting together is a
+case the server is sized for, but a hot loop is not.
 
 ## Recovering a node that has lost its token
 
@@ -272,8 +273,9 @@ async def register_node(
     from services.alerting import send_alert
 
     # D26: before the Mender call, and keyed on the node_id in the body, which is
-    # the only identity an unauthenticated caller offers. The model has already
-    # held it to `^ret[0-9a-f]{8}$`, which is also what keeps an empty one away
+    # the only identity an unauthenticated caller offers. Its address only says whose
+    # share of the node_ids a new one is counted against. The model has already held
+    # it to `^ret[0-9a-f]{8}$`, which is also what keeps an empty one away
     # from lookup_device: that matches on `identity_data["node_id"]`, and Mender
     # records carrying no node_id read as the empty string, so `lookup_device("")`
     # would resolve to the first of them rather than to nothing.
@@ -285,7 +287,7 @@ async def register_node(
     # answered is the same as not limiting the lookup at all, which is what D26
     # asks for. A node waiting on Mender acceptance therefore spends its
     # allowance while it waits. See 86cb5dcra.
-    refusal = registration_limiter.admit(request.node_id)
+    refusal = registration_limiter.admit(request.node_id, client_source(http_request))
     if refusal is not None:
         return _render(refusal)
 

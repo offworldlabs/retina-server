@@ -28,18 +28,20 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
+import main
 from core import state
 from core.mender_mirror import SYNC_STATE_ID, MenderDevice, MenderSyncState
 from core.nodes import Node, NodeClaim, NodeConfig, NodeReregisterHold, NodeToken
 from core.users import User
 from routes import node_register
-from services import alerting, mender, node_auth, publication, reregistration
-from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
+from services import alerting, mender, node_auth, node_rate_limits, publication, reregistration
+from services.node_rate_limits import REGISTRATION_LIMITS, RegistrationRateLimiter, registration_limiter
 from tests.claim_mail_helpers import HOST_APP, Outbox, configure_mail
 
 NODE_ID = "ret1a2b3c4d"
@@ -586,6 +588,27 @@ def test_the_limiter_is_keyed_per_node_id(node_client, accepted_in_mender):
 
     accepted_in_mender(OTHER_ID)
     assert _register(node_client, OTHER_ID).status_code == 200
+
+
+@pytest.mark.usefixtures("no_quiet_window")
+def test_one_network_uses_its_own_share_of_the_node_ids_and_no_more(node_client, accepted_in_mender, monkeypatch):
+    """A share of two node_ids, in a map with room for three."""
+    monkeypatch.setattr(node_rate_limits, "REGISTRATION_NETWORK_LIMIT", (2, 86400))
+    monkeypatch.setattr(node_register, "registration_limiter", RegistrationRateLimiter(max_tracked=6))
+
+    def register(address: str, node_id: str):
+        accepted_in_mender(node_id)
+        return _register(TestClient(main.app, client=(address, 5000)), node_id)
+
+    # Three addresses of one IPv6 /48. A node_id it has used is not counted again.
+    assert register("2001:db8:1:1::1", "ret1a2b3c4d").status_code == 200
+    assert register("2001:db8:1:2::1", "ret1a2b3c4d").status_code == 200
+    assert register("2001:db8:1:2::1", "ret2b3c4d5e").status_code == 200
+    refused = register("2001:db8:1:3::1", "ret3a4b5c6d")
+    assert (refused.status_code, refused.json()) == (403, {"error": "forbidden"})
+    assert register("2001:db8:1:3::1", "ret1a2b3c4d").status_code == 200
+
+    assert register("203.0.113.1", "ret3a4b5c6d").status_code == 200
 
 
 def test_a_malformed_node_id_never_reaches_mender(node_client, mender_down, alerts):

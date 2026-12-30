@@ -228,7 +228,8 @@ All of them are one SPA, the console (`dashboard/`), served at the root.
   unless set) and `ARCHIVE_RATE_PER_MINUTE` per minute (120), both of which must
   have room. The address is the peer after uvicorn's trusted-proxy handling,
   so a forwarding header from anyone but the local nginx changes nothing, and an
-  IPv6 /64 is one address. Past either window the answer is `429` with
+  IPv6 /64 is one address, the /64s of one /48 having eight budgets between
+  them. Past either window the answer is `429` with
   `Retry-After`, the seconds until every full window has room again. The
   addresses it counts are bounded in number, and when full it refuses addresses
   it does not hold rather than forget a live one. The Data Explorer's

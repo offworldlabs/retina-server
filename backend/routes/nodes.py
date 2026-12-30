@@ -208,7 +208,8 @@ NODE_PATH_PREFIX = "/v1/nodes"
 #
 # It also says that text with an unpaired surrogate, which no store takes, is
 # refused with a `400` `invalid_body` that names its field, on every operation
-# that takes a body.
+# that takes a body, and that a network can register 500 different nodes a day,
+# past which it gets the `403` every refused registration gets.
 NODE_API_VERSION = "1.8.2"
 
 # Unpaired surrogates reach parsed JSON in three ways, and a body with none of
