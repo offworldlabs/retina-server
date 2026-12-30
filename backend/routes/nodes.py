@@ -199,7 +199,12 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # A minor, as 1.7.0 was, because both headers are optional: a 1.7 node sends
 # neither and stays conformant. A server older than 1.8.0 ignores them, so a
 # node may send them before servers move.
-NODE_API_VERSION = "1.8.0"
+#
+# 1.8.1 says on `PublicationChoice` that a choice its owner has made on the
+# website stands when the node registers again, and that what the node sends is
+# then not applied; until then what a node sends stands until it registers
+# again, as before. Prose only, a patch as 1.6.1 was: nothing on the wire moves.
+NODE_API_VERSION = "1.8.1"
 
 # No tag here: each sub-router carries the contract's own grouping, since those
 # are what a generated client is built around.

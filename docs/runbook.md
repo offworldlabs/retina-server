@@ -2097,6 +2097,22 @@ and numbers with every new field null.
 
 ---
 
+## Published node sites
+
+`data/runtime/node_sites.json` remembers how each node is published: the site it
+belongs to, the position its public point is worked out from and the key of its
+offset, for the places it has stood at (`backend/services/node_sites.py`). A key
+is a node id, or an id with a number (`ret0a1b2c3d#1`) once that node has moved
+to another place. The file lives in the backend-data volume beside
+`node_fuzz_salt` and holds true positions, so treat it like `users.db`. The
+server writes it when a node registers, moves or is claimed, and reads it once,
+at start. Don't edit or delete it: without it the next start forms the sites
+again from where the nodes stand, and published points can move. When it cannot
+be read or written the log says so (`node_sites:`), and the server tries again
+every five seconds.
+
+---
+
 ## Fleet history
 
 **What it is.** One entry per node per UTC day in `data/runtime/fleet_history.json`,

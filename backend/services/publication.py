@@ -46,7 +46,7 @@ from sqlalchemy.pool import NullPool
 
 from core.nodes import Node
 from core.users import DATABASE_URL, async_session_maker
-from services import probation
+from services import node_sites, probation
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +164,8 @@ def invalidate() -> None:
     public output.
     """
     global _expires_at
+    # Before the set, so nobody finds a node public while the sites still leave it out.
+    node_sites.invalidate()
     with _lock:
         _expires_at = 0.0
 

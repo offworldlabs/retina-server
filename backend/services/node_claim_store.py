@@ -295,13 +295,37 @@ async def clear_declined(session: AsyncSession, node_id: str) -> None:
     )
 
 
+async def _end_public_choice(session: AsyncSession, node_id: str) -> None:
+    """End a choice of public made on the website, as the node leaves its owner.
+
+    Such a choice, a date with no version, stands when the node registers again
+    (routes/node_register.py, _apply_agreements), and it was that owner's to
+    make, not the next one's. Without its date it no longer stands: the node
+    stays as it is until its next registration, which decides. A choice of
+    private is left standing, so the node stays hidden until an owner shows it.
+    """
+    await session.execute(
+        update(Node)
+        .where(
+            Node.node_id == node_id,
+            Node.publication == "public",
+            Node.publication_version.is_(None),
+            Node.publication_chosen_at.is_not(None),
+        )
+        .values(publication_chosen_at=None)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
 async def clear_claim(session: AsyncSession, node_id: str) -> None:
     """Return the node to the unclaimed state: no owner, no address, no challenge.
 
     The address goes with the binding. It is a spent token recording what the
     node was claimed with, and a second-hand node that kept it would show its
-    next owner the last one's address.
+    next owner the last one's address. A choice of public the owner made on the
+    website ends with it.
     """
+    await _end_public_choice(session, node_id)
     await session.execute(delete(NodeClaimChallenge).where(NodeClaimChallenge.node_id == node_id))
     await session.execute(delete(NodeClaim).where(NodeClaim.node_id == node_id))
 
@@ -317,12 +341,13 @@ async def set_owner(session: AsyncSession, node_id: str, user_id: str | None) ->
     """Assign or clear the node's owner, on somebody's behalf.
 
     A change of owner clears what a release clears: the address, its
-    confirmation, its bounce, its decline and any pending challenge. Leaving
-    the address would show the new owner the last one's, or a stranger's that
-    was declined, and leaving the challenge would let a link already in a
-    mailbox rebind a node an administrator has just freed. Assigning the owner
-    a node already has changes nothing, so it keeps the address that claimed
-    it, and when they took it.
+    confirmation, its bounce, its decline, any pending challenge and a choice of
+    public made on the website. Leaving the address would show the new owner
+    the last one's, or a stranger's that was declined, and leaving the
+    challenge would let a link already in a mailbox rebind a node an
+    administrator has just freed. Assigning the owner a node already has
+    changes nothing, so it keeps the address that claimed it, and when they
+    took it.
 
     A `user_id` in any spelling uuid.UUID reads is stored as the account's
     own, which every read by account matches exactly; one that is not a UUID
@@ -347,6 +372,7 @@ async def set_owner(session: AsyncSession, node_id: str, user_id: str | None) ->
             row.owned_since_user_id = _owner_id(row.owned_since_user_id)
         await session.flush()
         return
+    await _end_public_choice(session, node_id)
     # The link the challenge named needs no invalidating here: the bind re-reads
     # the address it was sent to, and finds it gone.
     await drop_challenge(session, node_id)
