@@ -416,12 +416,14 @@ describe("location privacy", () => {
     expect(api.updateMyNode).not.toHaveBeenCalled();
   });
 
-  it("closes without a request when the answer is unchanged", () => {
+  it("sends the answer when it is unchanged, too, as the owner's choice", async () => {
+    vi.mocked(api.updateMyNode).mockResolvedValue(ownedNode({ location_private: true }));
     renderSettings(ownedNode({ location_private: true }));
     fireEvent.click(changeButton());
     fireEvent.click(saveButton());
+    expect(await screen.findByText("Location is now private.")).toBeInTheDocument();
+    expect(api.updateMyNode).toHaveBeenCalledExactlyOnceWith(NODE_ID, { location_private: true });
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    expect(api.updateMyNode).not.toHaveBeenCalled();
   });
 
   it("waits for a label save in flight before saving, so neither answer undoes the other", async () => {
