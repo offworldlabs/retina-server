@@ -10,6 +10,8 @@ off objects the handler left attached, per node_client's docstring: the handler
 runs on its own loop and thread.
 """
 
+import json
+
 import pytest
 from sqlalchemy import select
 
@@ -126,6 +128,17 @@ async def test_a_null_callsign_is_accepted_and_stored(registered_node, node_clie
     assert response.json() == {"config_version": 2}
     rows = await _versions(node_session, node_id)
     assert rows[-1].tx_callsign is None
+
+
+async def test_an_emoji_written_as_a_surrogate_pair_is_stored(registered_node, node_client, node_session):
+    token, node_id = registered_node
+    body = json.dumps(dict(CONFIG, tx_callsign="Mast \N{GRINNING FACE}"))
+    assert r"\ud83d\ude00" in body
+
+    response = node_client.put("/v1/nodes/config", headers=_auth(token), content=body)
+
+    assert response.status_code == 200
+    assert (await _versions(node_session, node_id))[-1].tx_callsign == "Mast \N{GRINNING FACE}"
 
 
 async def test_a_changed_field_mints_the_next_version_and_supersedes_the_last(

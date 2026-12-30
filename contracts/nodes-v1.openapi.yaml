@@ -17,7 +17,7 @@ info:
 
     | Status | Means |
     |---|---|
-    | `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema |
+    | `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema or holds text that cannot be stored (an unpaired surrogate, such as `"\ud800"`) |
     | `401` | The bearer token is bad, revoked or expired |
     | `403` | Registration refused, without saying why |
     | `409` | The frame names a `config_version` this server never issued, or the node already has an owner |
@@ -216,8 +216,9 @@ paths:
         '400':
           description: 'The configuration or the agreement records failed validation: `invalid_config`
             for a configuration value out of range, `invalid_body` for anything that failed the schema.
-            `detail` names the offending field and nothing else, so retina-gui can put the message next
-            to the input it belongs to. Retrying unchanged will not help.'
+            Text with an unpaired surrogate cannot be stored and is `invalid_body` in any field. `detail`
+            names the offending field and nothing else, so retina-gui can put the message next to the
+            input it belongs to. Retrying unchanged will not help.'
           content:
             application/json:
               schema:
@@ -306,9 +307,10 @@ paths:
                 $ref: '#/components/schemas/ConfigResponse'
         '400':
           description: The configuration failed validation, as `invalid_config`. A body that is not JSON
-            at all lands here too, since the remedy is the same. `detail` names the offending field and
-            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
-            unchanged will not help.
+            at all lands here too, since the remedy is the same. Text with an unpaired surrogate cannot
+            be stored and is `invalid_body` in any field. `detail` names the offending field and nothing
+            else, so retina-gui can put the message next to the input it belongs to. Retrying unchanged
+            will not help.
           content:
             application/json:
               schema:
@@ -401,8 +403,9 @@ paths:
                 $ref: '#/components/schemas/ContactResponse'
         '400':
           description: The contact details failed validation, as `invalid_contact`. A body that is not
-            JSON at all lands here too, since the remedy is the same. `detail` names the offending field
-            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+            JSON at all lands here too, since the remedy is the same. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
           content:
             application/json:
@@ -539,9 +542,10 @@ paths:
                 $ref: '#/components/schemas/ClaimResponse'
         '400':
           description: The address failed validation, as `invalid_claim`. A body that is not JSON at all
-            lands here too, since the remedy is the same. `detail` names the offending field and nothing
-            else, so retina-gui can put the message next to the input it belongs to. Retrying unchanged
-            will not help.
+            lands here too, since the remedy is the same. Text with an unpaired surrogate cannot be stored
+            and is `invalid_body` in any field. `detail` names the offending field and nothing else, so
+            retina-gui can put the message next to the input it belongs to. Retrying unchanged will not
+            help.
           content:
             application/json:
               schema:
@@ -824,8 +828,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/DetectionAck'
         '400':
-          description: The frame failed the schema, as `invalid_body`. `detail` names the offending field
-            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+          description: The frame failed the schema, as `invalid_body`. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
           content:
             application/json:
@@ -939,9 +944,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/HeartbeatResponse'
         '400':
-          description: The heartbeat failed the schema, as `invalid_body`. `detail` names the offending
-            field and nothing else, so retina-gui can put the message next to the input it belongs to.
-            Retrying unchanged will not help.
+          description: The heartbeat failed the schema, as `invalid_body`. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+            unchanged will not help.
           content:
             application/json:
               schema:

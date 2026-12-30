@@ -120,7 +120,9 @@ async def put_config(
     refusal in front of identity resolution and make the difference between it and
     a 401 an oracle for which tokens are live. Resolving the bearer as a dependency
     keeps that ordering — dependencies run first, and nothing here declares a body
-    for FastAPI to parse. It is also why the payload stays an untyped dict, as
+    for FastAPI to parse. All that is asked of a body sooner is whether its text can
+    be stored (routes/nodes.py), and a live token and a dead one get the same answer
+    to that. It is also why the payload stays an untyped dict, as
     `RegisterRequest.config` does: `services/node_config.py` owns configuration
     validation, and it is called once identity has resolved.
 

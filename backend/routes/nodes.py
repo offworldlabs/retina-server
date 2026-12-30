@@ -14,7 +14,7 @@ import re
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
@@ -205,11 +205,75 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # heartbeat have had it from the start. A patch, as 1.7.1 was: no field moves,
 # and a node sends its configuration when it changes or when it is asked to,
 # which is far less often than that.
+#
+# It also says that text with an unpaired surrogate, which no store takes, is
+# refused with a `400` `invalid_body` that names its field, on every operation
+# that takes a body.
 NODE_API_VERSION = "1.8.2"
+
+# Unpaired surrogates reach parsed JSON in three ways, and a body with none of
+# these bytes has none: as an escape, as the three bytes from ED on that
+# json.loads lets through, and in UTF-16 or UTF-32, where every body has zeros.
+# Single bytes, since those are searched for many times faster than pairs.
+_SURROGATE_SIGNS = (b"\\", b"\xed", b"\x00")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _unstorable_text(body: bytes) -> tuple[str | int, ...] | None:
+    """Where the first text in a JSON body that cannot be stored is, or None.
+
+    JSON can spell one half of a surrogate pair without the other, and the string
+    it parses to has no UTF-8 form: SQLite does not take it, and no answer can
+    repeat it. A whole pair parses to one ordinary character.
+
+    Detections come at the fleet's frame rate, so a frame costs three searches
+    through its bytes, and is parsed here only if one of them finds something. A
+    body that is not JSON is left for the parser after this one to refuse.
+    """
+    if not any(sign in body for sign in _SURROGATE_SIGNS):
+        return None
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return None
+    except RecursionError:
+        # Too deep to look through, and far deeper than anything read here.
+        return ()
+    # A stack of its own, for the same depth. Each entry's path is a link to the
+    # one it lies in, and is written out only for the one that is found.
+    pending: list[tuple[Any, tuple | None]] = [(parsed, None)]
+    while pending:
+        value, path = pending.pop()
+        if isinstance(value, str) and _SURROGATE.search(value):
+            found: list[str | int] = []
+            while path is not None:
+                path, part = path
+                found.append(part)
+            return tuple(reversed(found))
+        if isinstance(value, dict):
+            for key, child in reversed(value.items()):
+                pending += [(child, (path, key)), (key, (path, key))]
+        elif isinstance(value, list):
+            pending += [(value[index], (path, index)) for index in reversed(range(len(value)))]
+    return None
+
+
+async def _refuse_unstorable_text(request: Request) -> None:
+    """Refuse a body holding text that cannot be stored, naming its field.
+
+    On the prefix, so an operation added under it has this without asking. It
+    runs before the bearer or a node_id is looked at, so everybody gets the same
+    answer, and it raises what a body that fails its schema raises, so that
+    `_validation_refusal` renders both.
+    """
+    where = _unstorable_text(await request.body())
+    if where is not None:
+        raise RequestValidationError([{"type": "unpaired_surrogate", "loc": ("body", *where), "msg": "Not storable"}])
+
 
 # No tag here: each sub-router carries the contract's own grouping, since those
 # are what a generated client is built around.
-router = APIRouter(prefix=NODE_PATH_PREFIX)
+router = APIRouter(prefix=NODE_PATH_PREFIX, dependencies=[Depends(_refuse_unstorable_text)])
 
 # Tag order and prose for the published contract, in the order a node meets them.
 NODE_API_TAGS = [
@@ -312,6 +376,7 @@ def _field(exc: RequestValidationError) -> str:
     said more than which key was wrong would be the one place that leaked. An
     unknown key is also caller-supplied text, and echoing it back unbounded is
     how a 400 becomes a 500 (see the same truncation in routes/node_register.py).
+    So is echoing a part of it that has no UTF-8 form, which is escaped here.
     """
     first = exc.errors()[0]
     if first.get("type") == "json_invalid":
@@ -323,7 +388,8 @@ def _field(exc: RequestValidationError) -> str:
     # none of the five endpoints declares a query or path parameter.
     if location and location[0] == "body":
         location = location[1:]
-    return ".".join(str(part) for part in location)[:_MAX_DETAIL] or "body"
+    path = ".".join(str(part) for part in location)
+    return path.encode("utf-8", "backslashreplace").decode()[:_MAX_DETAIL] or "body"
 
 
 async def _validation_refusal(request: Request, exc: RequestValidationError) -> JSONResponse:
