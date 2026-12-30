@@ -260,9 +260,9 @@ class TokenRateLimiter:
 # next to the class, and the branch that first imports one adds it: an instance with
 # no caller is dead code, and the dead-code gate is right to say so.
 #
-# routes/node_stream.py is the first caller: detection and heartbeat are the two
-# token-authenticated paths that exist. PUT /nodes/config shares this instance
-# rather than building its own, since the allowance is per (node_id, endpoint).
+# routes/node_stream.py asks it for detection and heartbeat, and
+# routes/node_config.py for PUT /nodes/config. They share the one instance, since
+# the allowance is per (node_id, endpoint).
 token_rate_limiter = TokenRateLimiter()
 
 

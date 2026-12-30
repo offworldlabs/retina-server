@@ -167,6 +167,13 @@ RATE_LIMITED = _response(
     headers=RETRY_AFTER,
 )
 
+RATE_LIMITED_CONFIG = _response(
+    "Rate limited, per node, at 30 configurations a minute. Nothing was stored, and streaming goes on as "
+    "before. Send the configuration again once `Retry-After` has passed, as it stands by then.",
+    retry=RETRY_AFTER_HEADER,
+    headers=RETRY_AFTER,
+)
+
 TOO_LARGE = _response(
     "The body exceeded this path's cap, which is checked from `Content-Length` before parsing. "
     "Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors` alone "

@@ -42,8 +42,8 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # server already did and 1.1.1 failed to say, which is the bearer scheme, the
 # `x-` retry vocabulary, `Retry-After`, 413, 5XX and 400 on the streaming paths.
 # The only declarations it drops are the 429s on registration and configuration,
-# and no client can have depended on either, since the server has never emitted
-# one. See 86cb6d7cq for the configuration one, which comes back with the limit.
+# and no client can have depended on either, since the server had never emitted
+# one. The configuration one is back since 1.8.2, with the limit (86cb6d7cq).
 #
 # 1.1.3 makes the six coordinate fields of the configuration nullable, so a node
 # whose owner cannot supply the geometry can still register. A patch rather than
@@ -199,7 +199,13 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # A minor, as 1.7.0 was, because both headers are optional: a 1.7 node sends
 # neither and stays conformant. A server older than 1.8.0 ignores them, so a
 # node may send them before servers move.
-NODE_API_VERSION = "1.8.0"
+#
+# 1.8.2 publishes the `429` that `PUT /v1/nodes/config` answers past 30
+# configurations a minute from one node, with `Retry-After`, as detection and
+# heartbeat have had it from the start. A patch, as 1.7.1 was: no field moves,
+# and a node sends its configuration when it changes or when it is asked to,
+# which is far less often than that.
+NODE_API_VERSION = "1.8.2"
 
 # No tag here: each sub-router carries the contract's own grouping, since those
 # are what a generated client is built around.

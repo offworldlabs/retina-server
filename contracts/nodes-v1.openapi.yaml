@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RETINA node ingest
-  version: 1.8.0
+  version: 1.8.2
   description: |
     The RETINA server's HTTP API. The paths under `/v1/nodes` are the RETINA node
     ingest contract, generated from the server and versioned as a unit; everything
@@ -335,6 +335,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
           x-retry: never
+          x-terminal: false
+        '429':
+          description: Rate limited, per node, at 30 configurations a minute. Nothing was stored, and
+            streaming goes on as before. Send the configuration again once `Retry-After` has passed, as
+            it stands by then.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                maximum: 86400.0
+                minimum: 0.0
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+          x-retry: retry-after
           x-terminal: false
         5XX:
           description: 'Server side, though a 502 or 504 is the edge''s own response rather than the origin''s,

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from core import state
 from core.nodes import Node, NodeConfig
 from services import node_auth
+from services.node_rate_limits import TokenRateLimiter, token_rate_limiter
 
 # The geometry the registered_node fixture seeds as version 1, as a wire payload.
 # Resending this must be a no-op, so test_the_baseline_matches_what_the_fixture_seeded
@@ -40,6 +41,14 @@ CONFIG = {
 
 # What the fleet actually sends: neither antenna field characterised.
 UNCHARACTERISED = dict(CONFIG, beam_width_deg=None, beam_azimuth_deg=None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    """A fresh allowance per test, as in test_node_streaming.py."""
+    token_rate_limiter.reset()
+    yield
+    token_rate_limiter.reset()
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -203,6 +212,33 @@ async def test_an_unparseable_body_without_a_token_is_still_401(registered_node,
     )
 
     assert response.status_code == 401
+
+
+# ── The rate limit ───────────────────────────────────────────────────────────
+
+
+async def test_the_31st_put_in_a_minute_is_refused_and_another_nodes_is_not(
+    registered_node, node_client, node_session, monkeypatch
+):
+    import routes.node_config as route
+
+    # A clock that stands still, 20 s before the end of its minute.
+    monkeypatch.setattr(route, "token_rate_limiter", TokenRateLimiter(clock=lambda: 1_000.0))
+    token, _node_id = registered_node
+    node_session.add(Node(node_id="ret2b3c4d5e", node_ref="nde000000000002", board_model="Pi 5", status="active"))
+    await node_session.flush()
+    other = await node_auth.mint_token(node_session, "ret2b3c4d5e")
+    await node_session.commit()
+
+    def put(bearer):
+        return node_client.put("/v1/nodes/config", headers=_auth(bearer), json=CONFIG)
+
+    assert [put(token).status_code for _ in range(30)] == [200] * 30
+    refused = put(token)
+
+    assert (refused.status_code, refused.json()) == (429, {"error": "rate_limited"})
+    assert refused.headers["Retry-After"] == "20"
+    assert put(other).status_code == 200
 
 
 # ── Validation ───────────────────────────────────────────────────────────────
