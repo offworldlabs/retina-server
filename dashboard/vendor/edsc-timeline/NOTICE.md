@@ -14,9 +14,9 @@ it.
 ## How it is wired
 
 The bundle is CommonJS (`module.exports`, four `require()` calls). `vite.config.js` aliases
-`@edsc/timeline` to this file and lists it in `optimizeDeps.include` and
-`build.commonjsOptions.include`, which is what Vite needs to convert CommonJS that lives outside
-`node_modules`. The types the dashboard relies on are declared in `src/edsc-timeline.d.ts`.
+`@edsc/timeline` to this file and lists it in `optimizeDeps.include`, which is what the dev server
+needs to convert CommonJS that lives outside `node_modules`; the build converts it anyway. The
+types the dashboard relies on are declared in `src/edsc-timeline.d.ts`.
 
 The bundle injects its own stylesheet through a `<style>` element at import time, which the page
 CSP allows (`style-src 'self' 'unsafe-inline'`). The dashboard re-skins it onto its tokens in
