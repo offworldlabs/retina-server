@@ -12,11 +12,15 @@ import math
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import delete, insert, select
 
 from core import state
+from core.nodes import Node, NodeClaim, NodeConfig
 from services import node_sites as ns
+from services import probation, publication
 from services import public_location as pl
 from services.geo import haversine_km
+from services.node_pipeline import register_with_pipeline
 
 _SALT = "test-salt-for-node-sites"
 
@@ -39,6 +43,7 @@ def _clean(monkeypatch, tmp_path):
     # pass or fail on what happens to be installed.
     monkeypatch.setattr(ns, "_NODE_FILES", ())
     monkeypatch.setattr(ns, "_positions_from_db", dict)
+    monkeypatch.delenv("POLLED_RADAR_PROBATION_ENABLED", raising=False)
     state.connected_nodes.clear()
     ns._reset_for_tests()
     pl._reset_for_tests()
@@ -49,9 +54,18 @@ def _clean(monkeypatch, tmp_path):
 
 
 def _connect(node_id: str, lat: float, lon: float) -> None:
+    """A node that is there at the first start: nothing is remembered from before it."""
     state.connected_nodes[node_id] = {"config": {"node_id": node_id, "rx_lat": lat, "rx_lon": lon}}
     ns._reset_for_tests()
     pl._reset_for_tests()
+
+
+def _claim(node_id: str, owner: str | None, *, verified: bool = True) -> None:
+    """Record the node's owner, or that it has none."""
+    with publication._sync_engine().begin() as conn:
+        conn.execute(delete(NodeClaim).where(NodeClaim.node_id == node_id))
+        if owner is not None:
+            conn.execute(insert(NodeClaim).values(node_id=node_id, user_id=owner, verified=verified))
 
 
 class TestSiteIdentity:
@@ -94,8 +108,10 @@ class TestSiteIdentity:
         """Two nodes with no usable coordinates must not become site-mates."""
         _connect("broken-a", None, None)
         _connect("broken-b", float("nan"), float("nan"))
-        assert ns.site_identity("broken-a") == "broken-a"
-        assert ns.site_identity("broken-b") == "broken-b"
+        _connect("broken-c", 91.0, 0.0)
+        _connect("broken-d", 91.0, 0.0)
+        for node_id in ("broken-a", "broken-b", "broken-c", "broken-d"):
+            assert ns.site_identity(node_id) == node_id
 
     def test_positions_differing_below_the_rounding_are_one_site(self):
         _connect("aa", _SITE_LAT, _SITE_LON)
@@ -222,6 +238,12 @@ class TestAudit:
         _connect("roof-a", _SITE_LAT, _SITE_LON)
         _connect("roof-b", _SITE_LAT + 0.0018, _SITE_LON)  # ~200 m north
         with caplog.at_level("WARNING"):
+            assert ns.log_colocation_audit()["near_misses"][0]["reason"] == "different_owners"
+            assert "verified owner" in caplog.text
+            assert "Align" not in caplog.text
+            for node_id in ("roof-a", "roof-b"):
+                _claim(node_id, "owner-1")
+            ns.invalidate()
             report = ns.log_colocation_audit()
         assert report["near_misses"][0]["reason"] == "beyond_radius"
         assert "outside the 150 m merge radius" in caplog.text
@@ -239,6 +261,8 @@ class TestAudit:
         _connect("radar-b", _SITE_LAT, _SITE_LON)
         _connect("radar-c", _SITE_LAT + 16 * m, _SITE_LON)
         _connect("radar-d", _SITE_LAT + 16 * m, _SITE_LON)
+        for node_id in ("radar-a", "radar-b", "radar-c", "radar-d"):
+            _claim(node_id, "owner-1")
         with caplog.at_level("WARNING"):
             report = ns.log_colocation_audit()
         assert ns.site_identity("radar-c") == "radar-c"
@@ -259,6 +283,8 @@ class TestAudit:
         _connect("house-a", _SITE_LAT, _SITE_LON)
         _connect("house-b", _SITE_LAT + 100 * m, _SITE_LON)
         _connect("house-c", _SITE_LAT + 220 * m, _SITE_LON)
+        for node_id in ("house-a", "house-b", "house-c"):
+            _claim(node_id, "owner-1")
         assert ns.site_identity("house-b") == "house-a"
         assert ns.site_identity("house-c") == "house-c"
         misses = {tuple(entry["nodes"]): entry["reason"] for entry in ns.colocation_report()["near_misses"]}
@@ -278,7 +304,7 @@ class TestAudit:
 
 
 class TestProximityJoin:
-    """The second rule: a lone receiver within the radius of a site joins it.
+    """At a first start a lone receiver within the radius of a site joins it.
 
     The live fleet motivated this — a fourth receiver 56 m from three at one
     address, a receiver 16 m from a pair at another — so the distances below
@@ -304,9 +330,8 @@ class TestProximityJoin:
     def test_a_receiver_16_m_from_a_pair_joins_it_even_with_a_lower_id(self):
         """Exact-equality sites are anchored first, whatever the ids say.
 
-        The pair is already published at one point.  A newcomer with a lower
-        id must join *it*, not become its anchor — or shipping this rule would
-        re-fuzz a site the exact rule had already protected.
+        The pair is published at one point whoever stands near it: a node with a
+        lower id joins *it* and does not become its anchor.
         """
         _connect("radar-a", _SITE_LAT, _SITE_LON)
         _connect("radar-b", _SITE_LAT, _SITE_LON)
@@ -526,6 +551,8 @@ class TestSources:
 
         monkeypatch.setattr(ns, "time", SimpleNamespace(monotonic=lambda: clock[0]))
         monkeypatch.setattr(ns, "_positions_from_db", db)
+        for node_id in ("example-node-a", "example-node-b"):
+            _claim(node_id, "owner-1")
         assert ns.site_identity("example-node-b") == "example-node-b"
 
         clock[0] += 31.0
@@ -576,6 +603,204 @@ class TestSources:
         clock[0] += 6.0
         ns.site_identity("example-node-a")
         assert db_reads == [1000.0]
+
+
+class _Fleet:
+    """Nodes around one server that keeps running: where they stand, and what it publishes."""
+
+    def __init__(self, monkeypatch, **metres_north: float):
+        self.at: dict[str, tuple[float, float]] = {}
+        self.graduated: set[str] = set()
+        monkeypatch.setattr(probation, "_query", lambda: frozenset(self.graduated))
+        for node_id, metres in metres_north.items():
+            self.move(node_id, metres)
+        self.restart()
+
+    def restart(self) -> None:
+        ns._reset_for_tests()
+        ns.keep_on_disk()
+
+    def move(self, node_id: str, metres_north: float) -> None:
+        self.at[node_id] = (_SITE_LAT + metres_north / 111_195.0, _SITE_LON)
+        lat, lon = self.at[node_id]
+        state.connected_nodes[node_id] = {"config": {"node_id": node_id, "rx_lat": lat, "rx_lon": lon}}
+
+    def published(self) -> dict[str, tuple]:
+        """Every node's point and uncertainty, once a change to any of it has been committed.
+
+        Whatever the change was, the nodes under one key are published from one position."""
+        probation.invalidate()
+        publication.invalidate()
+        placements = ns.snapshot().placements.values()
+        assert len({(p.anchor, p.position) for p in placements}) == len({p.anchor for p in placements})
+        return {n: (*pl.public_latlon(*place, n), pl.location_uncertainty_km(n)) for n, place in self.at.items()}
+
+    def identities(self) -> dict[str, str]:
+        return {node_id: ns.site_identity(node_id) for node_id in sorted(self.at)}
+
+
+class TestRemembered:
+    """A published point stays where it is for as long as its node does."""
+
+    def test_the_sites_of_the_first_start_last(self, monkeypatch):
+        """Strangers near each other, an exact pair, a chain and a node next to one on probation."""
+        chain = {"ca": 4000, "cb": 4100, "cc": 4200}
+        fleet = _Fleet(monkeypatch, aa=0, ab=100, ba=2000, bb=2000, **chain, bla0a1b2c3d=6000, ret1a2b3c4d=6060)
+        _claim("aa", "owner-1")
+        _claim("ab", "owner-2")
+        published = fleet.published()
+        assert fleet.identities() == {
+            **{"aa": "aa", "ab": "aa", "ba": "ba", "bb": "ba", "ca": "ca", "cb": "ca", "cc": "cc"},
+            **{"bla0a1b2c3d": "bla0a1b2c3d", "ret1a2b3c4d": "bla0a1b2c3d"},
+        }
+        assert [published[n][2] for n in ("aa", "ab", "ba", "ret1a2b3c4d")] == [1.15, 1.15, 1.0, 1.15]
+
+        fleet.restart()
+        assert fleet.published() == published
+        for node_id, owner in {"aa": None, "ab": "owner-3", "cb": "owner-4", "cc": "owner-4"}.items():
+            _claim(node_id, owner)
+        assert fleet.published() == published
+        fleet.restart()
+        assert fleet.published() == published
+
+        fleet.move("bla0a1b2c3d", 8000)
+        fleet.graduated = {"bla0a1b2c3d"}
+        assert fleet.published()["ret1a2b3c4d"] == published["ret1a2b3c4d"]
+        assert fleet.identities()["bla0a1b2c3d"] == "bla0a1b2c3d#1"
+
+    def test_a_node_keeps_its_key_for_a_correction_and_takes_the_next_one_elsewhere(self, monkeypatch):
+        """The first of two receivers at one site moves, is corrected, comes back and changes hands."""
+        fleet = _Fleet(monkeypatch, mm=0)
+        _claim("mm", "owner-1")
+        _claim("nn", "owner-1")
+        fleet.move("nn", 60)
+        first = fleet.published()
+        assert fleet.identities() == {"mm": "mm", "nn": "mm"}
+        steps = [
+            (5000, "owner-1", "mm#1"),
+            (5400, "owner-1", "mm#1"),  # a correction
+            (5600, "owner-1", "mm#2"),  # near the last place under the key, too far from the first
+            (0, "owner-1", "mm"),
+            (400, "owner-1", "mm#3"),  # as near as a correction, with the other one still there
+            (420, "owner-2", "mm#4"),
+            (100, "owner-2", "mm#4"),
+            (0, "owner-2", "mm#4"),  # the earlier owner's place is a place like any other
+            (5000, "owner-1", "mm#1"),
+            (0, "owner-1", "mm"),
+            (9000, None, "mm#5"),
+            (14000, None, "mm#6"),
+            (14400, "owner-1", "mm#6"),
+            (9300, "owner-2", "mm#7"),  # 9000 is the first owner's since, who came after it
+            (20000, "assigned", "mm#8"),
+            (20300, "owner-1", "mm#9"),  # 20000 is the assigned owner's
+        ]
+        for metres, owner, key in steps:
+            before = fleet.at["mm"]
+            _claim("mm", owner, verified=owner != "assigned")
+            fleet.published()
+            fleet.move("mm", metres)
+            now = fleet.published()
+            assert (now["nn"], fleet.identities()["mm"]) == (first["nn"], key), metres
+            assert (now["mm"] == first["mm"]) == (key == "mm")
+            # A reader that still has the node where it was gives the point it has now.
+            assert pl.public_latlon(*before, "mm") == now["mm"][:2]
+            assert pl.translate_polygon([before], "mm", *before)[0] == pytest.approx(now["mm"][:2], abs=1e-4)
+
+    def test_nothing_another_node_does_changes_a_point(self, monkeypatch):
+        """A site of the first start, a lone node, and everything that can happen around them."""
+        fleet = _Fleet(monkeypatch, ma=0, mc=0, mb=100, bla0a1b2c3d=-100, mm=3000)
+        fleet.graduated = {"bla0a1b2c3d"}
+        _claim("mm", "owner-1")
+        published = fleet.published()
+        stay = {node_id: published[node_id] for node_id in ("ma", "mc", "mm")}
+        assert [point[2] for point in stay.values()] == [1.15, 1.15, 1.0]
+        _claim("aa", "owner-2")
+        steps = [
+            *((fleet.move, "aa", metres) for metres in (3400, 3140, 3060, 3000, 2940, 60, 0, 5000)),
+            (fleet.move, "ab", 3000),  # never placed before, at the lone node's own coordinates
+            (_claim, "mb", "owner-3"),
+            (fleet.move, "mb", 5000),
+            (_claim, "mb", None),
+            (fleet.graduated.discard, "bla0a1b2c3d"),
+            (fleet.graduated.add, "bla0a1b2c3d"),
+            (state.connected_nodes.pop, "bla0a1b2c3d"),
+            (fleet.move, "", 3000),  # an entry with no id
+            (fleet.restart,),
+        ]
+        for step, *args in steps:
+            step(*args)
+            now = fleet.published()
+            assert {node_id: now[node_id] for node_id in stay} == stay, (step, args)
+            assert fleet.identities()["aa"].split("#")[0] == "aa"
+        assert now["ab"] == stay["mm"]
+        assert now["bla0a1b2c3d"] == published["bla0a1b2c3d"]
+
+    @pytest.mark.parametrize("how", ["registers", "moves", "claimed"])
+    def test_a_second_node_of_one_verified_owner_joins_the_first(self, monkeypatch, how):
+        fleet = _Fleet(monkeypatch, mm=0)
+        _claim("mm", "owner-1")
+        first = fleet.published()["mm"]
+        if how != "claimed":
+            _claim("aa", "owner-1")
+        if how == "moves":
+            fleet.move("aa", 5000)
+            assert fleet.published()["aa"][:2] != first[:2]
+        fleet.move("aa", 60)
+        if how == "claimed":
+            assert fleet.published()["aa"][:2] != first[:2]
+            _claim("aa", "owner-1", verified=False)
+            assert fleet.published()["aa"][:2] != first[:2]
+            _claim("aa", "owner-1")
+        assert fleet.published() == {"mm": first, "aa": (*first[:2], 1.15)}
+        fleet.restart()
+        assert fleet.published() == {"mm": first, "aa": (*first[:2], 1.15)}
+
+    def test_a_node_on_probation_joins_nobody_and_nobody_joins_it(self, monkeypatch):
+        fleet = _Fleet(monkeypatch, ret1a2b3c4d=0)
+        for node_id in ("ret1a2b3c4d", "ret2b3c4d5e", "bla0a1b2c3d"):
+            _claim(node_id, "owner-1")
+        alone = fleet.published()["ret1a2b3c4d"]
+        for metres in (90, 0, 90):
+            fleet.move("bla0a1b2c3d", metres)
+            assert fleet.published()["ret1a2b3c4d"] == alone
+            assert fleet.identities() == {"bla0a1b2c3d": "bla0a1b2c3d", "ret1a2b3c4d": "ret1a2b3c4d"}
+        fleet.move("ret2b3c4d5e", 200)  # near the one on probation only
+        assert fleet.published()["ret1a2b3c4d"] == alone
+        assert fleet.identities()["ret2b3c4d5e"] == "ret2b3c4d5e"
+
+        fleet.graduated = {"bla0a1b2c3d"}
+        joined = fleet.published()
+        assert joined["ret1a2b3c4d"] == alone
+        assert joined["bla0a1b2c3d"] == (*alone[:2], 1.15)
+        # A read that fails says nothing about who is on probation, so the sites stay.
+        monkeypatch.setattr(probation, "_query", lambda: 1 / 0)
+        assert fleet.published() == joined
+
+    async def test_a_node_that_sends_a_new_position_is_placed_there_at_once(self, node_session, registered_node):
+        _, node_id = registered_node
+        node = await node_session.get(Node, node_id)
+        config = (await node_session.scalars(select(NodeConfig).where(NodeConfig.node_id == node_id))).one()
+        _connect("mm", config.rx_lat, config.rx_lon + 1.0)
+        for owned in (node_id, "mm"):
+            _claim(owned, "owner-1")
+        assert ns.site_identity(node_id) == node_id
+
+        config.rx_lat, config.rx_lon = config.rx_lat + 60 / 111_195.0, config.rx_lon + 1.0
+        await node_session.flush()
+        await register_with_pipeline(node_session, node)
+        assert ns.site_identity(node_id) == "mm"
+
+    def test_nobody_is_placed_by_one_that_arrives_while_the_trust_read_fails(self, monkeypatch):
+        fleet = _Fleet(monkeypatch, ret1a2b3c4d=0, ret0a1b2c3d=2060, bla0a1b2c3d=2000)
+        fleet.published()
+        read = probation._query
+        monkeypatch.setattr(probation, "_query", lambda: 1 / 0)
+        fleet.move("bla1a2b3c4d", 900)
+        fleet.move("ret2b3c4d5e", 900)
+        fleet.move("ret9f8e7d6c", 2000)  # where one on probation has been all along
+        served = fleet.published()
+        monkeypatch.setattr(probation, "_query", read)
+        assert fleet.published() == served
 
 
 def test_km_between_is_the_real_distance():

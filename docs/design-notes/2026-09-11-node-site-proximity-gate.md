@@ -85,3 +85,33 @@ houses — and is not blocked by this change.
 `NODE_FUZZ_SITE_AUDIT_KM` is still read as the older name of the radius.
 Setting the radius to 0 restores exact equality alone. `NODE_FUZZ_SALT`,
 `_ORIGINAL_FRAME` and the lone-node identity are untouched.
+
+## Addendum, 2026-12-30: placements are remembered
+
+The sites are no longer computed again from every position at each refresh.
+Each node is placed once, when it comes to a place, and keeps that placement
+while it stands there. The persistent table the note above calls the right
+eventual shape is a file, `data/runtime/node_sites.json`, so there is no
+migration.
+
+- **Equal coordinates** share a placement: a node that comes to them takes that
+  of the node that is there, whatever their ids. For a node that has been placed
+  before, that is a node of its own verified owner.
+- **Proximity** groups the receivers of one verified owner only. The radius, and
+  publishing from the joined node's position, are as above.
+- **A claim** places a node that stands alone again, by proximity: a second
+  receiver usually registers before it is claimed.
+- **A key of its own** is what any other node's offset is drawn from: its id at
+  its first place, then its id with a number, one more for each new place. It
+  keeps the key when its position is corrected by up to 0.5 km, while its owner
+  is the same and no other node is published under it. So nodes with one key are
+  published from one position, and a node that comes back gets its earlier point.
+- **Nodes on probation** are not placed, and nobody is placed by them.
+- **Nobody moves on deploy.** With no file yet, the sites are formed by the two
+  rules above, unchanged, and remembered as they come out, whoever owns their
+  members.
+
+What follows for an operator: widening the radius no longer groups nodes that
+are placed already, and a near miss between two owners' nodes is reported as
+`different_owners` and needs no alignment. The declared uncertainty is part of
+the placement, so it stays as still as the point.

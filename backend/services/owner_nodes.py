@@ -322,21 +322,31 @@ async def _write_label(
 async def _write_publication(
     session: AsyncSession, node_id: str, private: bool, holds: ColumnElement[bool], now: datetime
 ) -> bool:
-    """Choose whether the node is published, and say whether that changed it.
+    """Record whether the owner has the node published, and say whether that changed it.
 
     Recorded as a console choice is at registration (services/polled_radars.py,
     create_polled_radar): the choice and when it was made, and no version, since
-    no versioned text was put to the owner here. It stands until the node
-    registers again, whose own record replaces it as it replaces any choice
-    (routes/node_register.py, _apply_agreements).
+    no versioned text was put to the owner here. That is also how a choice made
+    here is told from the node's own record: it stands when the node registers
+    again (routes/node_register.py, _apply_agreements), until an owner chooses
+    otherwise. A choice of public ends with the ownership it was made under too
+    (services/node_claim_store.py, _end_public_choice).
+
+    So a choice equal to what the row says is recorded too where that is the
+    node's own word, or nobody's: it changes nothing now, and stands from here on.
     """
     choice = "private" if private else "public"
+    chosen = {"publication": choice, "publication_version": None, "publication_chosen_at": now}
     changed = await session.execute(
-        update(Node)
-        .where(Node.node_id == node_id, Node.publication != choice, holds)
-        .values(publication=choice, publication_version=None, publication_chosen_at=now)
+        update(Node).where(Node.node_id == node_id, Node.publication != choice, holds).values(chosen)
     )
-    return _changed(changed)
+    if _changed(changed):
+        return True
+    not_the_owners = or_(Node.publication_version.is_not(None), Node.publication_chosen_at.is_(None))
+    await session.execute(
+        update(Node).where(Node.node_id == node_id, Node.publication == choice, not_the_owners, holds).values(chosen)
+    )
+    return False
 
 
 def _changed(result: Result[Any]) -> bool:

@@ -57,6 +57,7 @@ from routes.node_responses import (
 )
 from routes.node_schemas import Agreements, ErrorBody, RegisterRequest, RegisterResponse
 from services import mail_outbox, publication, registration_proof, reregistration
+from services.client_source import client_source
 from services.mender import MenderUnreachable, lookup_device
 from services.node_auth import mint_node_ref, mint_token, revoke_tokens
 from services.node_config import ConfigInvalid, validate_config
@@ -100,16 +101,22 @@ def _apply_agreements(node: Node, agreements: Agreements) -> None:
 
     Rewritten on every registration, not only the first: the three records are
     separately versioned because they are withdrawn separately, and a board that
-    comes back having withdrawn its publication choice must not be left carrying
-    the old one.
+    comes back having withdrawn one must not be left carrying the old one.
+
+    The publication record is the exception once an owner has chosen on the
+    website, which leaves a date and no version (services/owner_nodes.py,
+    _write_publication): that choice stands, and what the node sends is not
+    applied. A change of owner ends it when it was `public`
+    (services/node_claim_store.py, _end_public_choice).
     """
     node.licence_version = agreements.licence.version
     node.licence_accepted_at = agreements.licence.accepted_at
     node.remote_management_version = agreements.remote_management.version
     node.remote_management_accepted_at = agreements.remote_management.accepted_at
-    node.publication = agreements.publication.choice
-    node.publication_version = agreements.publication.version
-    node.publication_chosen_at = agreements.publication.accepted_at
+    if node.publication_chosen_at is None or node.publication_version is not None:
+        node.publication = agreements.publication.choice
+        node.publication_version = agreements.publication.version
+        node.publication_chosen_at = agreements.publication.accepted_at
 
 
 # The published description, written for whoever implements a node against this
@@ -187,11 +194,11 @@ not yet allowed to register again, and an identity in cooldown all answer the sa
 the same latency, with the same `Retry-After`. Rate limiting answers it too. Each response
 carries `x-retry`, which is the field to act on.
 
-Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
-handful of attempts in its lifetime. One waiting to be allowed to register again can use
-them all, and gets them back when it is allowed. The backoff is worth making real and
-jittered: a CGNAT pool rebooting together is a case the server is sized for, but a hot
-loop is not.
+Registration is limited per `node_id` at 5 an hour and 20 a day, and per network at 500
+different nodes a day. An ordinary node uses a handful of attempts in its lifetime. One
+waiting to be allowed to register again can use them all, and gets them back when it is
+allowed. The backoff is worth making real and jittered: a CGNAT pool rebooting together is a
+case the server is sized for, but a hot loop is not.
 
 ## Recovering a node that has lost its token
 
@@ -272,8 +279,9 @@ async def register_node(
     from services.alerting import send_alert
 
     # D26: before the Mender call, and keyed on the node_id in the body, which is
-    # the only identity an unauthenticated caller offers. The model has already
-    # held it to `^ret[0-9a-f]{8}$`, which is also what keeps an empty one away
+    # the only identity an unauthenticated caller offers. Its address only says whose
+    # share of the node_ids a new one is counted against. The model has already held
+    # it to `^ret[0-9a-f]{8}$`, which is also what keeps an empty one away
     # from lookup_device: that matches on `identity_data["node_id"]`, and Mender
     # records carrying no node_id read as the empty string, so `lookup_device("")`
     # would resolve to the first of them rather than to nothing.
@@ -285,7 +293,7 @@ async def register_node(
     # answered is the same as not limiting the lookup at all, which is what D26
     # asks for. A node waiting on Mender acceptance therefore spends its
     # allowance while it waits. See 86cb5dcra.
-    refusal = registration_limiter.admit(request.node_id)
+    refusal = registration_limiter.admit(request.node_id, client_source(http_request))
     if refusal is not None:
         return _render(refusal)
 
@@ -486,6 +494,9 @@ async def _write_registration(
         # have been read before another registration committed: one that looks
         # unchanged there would not be written.
         await session.execute(update(Node).where(Node.node_id == request.node_id).values(proved_key_fingerprint=proved))
+    # Read again now that this transaction holds the write lock: the owner may
+    # have chosen on the website since the row was read.
+    await session.refresh(node, ["publication", "publication_version", "publication_chosen_at"])
     _apply_agreements(node, request.agreements)
     # Registering is hearing from the node, and priming reads this to decide
     # whether it is online.
@@ -497,7 +508,7 @@ async def _write_registration(
     node.active_config_version = version
     token = await mint_token(session, request.node_id)
     await session.commit()
-    # Registration rewrites the publication choice, including for blocked
+    # Registration can change the publication choice, including for blocked
     # nodes. Expire the old policy before the handler can publish this node
     # through the pipeline; a failed transaction must leave the cache alone.
     publication.invalidate()

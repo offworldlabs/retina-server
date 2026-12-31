@@ -1184,22 +1184,23 @@ def node_fuzz_max_km() -> float:
     return max(value, node_fuzz_min_km())
 
 
-# A receiver alone at its coordinates but within this distance of an existing
-# receive site is that site: it is published from the site's position with the
-# site's offset (services/node_sites.py, which explains the two-pass rule and
-# why a greedy join is stable).  Two receivers on one roof are routinely two
+# A receiver within this distance of another one of the same verified owner is at
+# the same site: it is published from that one's position with that one's offset
+# (services/node_sites.py, which explains the rules and why a point then stays
+# where it is).  Two receivers on one roof are routinely two
 # independently typed fixes tens of metres apart — the fleet has a 56 m and a
 # 16 m case — and published separately they are two samples of one address.
 # 150 m is comfortably wider than that scatter and far narrower than the gap
 # between two operators' houses.  It is also well under NODE_FUZZ_MIN_KM, so
 # the snap never brings a published point nearer the truth than the donut
 # floor.  0 disables the proximity rule and leaves exact equality alone.
-# Pairs up to twice this distance that did not merge are logged.
+# A change counts for receivers placed or claimed after it, and moves nobody.
+# Pairs up to twice this distance at different sites are logged.
 NODE_FUZZ_SITE_KM_DEFAULT = 0.15
 
 
 def node_fuzz_site_km() -> float:
-    """Radius within which a lone receiver joins an existing receive site (km).
+    """Radius within which receivers of one verified owner are one receive site (km).
 
     Also read from NODE_FUZZ_SITE_AUDIT_KM, the variable's name while the
     distance only drove a log line, so a deployment that tuned it keeps its
