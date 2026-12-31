@@ -170,6 +170,7 @@ def _clean_db():
     from core.users import (
         MagicLink,
         RetiredLegacyToken,
+        SignInRequest,
         User,
         UserSession,
         async_session_maker,
@@ -180,6 +181,7 @@ def _clean_db():
         await create_db_and_tables()
         async with async_session_maker() as session:
             await session.execute(delete(MagicLink))
+            await session.execute(delete(SignInRequest))
             # Push rows before the sessions, accounts and nodes they hang off,
             # and tickets before the tokens they were sent to.
             await session.execute(delete(PushTicket))
@@ -252,6 +254,17 @@ def _isolate_state_snapshot(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_node_sites(tmp_path):
+    """Point the remembered placements at a per-test path, for the reasons above."""
+    from services import node_sites
+
+    orig = node_sites._PLACEMENTS_FILE
+    node_sites._PLACEMENTS_FILE = tmp_path / "node_sites.json"
+    yield
+    node_sites._PLACEMENTS_FILE = orig
+
+
+@pytest.fixture(autouse=True)
 def _reset_module_state():
     """Reset every module-level mutable store before each test.
 
@@ -275,6 +288,7 @@ def _reset_module_state():
         known_claiming,
         node_bias,
         node_refs,
+        node_sites,
         probation,
         publication,
         registry_mirror,
@@ -299,6 +313,7 @@ def _reset_module_state():
         dark_follow,
         node_bias,
         node_refs,
+        node_sites,
         probation,
         publication,
         registry_mirror,

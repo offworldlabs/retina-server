@@ -28,6 +28,7 @@ absolute_redirect off;
 server {
     listen 80;
     server_name ${HOST_MAIN} ${HOST_API} ${HOST_APP} ${HOST_ADMIN} _;
+    # RETINA_INCLUDE snippets/access-log.conf
     return 301 https://$host$request_uri;
 }
 
@@ -41,6 +42,7 @@ server {
 server {
     listen 443 ssl default_server;
     server_name _;
+    # RETINA_INCLUDE snippets/access-log.conf
 
     # Without this the catch-all is the one block accepting a handshake from
     # something that is not Cloudflare.
@@ -66,6 +68,7 @@ server {
     listen 80;
     # RETINA_ENDIF
     server_name ${HOST_MAIN};
+    # RETINA_INCLUDE snippets/access-log.conf
 
     # RETINA_IF TLS
     # RETINA_INCLUDE snippets/tls.conf
@@ -143,6 +146,7 @@ server {
     listen 80;
     # RETINA_ENDIF
     server_name ${HOST_API};
+    # RETINA_INCLUDE snippets/access-log.conf
 
     # RETINA_IF TLS
     # RETINA_INCLUDE snippets/tls.conf
@@ -237,6 +241,7 @@ server {
     listen 80;
     # RETINA_ENDIF
     server_name ${HOST_APP};
+    # RETINA_INCLUDE snippets/access-log.conf
 
     # RETINA_IF TLS
     # RETINA_INCLUDE snippets/tls.conf
@@ -322,6 +327,7 @@ server {
     listen 80;
     # RETINA_ENDIF
     server_name ${HOST_ADMIN};
+    # RETINA_INCLUDE snippets/access-log.conf
 
     # RETINA_IF TLS
     # RETINA_INCLUDE snippets/tls.conf
@@ -344,6 +350,13 @@ server {
     location = /api/internal/mender/snapshot {
         # RETINA_INCLUDE snippets/api.conf
         client_max_body_size 2m;
+    }
+
+    # What snippets/auth.conf serves on the other vhosts, under this one's own
+    # limit: the routes whose addresses can carry a one-time token.
+    location ~ ^/api/auth/(?!me/)[^/]+/ {
+        # RETINA_INCLUDE snippets/api.conf
+        # RETINA_INCLUDE snippets/no-error-log.conf
     }
 
     # This vhost answers /api/ from the monolith, which still carries reachable

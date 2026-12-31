@@ -474,6 +474,7 @@ def let_go(node_id: str) -> None:
     After the commit, so the poller's rejoin finds the node retired and files
     nothing more under it.
     """
+    publication.invalidate()
     try:
         node_retirement.forget_node(node_id)
     except Exception:

@@ -29,6 +29,7 @@ from services.node_rate_limits import (
     OVERFLOW_LOG_INTERVAL_S,
     POLLED_PROBE_LIMITS,
     REGISTRATION_LIMITS,
+    REGISTRATION_NETWORK_LIMIT,
     ClaimRateLimiter,
     PolledProbeRateLimiter,
     RegistrationRateLimiter,
@@ -255,6 +256,7 @@ def test_resetting_the_registration_limiter_clears_an_exhausted_counter():
 
 def test_the_documented_registration_rates_are_the_ones_configured():
     assert REGISTRATION_LIMITS == ((5, 3600), (20, 86400))
+    assert REGISTRATION_NETWORK_LIMIT == (500, 86400)
 
 
 def test_five_registrations_an_hour_are_admitted_and_the_sixth_is_not():

@@ -228,7 +228,8 @@ All of them are one SPA, the console (`dashboard/`), served at the root.
   unless set) and `ARCHIVE_RATE_PER_MINUTE` per minute (120), both of which must
   have room. The address is the peer after uvicorn's trusted-proxy handling,
   so a forwarding header from anyone but the local nginx changes nothing, and an
-  IPv6 /64 is one address. Past either window the answer is `429` with
+  IPv6 /64 is one address, the /64s of one /48 having eight budgets between
+  them. Past either window the answer is `429` with
   `Retry-After`, the seconds until every full window has room again. The
   addresses it counts are bounded in number, and when full it refuses addresses
   it does not hold rather than forget a live one. The Data Explorer's
@@ -458,9 +459,16 @@ default.
 - **Snapshots.** State is serialized to disk every 60s and restored on boot
   (trust scores, reputations, accuracy samples, node identities).
 - **SQLite** (`data/users.db`) — users, and node claims: who owns each node and
-  the address it was claimed with. Also the mail outbox and the claim rate-limit
-  counters. The outbox's bodies are encrypted under `data/mail-outbox.key`,
-  which the daily object store backup does not copy.
+  the address it was claimed with. Also the mail outbox, the sign-in requests
+  still open and the claim rate-limit counters. The outbox's bodies are
+  encrypted under `data/mail-outbox.key`, which the daily object store backup
+  does not copy.
+- **Node sites** (`data/runtime/node_sites.json`) — how each node is published:
+  which receivers share a point, from which position, and under which key its
+  offset is drawn. A node takes another key when it moves to another place.
+  Beside it, `node_fuzz_salt` keys the offsets when `NODE_FUZZ_SALT` is unset.
+  Both keep published points where they are across restarts, and neither is
+  backed up.
 - **Object store.** S3-compatible: Backblaze B2, with R2 until the move (see
   the runbook). It holds the coverage/track Parquet archives (`archive/`,
   `tracks/`, uploaded after a day and pruned locally), the daily `users.db`
@@ -490,8 +498,21 @@ deleting ends them with the account. An open owner feed (`/ws/aircraft/owner`)
 is closed with 1008 as soon as its session ends or its account is deactivated
 or deleted, and re-checks its session every 30 s as a backstop.
 
-The RETINA app signs in with the same mailed link, requested as client `app`.
-Consuming it returns the session token in the body instead of a cookie, and the
+The same mail carries a code of 8 letters, to type where the mail was asked for.
+`POST /api/auth/magic-link` answers every caller with a `request` handle, which
+the client keeps and sends with the code to `POST /api/auth/magic-link/code`.
+`sign_in_requests` in `users.db` has a row for the request, with hashes and no
+address, code or handle: the handle is stored nowhere else either, and it keys
+the hashes of the address and the code. A request allows 5 tries. A client that
+asks again sends the `request` it holds and is answered the same one, so the
+code already mailed stays good until a newer one is mailed. A right code spends
+the link of the same mail through the same one-statement claim that opening the
+link uses, so whichever comes first spends the other. For app store reviewers,
+one address set in `backend/.env` also signs in with a fixed code
+([runbook](runbook.md#review-sign-in)).
+
+The RETINA app signs in with the same mail, by its link or its code, as client
+`app`. Either returns the session token in the body instead of a cookie, and the
 token works as `Authorization: Bearer` wherever the cookie does, including
 `/ws/aircraft/owner`. A bearer is told from an API key by its shape: a key is
 `rtk_<8 hex>_<43>`, 56 characters, and a session token is exactly 43 characters

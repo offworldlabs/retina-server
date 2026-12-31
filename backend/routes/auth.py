@@ -1,11 +1,12 @@
 """Authentication routes: sign-in by emailed link, session, node ownership.
 
-Sign-in is a link mailed to the address (services/mail.py); there is no
-password and no third-party provider. A redeemed link opens a session held on
-the server (core/sessions.py), whose token is the auth_token cookie, or for the
-RETINA app the token it is handed and sends back as `Authorization: Bearer`. A
-signed-in account can list its sessions and end them here, and change the
-address it signs in with (services/account_email.py).
+Sign-in is a link mailed to the address (services/mail.py), and a code in the
+same mail signs in as the link does; there is no password and no third-party
+provider. A redeemed link opens a session held on the server
+(core/sessions.py), whose token is the auth_token cookie, or for the RETINA app
+the token it is handed and sends back as `Authorization: Bearer`. A signed-in
+account can list its sessions and end them here, and change the address it
+signs in with (services/account_email.py).
 """
 
 import logging
@@ -24,7 +25,7 @@ from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive
 
-from core import sessions
+from core import sessions, sign_in_requests
 from core.auth import (
     INTENT_SIGNIN,
     MAGIC_LINK_EXPIRY_S,
@@ -51,9 +52,17 @@ from core.users import (
     user_to_dict,
 )
 from routes.sim_ingest import synthetic_fleet_enabled
-from services import account_email, claim_resend, mail, mail_outbox, mail_templates, polled_registration
+from services import (
+    account_email,
+    claim_resend,
+    mail,
+    mail_outbox,
+    mail_templates,
+    polled_registration,
+    review_sign_in,
+)
 from services.claim_resend import Result
-from services.client_source import client_source
+from services.client_source import client_source, ipv6_48
 from services.node_claiming import (
     ClaimOutcome,
     complete_claim,
@@ -122,38 +131,69 @@ async def _exchange_legacy_cookie(
 # and a direct caller has neither. Unbounded, that is a way to mail arbitrary
 # strangers thirty times a second from our own domain, so the limit that
 # matters lives here rather than only at the edge.
+#
+# Checks of mailed codes are held to the same limit in a window of their own, on
+# top of the tries each request allows (core/sign_in_requests.py): a source that
+# asks for more mails gets no more checks for it.
 _MAGIC_LINK_WINDOW_S = 60.0
 _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE = 5
+# The sources of one IPv6 /48 get this many times as much between them.
+_IPV6_48_FACTOR = 8
 # Distinct sources tracked at once: without a bound, a flood from many addresses
 # is a way to grow this dict until the process dies. Full, no further source is
 # admitted, so sign-in stops for the length of one window — which is the better
 # of the two failures.
+#
+# The sources of one IPv6 /48 hold at most 40 of them, and the /48s are tracked
+# apart, to the same bound.
 _MAX_MAGIC_LINK_SOURCES = 4096
 
 _magic_link_requests: dict[str, list[float]] = {}
+_magic_link_ipv6_48s: dict[str, list[float]] = {}
+_code_checks: dict[str, list[float]] = {}
+_code_check_ipv6_48s: dict[str, list[float]] = {}
 _magic_link_lock = threading.Lock()
 
 
-def _magic_link_quota_available(source: str) -> bool:
-    """Whether this source may ask for another link, recording it if so."""
+def _quota_available(admitted: dict[str, list[float]], ipv6_48s: dict[str, list[float]], source: str) -> bool:
+    """Whether this source may do again what `admitted` counts, recording it there
+    if so, and in `ipv6_48s` for the /48 around it.
+
+    The /48 is asked first, so a request it is refused for takes no room among
+    the sources. A request its own source is refused for costs the /48 nothing.
+    """
     with _magic_link_lock:
         now = monotonic()
-        for key, times in list(_magic_link_requests.items()):
-            fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
-            if fresh:
-                _magic_link_requests[key] = fresh
-            else:
-                del _magic_link_requests[key]
-        recent = _magic_link_requests.get(source)
-        if recent is None:
-            if len(_magic_link_requests) >= _MAX_MAGIC_LINK_SOURCES:
-                logger.warning("Magic-link source table is full; refusing new sources")
-                return False
-            recent = _magic_link_requests.setdefault(source, [])
-        if len(recent) >= _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE:
+        limit = _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE
+        around = ipv6_48(source)
+        if around is not None and not _admitted(ipv6_48s, around, _IPV6_48_FACTOR * limit, now):
             return False
-        recent.append(now)
-        return True
+        if _admitted(admitted, source, limit, now):
+            return True
+        if around is not None:
+            ipv6_48s[around].pop()
+        return False
+
+
+def _admitted(requests: dict[str, list[float]], key: str, limit: int, now: float) -> bool:
+    """Whether `key` has made fewer than `limit` of these requests in the last
+    window, recording one more if so. The caller holds the lock."""
+    for tracked, times in list(requests.items()):
+        fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
+        if fresh:
+            requests[tracked] = fresh
+        else:
+            del requests[tracked]
+    recent = requests.get(key)
+    if recent is None:
+        if len(requests) >= _MAX_MAGIC_LINK_SOURCES:
+            logger.warning("Magic-link source table is full; refusing new sources")
+            return False
+        recent = requests.setdefault(key, [])
+    if len(recent) >= limit:
+        return False
+    recent.append(now)
+    return True
 
 
 #: Where the mailed link lands: the console's own route (AuthLinkPage), at the
@@ -198,6 +238,21 @@ class MagicLinkRequest(BaseModel):
     #: "app" marks the mailed link as the app's, so the page it lands on can
     #: hand it to the app.
     client: Client = "web"
+    request: str | None = Field(
+        default=None,
+        description="When asking again for the same address, the `request` the earlier ask answered. "
+        "The code already mailed then stays good until a newer one is mailed.",
+    )
+
+
+class MagicLinkAccepted(BaseModel):
+    """What asking for a sign-in mail answers, whoever the address belongs to."""
+
+    status: Literal["accepted"]
+    request: str = Field(
+        description="Names this request. Keep it and send it with the code from the mail to "
+        "`POST /api/auth/magic-link/code`. It signs nobody in by itself."
+    )
 
 
 class MagicLinkConsume(BaseModel):
@@ -206,8 +261,45 @@ class MagicLinkConsume(BaseModel):
     client: Client = "web"
 
 
+class SignInCode(BaseModel):
+    request: str = Field(description="The `request` that asking for the mail answered.")
+    code: str = Field(description="The code from the mail, as typed: case, spaces and dashes do not matter.")
+    #: "app" answers with the session's token instead of setting a cookie.
+    client: Client = "web"
+
+
+CodeRefusalReason = Literal["wrong_code", "expired", "too_many_tries", "throttled"]
+
+
+class CodeRefusal(BaseModel):
+    reason: CodeRefusalReason
+    message: str = Field(description="For the person who typed the code, to show as it is.")
+
+
+class CodeRefused(BaseModel):
+    detail: CodeRefusal
+
+
+#: Each way a mailed code is refused: the status, and what the person is told.
+_CODE_REFUSALS: dict[CodeRefusalReason, tuple[int, str]] = {
+    "wrong_code": (400, "That code is not right. Check the newest mail and try again."),
+    "expired": (400, "That code has expired or was already used. Ask for a new mail."),
+    "too_many_tries": (400, "Too many tries. Ask for a new mail."),
+    "throttled": (429, "Too many attempts from this network. Wait a minute, then try again."),
+}
+
+
+def _code_refused(reason: CodeRefusalReason) -> HTTPException:
+    status, message = _CODE_REFUSALS[reason]
+    return HTTPException(
+        status_code=status,
+        detail=CodeRefusal(reason=reason, message=message).model_dump(),
+        headers={"Retry-After": "60"} if status == 429 else None,
+    )
+
+
 class SignedIn(BaseModel):
-    """What redeeming a sign-in link answers."""
+    """What redeeming a sign-in link, or the code mailed with it, answers."""
 
     user: dict[str, Any]
     session_token: str | SkipJsonSchema[None] = Field(
@@ -237,9 +329,10 @@ def _link_query(path: str | None, client: Client) -> str:
 
 
 async def _mail_sign_in_link(
-    receive: Receive, email: str, landing: str, next_path: str | None, client: Client = "web"
+    receive: Receive, handle: str, email: str, landing: str, next_path: str | None, client: Client = "web"
 ) -> None:
-    """Mint a sign-in link for `email` and queue its mail, once the request is answered.
+    """Mint a sign-in link for `email`, with a code for the request `handle`
+    names, and queue the mail that carries both, once the request is answered.
 
     The route's background task, so it runs inside the request's ASGI call:
     the server waits for it at shutdown, and a test client finds the mail
@@ -256,13 +349,18 @@ async def _mail_sign_in_link(
     server prints it whole. Only the type is logged, since what an exception
     says can quote the address, or the message and the link with it.
 
+    The request goes on record in the transaction that mints the link, first and
+    for every address alike, so a code typed for it is answered the same whether
+    or not a link was minted.
+
     A retired address signs its account in, with a link minted for and mailed
     to the address the account has now. The retired one is never mailed: it
     may be dead, or somebody else's, by now. Where it goes is read under the
     write lock the link is minted under, so a change of address confirmed
     meanwhile has either committed before the read, which then sees it, or
     waits for the link's commit and kills it with the rest of the old
-    mailbox's links (services/account_email.py).
+    mailbox's links (services/account_email.py). The code redeems that link, so
+    it goes with it.
     """
     try:
         while (await receive())["type"] != "http.disconnect":
@@ -272,21 +370,30 @@ async def _mail_sign_in_link(
         now = time()
         async with async_session_maker() as session:
             async with session.begin():
-                # The write lock, before where the mail goes is read.
+                # First, since it takes the write lock, and where the mail goes
+                # is read under that. With the address as it was typed, which
+                # the one the mail goes to may replace below.
+                await sign_in_requests.record(session, handle, email, now=now)
                 await sweep_magic_links(session, email, now)
                 email = await forwarding_address(session, email) or email
                 token = await create_magic_link_in(session, email, now=now)
+                code = await sign_in_requests.attach_code(session, handle, _hash_token(token)) if token else None
     except Exception as exc:
         logger.error("Could not issue a sign-in link (%s)", type(exc).__name__)
         return
     if token:
-        await queue_sign_in_mail(email, token, landing + token + _link_query(next_path, client), now)
+        await queue_sign_in_mail(email, token, landing + token + _link_query(next_path, client), now, code)
 
 
-async def queue_sign_in_mail(email: str, token: str, link: str, now: float) -> bool:
-    """Queue the mail carrying a minted sign-in link, and say whether it was. Never raises."""
+async def queue_sign_in_mail(email: str, token: str, link: str, now: float, code: str | None = None) -> bool:
+    """Queue the mail carrying a minted sign-in link, and say whether it was. Never raises.
+
+    `code` is the one to type instead of opening the link. A mail whose reader
+    has no page or app waiting for it, such as one an administrator sends
+    (routes/admin.py), goes without.
+    """
     try:
-        rendered = mail_templates.sign_in(link)
+        rendered = mail_templates.sign_in(link, code)
         message = mail.Message(to=email, subject=rendered.subject, text=rendered.text, html=rendered.html)
         async with async_session_maker() as session:
             await mail_outbox.enqueue(
@@ -322,24 +429,35 @@ def sign_in_landing() -> str:
     return landing
 
 
-@router.post("/magic-link", status_code=202)
+@router.post("/magic-link", status_code=202, response_model=MagicLinkAccepted)
 async def request_magic_link(body: MagicLinkRequest, request: Request, background: BackgroundTasks):
     """Mail a sign-in link, if the address is one we should mail.
 
     Answers 202 identically whether or not a link was minted and queued, and the
     caller's response time must not vary with that either. The alternative is
     an oracle for which addresses own receivers. So the response goes before
-    anything looks at the address: minting the link, which writes nothing for
-    an address at its cap, and queueing its mail run after it
-    (_mail_sign_in_link). The outbox's worker (services/mail_outbox.py) calls
-    the provider, so nothing waits on the provider, slow or down.
+    anything looks at the address or touches the database: recording the
+    request, minting the link, which writes nothing for an address at its cap,
+    and queueing its mail run after it (_mail_sign_in_link). The outbox's worker
+    (services/mail_outbox.py) calls the provider, so nothing waits on the
+    provider, slow or down.
+
+    `request` in the answer is a handle for what was asked. Whoever asked keeps
+    it and sends it with the code from the mail
+    (`POST /api/auth/magic-link/code`), since a code signs in only with the
+    request it was mailed for. Asking again, they send it here and are answered
+    the same one, so the code they have stays good until a newer one is mailed;
+    without one the answer carries a fresh one. That is decided by what was sent
+    alone, whether or not a mail follows and past the quota as well, so it is as
+    silent about the address as the rest of the answer.
     """
     landing = sign_in_landing()
+    handle = sign_in_requests.handle_for(body.request)
 
-    if _magic_link_quota_available(client_source(request)):
-        background.add_task(_mail_sign_in_link, request.receive, body.email, landing, body.next, body.client)
+    if _quota_available(_magic_link_requests, _magic_link_ipv6_48s, client_source(request)):
+        background.add_task(_mail_sign_in_link, request.receive, handle, body.email, landing, body.next, body.client)
 
-    return {"status": "accepted"}
+    return MagicLinkAccepted(status="accepted", request=handle)
 
 
 @router.get("/magic-link/{token}")
@@ -365,6 +483,21 @@ async def preview_magic_link(token: str):
     return {"email": link.email}
 
 
+async def _sign_in(email: str, request: Request, client: Client) -> JSONResponse | None:
+    """Open a session for the address a mailed link or code has just been redeemed for.
+
+    None for a deactivated account, refused before the session or, deactivated
+    in between, by it. The caller answers it as a link or a code that never
+    existed: a distinct answer would say which addresses are deactivated, and
+    what was redeemed is spent either way.
+    """
+    try:
+        user = await get_or_create_magic_link_user(email)
+        return await _open_session(user, request, app=client == "app")
+    except (MagicLinkRefused, sessions.InactiveAccount):
+        return None
+
+
 # The model documents the answer and checks nothing: the route returns its
 # JSONResponse as built, so the console's stays as it was.
 @router.post("/magic-link/consume", response_model=SignedIn)
@@ -379,20 +512,79 @@ async def consume_magic_link_route(body: MagicLinkConsume, request: Request):
     is the `session_token` in the answer, with no cookie set.
     """
     email = await consume_magic_link(body.token)
-    if email is None:
-        # One answer for unknown, expired and already-redeemed. Telling them
-        # apart says which guesses were once real.
+    signed_in = None if email is None else await _sign_in(email, request, body.client)
+    if signed_in is None:
+        # One answer for unknown, expired, already-redeemed and refused. Telling
+        # them apart says which guesses were once real.
         raise HTTPException(status_code=400, detail=_DEAD_LINK)
+    return signed_in
 
+
+@router.post(
+    "/magic-link/code",
+    response_model=SignedIn,
+    responses={
+        400: {
+            "model": CodeRefused,
+            "description": "`wrong_code`: not the code mailed for this request; it may be typed again. "
+            "`expired`: the request is unknown or was last asked for over 15 minutes ago, "
+            "or its code or link was already used. "
+            "`too_many_tries`: the request has had its 5 tries. The last two need a new mail.",
+        },
+        429: {
+            "model": CodeRefused,
+            "description": "`throttled`: too many codes sent from this network; see the Retry-After header. "
+            "It does not count as a try.",
+        },
+    },
+)
+async def sign_in_with_code(body: SignInCode, request: Request):
+    """Sign in with the code from a sign-in mail, typed where the mail was asked for.
+
+    Send the code with the `request` that `POST /api/auth/magic-link` answered. A
+    code works once, for 15 minutes, and only with the request it was mailed for,
+    which allows 5 tries. It spends the link in the same mail, and the link
+    spends it.
+
+    Answers as redeeming the link does. The console's session is the auth_token
+    cookie. The app's, client "app", is the `session_token` in the answer, with
+    no cookie set.
+    """
+    if not _quota_available(_code_checks, _code_check_ipv6_48s, client_source(request)):
+        raise _code_refused("throttled")
+    review_account = None
+    request_spent = False
     try:
-        user = await get_or_create_magic_link_user(email)
-        return await _open_session(user, request, app=body.client == "app")
-    except (MagicLinkRefused, sessions.InactiveAccount):
-        # A deactivated account, refused before the session or, deactivated in
-        # between, by it. Same answer as a token that never existed. A distinct
-        # one would say which addresses are deactivated, and the link is spent
-        # either way.
-        raise HTTPException(status_code=400, detail=_DEAD_LINK) from None
+        checked = await sign_in_requests.check(body.request, body.code)
+        if checked.result is sign_in_requests.Result.WRONG:
+            # Not the code from the mail, but it may be the review account's own.
+            review_account = await review_sign_in.account_for(body.request, body.code, checked.address_hash)
+            if review_account is not None:
+                request_spent = await sign_in_requests.spend(body.request)
+    except Exception as exc:
+        # The type alone: what a database error says quotes the statement's
+        # parameters, which are hashes made from the request and the code.
+        logger.error("Could not check a sign-in code (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Signing in with a code is temporarily unavailable") from None
+    if review_account is not None:
+        # That code works again, but a request signs in once, whichever code it was.
+        if not request_spent:
+            raise _code_refused("expired")
+        try:
+            signed_in = await _open_session(review_account, request, app=body.client == "app")
+        except sessions.InactiveAccount:
+            # Deactivated since it was found, which is answered as one found deactivated is.
+            raise _code_refused("wrong_code") from None
+        review_sign_in.record(review_account.id, body.client)
+        return signed_in
+    if checked.result is sign_in_requests.Result.WRONG:
+        raise _code_refused("too_many_tries" if checked.last_try else "wrong_code")
+    if checked.result is sign_in_requests.Result.TOO_MANY_TRIES:
+        raise _code_refused("too_many_tries")
+    signed_in = None if checked.email is None else await _sign_in(checked.email, request, body.client)
+    if signed_in is None:
+        raise _code_refused("expired")
+    return signed_in
 
 
 # ── Claiming a node ───────────────────────────────────────────────────────────

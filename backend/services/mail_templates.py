@@ -11,6 +11,7 @@ pair and keeps the contrast; clients that honour prefers-color-scheme get the
 console's own dark palette instead.
 
 The link sits in a button and again as text, for clients that strip the button.
+A code to type instead of opening it, where there is one, comes after both.
 A mail with nothing to open, either notice about an account's address, has
 neither.
 Every interpolated value goes through _esc, the href included.
@@ -43,6 +44,7 @@ _ACCENT_INK, _ACCENT_INK_DARK = "#ffffff", "#082f49"
 _LINK_DARK = "#7dd3fc"
 
 _FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+_MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'Courier New', monospace"
 
 # Long words, an address or a node ref, wrap rather than widen a phone's card.
 _WRAP = "overflow-wrap:break-word;word-break:break-word;"
@@ -103,11 +105,43 @@ def _button(action: str, link: str) -> list[str]:
     ]
 
 
-def _layout(*, title: str, lead: str, action: str | None, link: str | None, follow: str, aside: str) -> str:
+def _typed_code(lead: str, code: str) -> list[str]:
+    """What the code is for, then the code in a box of its own.
+
+    The code is one run of text with nothing inside it, so it is selected and
+    copied whole, and it never wraps at its dash. The box is the page's colours
+    on the card, light and dark.
+    """
+    return [
+        f'<p class="soft" style="margin:0 0 8px;font-family:{_FONT};font-size:14px;line-height:22px;'
+        f'color:{_SOFT};">{_esc(lead)}</p>',
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px;">',
+        "<tr>",
+        f'<td class="page rule" align="center" bgcolor="{_PAGE}" style="padding:12px 20px;'
+        f"border:1px solid {_BORDER};border-radius:8px;background-color:{_PAGE};color:{_INK};"
+        f"font-family:{_MONO};font-size:28px;line-height:36px;font-weight:700;letter-spacing:2px;"
+        f'white-space:nowrap;">{_esc(code)}</td>',
+        "</tr>",
+        "</table>",
+    ]
+
+
+def _layout(
+    *,
+    title: str,
+    lead: str,
+    action: str | None,
+    link: str | None,
+    follow: str,
+    aside: str,
+    typed: tuple[str, str] | None = None,
+) -> str:
     """The page every mail shares: heading, lead, button, the link as text,
     what the link does, and an aside for whoever did not ask for the mail. A
-    mail with no link has no button and no link written out."""
+    mail with no link has no button and no link written out. `typed` is a code
+    to type instead of opening the link, after the words that say where."""
     button = _button(action, link) if action is not None and link is not None else []
+    code = _typed_code(*typed) if typed is not None else []
     return "\n".join(
         [
             "<!DOCTYPE html>",
@@ -146,6 +180,7 @@ def _layout(*, title: str, lead: str, action: str | None, link: str | None, foll
             f'font-weight:700;color:{_INK};{_WRAP}">{_esc(title)}</h1>',
             _paragraph(lead),
             *button,
+            *code,
             _paragraph(follow),
             f'<p class="soft rule" style="margin:24px 0 0;padding:20px 0 0;border-top:1px solid {_BORDER};'
             f'font-family:{_FONT};font-size:14px;line-height:22px;color:{_SOFT};{_WRAP}">{_esc(aside)}</p>',
@@ -162,14 +197,26 @@ def _layout(*, title: str, lead: str, action: str | None, link: str | None, foll
     )
 
 
-def sign_in(link: str) -> Rendered:
-    """The mail that carries a sign-in link."""
+def sign_in(link: str, code: str | None = None) -> Rendered:
+    """The mail that carries a sign-in link, and for whoever asked for it from a
+    page or an app that is waiting, the code to type there instead.
+
+    It says nobody will ask for the code, since a code, unlike a link, can be
+    read out to somebody.
+    """
     subject = "Sign in to RETINA"
     asked = "A request has been made to sign in to RETINA with this email address."
     expiry = "The link works once and expires in 15 minutes."
     ignore = "If this wasn't you, you may safely ignore this email."
-    text = f"{asked}\n\nClick this link to log in:\n{link}\n\n{expiry}\n\n{ignore}"
-    markup = _layout(title=subject, lead=asked, action="Log in", link=link, follow=expiry, aside=ignore)
+    typed = None
+    instead = ""
+    if code is not None:
+        typed = ("Or type this code where you asked to sign in:", code)
+        instead = "\n".join(typed) + "\n\n"
+        expiry = "The link and the code work once and expire in 15 minutes."
+        ignore = f"Nobody from RETINA will ask you for this code. {ignore}"
+    text = f"{asked}\n\nClick this link to log in:\n{link}\n\n{instead}{expiry}\n\n{ignore}"
+    markup = _layout(title=subject, lead=asked, action="Log in", link=link, follow=expiry, aside=ignore, typed=typed)
     return Rendered(subject, text, markup)
 
 

@@ -7,12 +7,12 @@ receiver position into the one an unauthenticated client is allowed to see.
 
 **One offset per site, not per node.**  The identity hashed is the node's
 site: receivers configured at the same coordinates, or within NODE_FUZZ_SITE_KM
-of a site's anchor, share an offset and are published at one point, because
-two independent offsets around one house are two samples of it and an attacker
-intersects them.  A receiver that joined a site by proximity is published from
-the anchor's position, not its own, so the gap between the two receivers is
-not on the wire either.  services/node_sites.py resolves the identity and the
-position and explains what the intersection costs.
+of another one of the same verified owner, share an offset, so the site has one
+published point.  A receiver that joined a site by proximity is published from
+that site's position, not its own, so the gap between the two receivers is not
+on the wire either.  A receiver that moves to another place takes another
+identity there.  services/node_sites.py resolves the identity and the position,
+and remembers both for as long as the receiver stands where it does.
 
 **Where this belongs.**  Call it at the boundary where bytes leave for a public
 client (a JSON payload, a websocket entry, an archive row), never upstream of
@@ -22,7 +22,7 @@ are licensed broadcast towers and are never fuzzed.
 
 **The offset.**  ``HMAC-SHA256(salt, frame_message(node_id))`` seeds a bearing
 uniform in [0, 360) and a displacement uniform in [NODE_FUZZ_MIN_KM,
-NODE_FUZZ_MAX_KM].  The same node id under the same salt and the same bounds
+NODE_FUZZ_MAX_KM].  The same identity under the same salt and the same bounds
 therefore yields the same offset forever, across processes and restarts — a
 node that wandered per boot would be averaged back to the truth by anyone
 logging the feed, which is the whole attack this defends against.  Keying on
@@ -75,7 +75,7 @@ from config.constants import (
 )
 from core.runtime_config import RUNTIME_DIR, runtime_path, write_runtime_file
 from services.geo import KM_PER_DEG_LAT, km_per_deg_lon, offset_latlon
-from services.node_sites import site_identity, site_is_snapped, site_position, site_shift_deg
+from services.node_sites import Sites, site_identity, site_is_snapped, site_position, site_shift_deg, snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +92,9 @@ _PUBLIC_DECIMALS = 4
 
 # (hmac message, salt, min_km, max_km) → (east_km, north_km).  The salt and
 # bounds are in the key so a test (or a re-salted deployment) cannot read a
-# stale offset back out.  Bounded by the fleet size, which is bounded by the node
-# registry.
+# stale offset back out.  Emptied when full: a node that moves adds to it.
 _offset_cache: dict[tuple[str, str, float, float], tuple[float, float]] = {}
+_OFFSET_CACHE_MAX = 10_000
 
 # The frame every node was published in before the bounds joined the HMAC
 # message, kept so that adopting that change does not by itself move a single
@@ -133,12 +133,11 @@ def location_uncertainty_km(node_id: str | None = None) -> float:
     distance of the coordinate served, and the client is told so rather than
     left to infer a precision that is not there.
 
-    Wider by NODE_FUZZ_SITE_KM for a node at a site with a member published
-    from the anchor's position rather than its own: that member's receiver can
-    be up to the merge radius further out than the donut alone allows, and the
-    site publishes one point, so every member declares the one radius that is
-    honest for all of them.  Without a node id the plain donut edge is
-    returned, which is right for any node the caller cannot name.
+    Wider by NODE_FUZZ_SITE_KM for a node published from another position than
+    its own: its receiver can be up to the merge radius further out than the
+    donut alone allows.  services/node_sites.py says which nodes declare it, and
+    keeps the answer as long as the node's point.  Without a node id the plain
+    donut edge is returned, which is right for any node the caller cannot name.
     """
     radius = node_fuzz_max_km()
     if node_id and site_is_snapped(node_id):
@@ -180,14 +179,14 @@ def _salt() -> str:
     return node_fuzz_salt() or _persisted_salt()
 
 
-def _frame_message(node_id: str, min_km: float, max_km: float) -> str:
+def _frame_message(node_id: str, min_km: float, max_km: float, sites: Sites | None = None) -> str:
     """The HMAC message for one node under one pair of bounds.
 
     The identity is the node's SITE, not the node: nodes configured at the same
     coordinates resolve to one id and therefore to one offset, so a shared
     receive site is published as one point rather than as two samples of itself
-    (services/node_sites.py).  A node alone at its coordinates resolves to its
-    own id, which is what it has always keyed on.
+    (services/node_sites.py).  A node alone at its coordinates resolves to a key
+    of its own: its id, until it moves to another place.
 
     The bare identity in the original frame, so that frame's offsets are
     exactly what they have always been; the identity plus a canonical label for
@@ -201,14 +200,15 @@ def _frame_message(node_id: str, min_km: float, max_km: float) -> str:
     decimals is a millimetre of donut radius — far below anything a deployment
     would mean to express, and far above float noise.
     """
-    identity = site_identity(node_id)
+    identity = site_identity(node_id, sites)
     if (min_km, max_km) == _ORIGINAL_FRAME:
         return identity
     return f"{identity}{_FRAME_SEP}{min_km:.6f}:{max_km:.6f}"
 
 
-def public_offset_km(node_id: str | None) -> tuple[float, float]:
-    """Deterministic (east_km, north_km) displacement for one node.
+def public_offset_km(node_id: str | None, sites: Sites | None = None) -> tuple[float, float]:
+    """Deterministic (east_km, north_km) displacement for one node, by ``sites``
+    for a caller that takes the node's position from the same map.
 
     (0.0, 0.0) when fuzzing is off.  A node id of None or "" is hashed as the
     empty string rather than passed through unfuzzed: a missing id is a config
@@ -222,10 +222,9 @@ def public_offset_km(node_id: str | None) -> tuple[float, float]:
     min_km = node_fuzz_min_km()
     max_km = node_fuzz_max_km()
     # Keyed on the resolved message, not on the node id: a node's site identity
-    # can change under it — the first time a site-mate's configuration is seen,
-    # say — and a cache keyed on the id would keep serving the offset from
-    # before it had one.
-    message = _frame_message(key_id, min_km, max_km)
+    # changes when it moves, and a cache keyed on the id would keep serving the
+    # offset of the place it left.
+    message = _frame_message(key_id, min_km, max_km, sites)
     key = (message, salt, min_km, max_km)
     cached = _offset_cache.get(key)
     if cached is not None:
@@ -241,6 +240,8 @@ def public_offset_km(node_id: str | None) -> tuple[float, float]:
 
     bearing_rad = math.radians(bearing_deg)
     offset = (distance_km * math.sin(bearing_rad), distance_km * math.cos(bearing_rad))
+    if len(_offset_cache) >= _OFFSET_CACHE_MAX:
+        _offset_cache.clear()
     _offset_cache[key] = offset
     return offset
 
@@ -262,11 +263,13 @@ def public_latlon(lat, lon, node_id: str | None) -> tuple[float, float]:
     # so the rounding below lands every member on the identical coordinate.
     # Substituted outright rather than shifted: adding a shift to the caller's
     # unrounded value could straddle a 4-decimal boundary the anchor does not.
-    anchor = site_position(node_id)
+    # The same for a caller that has the node where it no longer is.
+    sites = snapshot(node_id, (lat, lon))
+    anchor = site_position(node_id, sites, (lat, lon))
     if anchor is not None:
         lat, lon = anchor
 
-    east_km, north_km = public_offset_km(node_id)
+    east_km, north_km = public_offset_km(node_id, sites)
     fuzzed_lat, fuzzed_lon = offset_latlon(float(lat), float(lon), east_km, north_km)
     return (round(fuzzed_lat, _PUBLIC_DECIMALS), round(fuzzed_lon, _PUBLIC_DECIMALS))
 
@@ -275,6 +278,7 @@ def translate_polygon(
     vertices,
     node_id: str | None,
     anchor_lat: float | None = None,
+    anchor_lon: float | None = None,
 ):
     """Rigidly shift a [[lat, lon], …] polygon by the node's offset.
 
@@ -289,7 +293,8 @@ def translate_polygon(
     the node's true latitude so the apex lands on exactly the coordinate
     ``public_latlon`` publishes for the same node.  It defaults to the first
     vertex's latitude, which for the coverage polygons in this codebase is the
-    apex, i.e. the receiver.
+    apex, i.e. the receiver.  With ``anchor_lon`` too, the apex lands there also
+    when the vertices are from before the node moved.
 
     The result is not rounded: rounding each vertex independently would perturb
     them by different amounts and break rigidity, and the vertices arrive
@@ -309,21 +314,23 @@ def translate_polygon(
     if not _is_num(anchor_lat):
         return verts
 
-    dlat, dlon = _public_delta_deg(float(anchor_lat), node_id)
+    dlat, dlon = _public_delta_deg(float(anchor_lat), node_id, anchor_lon)
     return [[v[0] + dlat, v[1] + dlon] for v in verts]
 
 
-def _public_delta_deg(lat: float, node_id: str | None) -> tuple[float, float]:
+def _public_delta_deg(lat: float, node_id: str | None, lon: float | None = None) -> tuple[float, float]:
     """The whole (dlat, dlon) from a node's true frame to its public one.
 
     Two parts, applied together so every artefact of a node moves rigidly with
     its marker: the site's fuzz offset, and — for a node published from its
     anchor's position rather than its own — the shift from the node's own
     configured position to the anchor's.  A node published from its own
-    coordinates has a zero shift and gets the offset alone, as before.
+    coordinates has a zero shift and gets the offset alone, as before.  With
+    ``lon``, (lat, lon) is where the caller has the node.
     """
-    east_km, north_km = public_offset_km(node_id)
-    shift_lat, shift_lon = site_shift_deg(node_id)
+    sites = snapshot()
+    east_km, north_km = public_offset_km(node_id, sites)
+    shift_lat, shift_lon = site_shift_deg(node_id, sites, at=(lat, lon) if _is_num(lon) else None)
     return (
         shift_lat + north_km / KM_PER_DEG_LAT,
         shift_lon + east_km / km_per_deg_lon(lat),
@@ -412,14 +419,14 @@ def public_node_summary(node_id: str | None, summary):
         return summary
 
     out = summary
-    rx_lat = None
+    rx_lat = rx_lon = None
     area = out.get("detection_area")
     if isinstance(area, dict):
         area_out = {k: v for k, v in area.items() if k != "furthest_detections"}
         rx = area.get("rx")
         if isinstance(rx, dict):
-            rx_lat = rx.get("lat")
-            pub_lat, pub_lon = public_latlon(rx_lat, rx.get("lon"), node_id)
+            rx_lat, rx_lon = rx.get("lat"), rx.get("lon")
+            pub_lat, pub_lon = public_latlon(rx_lat, rx_lon, node_id)
             area_out["rx"] = {
                 **rx,
                 "lat": pub_lat,
@@ -434,7 +441,7 @@ def public_node_summary(node_id: str | None, summary):
             **out,
             "empirical_coverage": {
                 **coverage,
-                "polygon": translate_polygon(coverage["polygon"], node_id, anchor_lat=rx_lat),
+                "polygon": translate_polygon(coverage["polygon"], node_id, rx_lat, rx_lon),
             },
         }
     return out

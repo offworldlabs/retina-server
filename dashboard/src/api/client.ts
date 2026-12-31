@@ -3,6 +3,7 @@ import { UnauthorizedError, request as sharedRequest, type CurrentUser, type Req
 import type { AdsbResponse, AvailabilityResponse, DetectionsResponse, TracksResponse } from "../pages/map/replay/types";
 import { isPublicRoute } from "../utils/publicRoutes";
 import { signInNext } from "../utils/signInNext";
+import { forgetRequest } from "../utils/signInRequest";
 import { isAdminHost } from "../utils/surface";
 import type {
   AccountDeleted,
@@ -93,8 +94,11 @@ export function onSessionEnded(listener: () => void): () => void {
  *  sent under, so each one is sent under the count of its time. */
 let session = 0;
 
-/** Counts a session the document has just adopted, and returns its number. */
+/** Counts a session the document has just adopted, and returns its number.
+ *  Every sign-in in place comes through here, by code, link or claim, and each
+ *  is an end to waiting for a code. */
 export function adoptSession(): number {
+  forgetRequest();
   session += 1;
   return session;
 }
@@ -155,10 +159,17 @@ export const api = {
   // a malformed address (422) and for a deployment with no mail configured
   // (503) — the only two failures a page may repeat back. `next` is the page
   // the mailed link opens once redeemed; omitted, it opens the console's root.
-  requestMagicLink: (email, next: string | null = null) =>
+  // `request` is the handle the code in the mail has to come back with; a
+  // server that sends no codes answers without one. `held` is the handle of an
+  // earlier ask, whose code stays good until a newer one is out.
+  requestMagicLink: (
+    email,
+    next: string | null = null,
+    held: string | null = null
+  ): Promise<{ status: string; request?: string }> =>
     request("/api/auth/magic-link", {
       method: "POST",
-      body: JSON.stringify(next ? { email, next } : { email }),
+      body: JSON.stringify({ email, ...(next && { next }), ...(held && { request: held }) }),
     }),
   // Resolves {email} without spending the token; rejects 404 for unknown,
   // expired and already-redeemed alike.
@@ -169,6 +180,14 @@ export const api = {
     request("/api/auth/magic-link/consume", {
       method: "POST",
       body: JSON.stringify({ token }),
+    }),
+  // The same sign-in by the code in the mail, for the request that asked for
+  // it. A code turned down rejects 400 with {reason, message} as its detail:
+  // wrong_code, expired or too_many_tries.
+  consumeSignInCode: (handle: string, code: string): Promise<{ user: CurrentUser }> =>
+    request("/api/auth/magic-link/code", {
+      method: "POST",
+      body: JSON.stringify({ request: handle, code, client: "web" }),
     }),
 
   // The signed-in account. `me` reads it again for a page already open, as

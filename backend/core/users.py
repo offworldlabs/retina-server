@@ -135,7 +135,8 @@ class User(Base):
     # False once deactivated: no sign-in link is issued to the address, no link
     # of either kind is redeemed for it, and no session resolves to it.
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Read by nothing, so it grants nothing whatever it holds.
+    # Grants nothing whatever it holds. The review sign-in refuses an account
+    # that has it (services/review_sign_in.py).
     is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
     # Whether a link sent to the address has been redeemed. An account an
     # administrator made reads False until then.
@@ -202,6 +203,39 @@ class MagicLink(Base):
     created_at: Mapped[float] = mapped_column(Float)
     expires_at: Mapped[float] = mapped_column(Float)
     used_at: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+
+
+class SignInRequest(Base):
+    """One asking for a sign-in mail, and what the code in that mail is checked against.
+
+    Every request the sign-in route admits has a row, whatever became of its
+    mail, so a check of a code runs the same for every address. Asking again
+    with its handle keeps the row and the tries made at it, until they run out.
+
+    The client that asked holds the request's handle and sends it with the code.
+    The row is found by the SHA-256 of that handle, and `address_hash` and
+    `code_hash` are HMACs keyed by the handle itself, which is never stored
+    (core/sign_in_requests.py). So the row holds no address, and neither an
+    address nor a code can be tried against it by anyone without the handle.
+    """
+
+    __tablename__ = "sign_in_requests"
+
+    handle_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # The address as it was asked for, which is not where the mail went when an
+    # account has retired it.
+    address_hash: Mapped[str] = mapped_column(String(64))
+    # The link in the newest mail, as magic_links keys it, or null when none was
+    # minted. The code redeems that link, so each spends the other. Not a
+    # foreign key: a link's row is deleted when the link dies, and this one
+    # stays to count the tries.
+    link_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The code in that mail, or null with it.
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[float] = mapped_column(Float)
+    # Indexed for the sweep that comes with every new request.
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
 
 
 class UserSession(Base):
@@ -488,12 +522,28 @@ def _access_user_dict(email: str) -> dict:
     }
 
 
+# Every address Access has verified since this process started. No larger than
+# the Access group, since only a verified assertion adds to it.
+_access_addresses: set[str] = set()
+
+
+def is_access_address(email: str) -> bool:
+    """Whether Access has shown this process the address, as an administrator's.
+
+    False says only that it has not yet: there is no list of the group here.
+    """
+    return normalise_email(email) in _access_addresses
+
+
 async def _access_user_from_request(request: Request) -> dict | None:
     """The verified Access identity for this request, or None."""
     if not access_identity.is_configured():
         return None
     email = await access_identity.identity(request.headers.get(ACCESS_ASSERTION_HEADER))
-    return _access_user_dict(email) if email else None
+    if not email:
+        return None
+    _access_addresses.add(normalise_email(email))
+    return _access_user_dict(email)
 
 
 async def has_access_session(request: Request) -> bool:

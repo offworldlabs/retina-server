@@ -11,18 +11,25 @@ services.mail.deliver is replaced, so nothing leaves the process.
 """
 
 import asyncio
+import html
 import json
 import logging
+import os
 import re
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -30,8 +37,9 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
+import routes.admin as admin
 import routes.auth as _auth
-from core import users
+from core import sign_in_requests, users
 from core.auth import (
     _MAX_OUTSTANDING_MAGIC_LINKS,
     INTENT_SIGNIN,
@@ -177,21 +185,35 @@ def _token(message: mail.Message) -> str:
     return message.text.split("/auth/link/")[1].split()[0].split("?")[0]
 
 
+def _code(message: mail.Message) -> str:
+    return message.text.split("Or type this code where you asked to sign in:\n")[1].split("\n")[0]
+
+
 @pytest.fixture(autouse=True)
 def _clear_source_quota():
-    """The per-source window is module state shared by every test in the
+    """The per-source windows are module state shared by every test in the
     session, and TestClient presents the same client address to all of them."""
-    _auth._magic_link_requests.clear()
+    tables = (_auth._magic_link_requests, _auth._magic_link_ipv6_48s, _auth._code_checks, _auth._code_check_ipv6_48s)
+    for table in tables:
+        table.clear()
     yield
-    _auth._magic_link_requests.clear()
+    for table in tables:
+        table.clear()
 
 
 # ── Requesting a link ─────────────────────────────────────────────────────────
 
 
+def _unnamed(body: bytes) -> bytes:
+    """A 202's body with HANDLE for the request's own, which is new in every answer."""
+    handle = json.loads(body)["request"]
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", handle)
+    return body.replace(handle.encode(), b"HANDLE")
+
+
 def _answer(response) -> tuple:
-    """Everything a caller can read off a response, byte for byte."""
-    return response.status_code, response.headers.raw, response.content
+    """Everything a caller can read off a 202, byte for byte but for its handle."""
+    return response.status_code, response.headers.raw, _unnamed(response.content)
 
 
 async def _post_as_a_server_would(application, payload: dict, events: list[str]) -> tuple[int, bytes]:
@@ -262,15 +284,23 @@ class TestRequestMagicLink:
         client.post("/api/auth/magic-link", json={"email": "owner@example.com"})
         (message,) = sent.delivered()
         link = f"https://app.retina.fm/auth/link/{_token(message)}"
+        code = _code(message)
+        assert re.fullmatch(r"[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}", code)
         assert message.subject == "Sign in to RETINA"
         assert message.text == (
             "A request has been made to sign in to RETINA with this email address.\n\n"
             "Click this link to log in:\n"
             f"{link}\n\n"
-            "The link works once and expires in 15 minutes.\n\n"
+            "Or type this code where you asked to sign in:\n"
+            f"{code}\n\n"
+            "The link and the code work once and expire in 15 minutes.\n\n"
+            "Nobody from RETINA will ask you for this code. "
             "If this wasn't you, you may safely ignore this email."
         )
-        assert message.html == mail_templates.sign_in(link).html
+        assert message.html.count(code) == message.html.count(f">{code}</td>") == 1
+        asked, _, typing, expiry, ignoring = message.text.split("\n\n")
+        for sentence in (asked, typing.split("\n")[0], expiry, ignoring):
+            assert f">{html.escape(sentence)}</p>" in message.html
 
     def test_the_mail_goes_through_the_outbox_and_is_sent_once(self, client, sent):
         """One row, sent once by the lifespan's worker, both parts carrying the
@@ -281,7 +311,7 @@ class TestRequestMagicLink:
         (message,) = sent.delivered()
         token = _token(message)
         link = f"https://app.retina.fm/auth/link/{token}?next=/settings"
-        rendered = mail_templates.sign_in(link)
+        rendered = mail_templates.sign_in(link, _code(message))
         assert message == mail.Message(
             to="owner@example.com", subject=rendered.subject, text=rendered.text, html=rendered.html
         )
@@ -356,7 +386,7 @@ class TestRequestMagicLink:
         client.post("/api/auth/magic-link/consume", json={"token": "x"})
         second = client.post("/api/auth/magic-link", json={"email": "nobody@example.com"})
         assert first.status_code == second.status_code == 202
-        assert first.json() == second.json()
+        assert _answer(first) == _answer(second)
 
     async def test_every_caller_gets_the_same_bytes(self, client, sent):
         """An address nobody has seen, one with an account, one holding every
@@ -379,7 +409,8 @@ class TestRequestMagicLink:
         assert sent.queued() == 2 + fillers
 
         assert answers["unknown"].status_code == 202
-        assert answers["unknown"].json() == {"status": "accepted"}
+        assert _unnamed(answers["unknown"].content) == b'{"status":"accepted","request":"HANDLE"}'
+        assert len({answer.json()["request"] for answer in answers.values()}) == len(answers)
         for name, answer in answers.items():
             assert _answer(answer) == _answer(answers["unknown"]), name
         assert sorted(message.to for message in sent.delivered()) == sorted(
@@ -524,7 +555,7 @@ class TestTheAnswerGoesFirst:
 
         status, body = await _post_as_a_server_would(app, {"email": address}, events)
 
-        assert (status, body) == (202, b'{"status":"accepted"}')
+        assert (status, _unnamed(body)) == (202, b'{"status":"accepted","request":"HANDLE"}')
         assert events == ["answered", "minting"]
         # Done all the same by the time the call returns, which is what a
         # server's graceful shutdown waits for. Whether a deactivated account
@@ -568,11 +599,28 @@ class TestTheAnswerGoesFirst:
 
         status, body = await _post_as_a_server_would(passing_on_later, {"email": "owner@example.com"}, events)
 
-        assert (status, body) == (202, b'{"status":"accepted"}')
+        assert (status, _unnamed(body)) == (202, b'{"status":"accepted","request":"HANDLE"}')
         assert events == ["answered", "minting"]
         (token,) = minted
         assert token is not None
         assert sent.queued() == 1
+
+    async def test_the_answer_waits_for_no_other_writer(self, client, sent):
+        """The database takes one writer at a time, and an answer that waited its
+        turn would take as long as whatever else is being written."""
+        events: list[str] = []
+        with closing(sqlite3.connect(_DB)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            asking = asyncio.create_task(_post_as_a_server_would(app, {"email": "owner@example.com"}, events))
+            # Two seconds, less than the five after which a statement gives up on the lock.
+            for _ in range(200):
+                if not events:
+                    await asyncio.sleep(0.01)
+            meanwhile = list(events)
+        _, body = await asking
+        assert meanwhile == ["answered"]
+        (message,) = sent.delivered()
+        assert _type(client, json.loads(body)["request"], _code(message)).status_code == 200
 
     @pytest.mark.parametrize("failing", ["mint", "queue"])
     async def test_a_failure_after_the_answer_is_logged_and_kept_from_the_server(
@@ -604,7 +652,7 @@ class TestTheAnswerGoesFirst:
 
         status, body = await _post_as_a_server_would(application, {"email": "someone@example.com"}, [])
 
-        assert (status, body) == (202, b'{"status":"accepted"}')
+        assert (status, _unnamed(body)) == (202, b'{"status":"accepted","request":"HANDLE"}')
         errors = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
         assert errors == [
             "Could not issue a sign-in link (OperationalError)"
@@ -686,7 +734,7 @@ class TestSignInDestination:
         with_next = client.post("/api/auth/magic-link", json={"email": "owner@example.com", "next": "/settings"})
         without = client.post("/api/auth/magic-link", json={"email": "someone@example.com"})
         assert with_next.status_code == without.status_code == 202
-        assert with_next.json() == without.json()
+        assert _answer(with_next) == _answer(without)
 
 
 class TestSourceQuota:
@@ -796,6 +844,19 @@ class TestSourceDerivation:
             assert not self._mailed(caller, sent)
         with _peer(router_app, other) as caller:
             assert self._mailed(caller, sent)
+
+    def test_one_ipv6_48_has_eight_quotas_and_leaves_room_for_other_networks(self, router_app, sent, monkeypatch):
+        monkeypatch.setattr(_auth, "_MAX_MAGIC_LINK_REQUESTS_PER_SOURCE", 1)
+        monkeypatch.setattr(_auth, "_MAX_MAGIC_LINK_SOURCES", 9)
+
+        def mailed(address: str) -> bool:
+            with _peer(router_app, address) as caller:
+                return self._mailed(caller, sent)
+
+        # The second request of one /64 is its own to be refused, and costs the /48 nothing.
+        assert [mailed("2001:db8:1:1::1"), mailed("2001:db8:1:1::2")] == [True, False]
+        assert [mailed(f"2001:db8:1:{n}::1") for n in range(2, 12)] == [True] * 7 + [False] * 3
+        assert mailed("203.0.113.1")
 
 
 # ── Previewing a link ─────────────────────────────────────────────────────────
@@ -952,6 +1013,299 @@ class TestConsumeMagicLink:
         token = await create_magic_link("owner@example.com")
         assert client.get(f"/api/auth/magic-link/consume?token={token}").status_code in (404, 405)
         assert client.post("/api/auth/magic-link/consume", json={"token": token}).status_code == 200
+
+
+# ── Signing in with the code ──────────────────────────────────────────────────
+
+
+_WRONG = (400, {"reason": "wrong_code", "message": "That code is not right. Check the newest mail and try again."})
+_EXPIRED = (400, {"reason": "expired", "message": "That code has expired or was already used. Ask for a new mail."})
+_TOO_MANY = (400, {"reason": "too_many_tries", "message": "Too many tries. Ask for a new mail."})
+_WAIT = (429, {"reason": "throttled", "message": "Too many attempts from this network. Wait a minute, then try again."})
+
+
+def _asked(client, sent, **again) -> tuple[str, mail.Message]:
+    """A request's handle, and the newest mail there is."""
+    r = client.post("/api/auth/magic-link", json={"email": "owner@example.com", **again})
+    return r.json()["request"], sent.delivered()[-1]
+
+
+def _type(caller, handle: str, code: str, **extra):
+    return caller.post("/api/auth/magic-link/code", json={"request": handle, "code": code, **extra})
+
+
+def _refusal(response) -> tuple:
+    return response.status_code, response.json().get("detail")
+
+
+def _elsewhere() -> TestClient:
+    """A caller on another network, whose own checks are all still to come."""
+    return TestClient(app, client=("192.0.2.9", 50000), raise_server_exceptions=False)
+
+
+class TestSignInWithCode:
+    def test_the_code_signs_the_console_in_once_however_it_is_typed(self, client, sent):
+        handle, message = _asked(client, sent)
+        typed = _code(message).lower().replace("-", " ")
+        r = _type(client, handle, typed)
+        assert (r.status_code, set(r.json()), "auth_token" in r.cookies) == (200, {"user"}, True)
+        assert r.json()["user"]["email"] == "owner@example.com"
+        assert _refusal(_type(client, handle, typed)) == _EXPIRED
+
+    def test_the_app_is_handed_its_session_token_and_no_cookie(self, client, sent):
+        handle, message = _asked(client, sent)
+        r = _type(client, handle, _code(message).lower().replace("-", " "), client="app")
+        assert (r.status_code, set(r.json()), r.headers.get_list("set-cookie")) == (200, {"user", "session_token"}, [])
+        assert r.json()["user"]["email"] == "owner@example.com"
+
+    def test_a_wrong_code_is_refused_and_the_right_one_still_works(self, client, sent):
+        handle, message = _asked(client, sent)
+        assert _refusal(_type(client, handle, "BBBB-BBBB")) == _WRONG
+        assert _type(client, handle, _code(message)).status_code == 200
+
+    def test_a_request_older_than_fifteen_minutes_has_expired(self, client, sent, monkeypatch):
+        handle, message = _asked(client, sent)
+        monkeypatch.setattr(time, "time", lambda now=time.time(): now + 15 * 60 + 1)
+        assert _refusal(_type(client, handle, "BBBB-BBBB")) == _EXPIRED
+        assert _refusal(_type(client, handle, _code(message))) == _EXPIRED
+
+    def test_the_link_and_the_code_of_a_mail_spend_each_other(self, client, sent):
+        handle, message = _asked(client, sent)
+        assert client.post("/api/auth/magic-link/consume", json={"token": _token(message)}).status_code == 200
+        assert _refusal(_type(client, handle, _code(message))) == _EXPIRED
+        handle, message = _asked(client, sent)
+        assert _type(client, handle, _code(message)).status_code == 200
+        spent = client.post("/api/auth/magic-link/consume", json={"token": _token(message)})
+        assert (spent.status_code, spent.json()) == (400, {"detail": "That sign-in link is no longer valid"})
+
+    def test_five_wrong_tries_end_a_code_and_a_new_mail_brings_another(self, client, sent):
+        handle, _ = _asked(client, sent)
+        tries = [_type(client, handle, "BBBB-BBBB") for _ in range(3)]
+        # Asking again gives none of them back.
+        handle, message = _asked(client, sent, request=handle)
+        tries += [_type(client, handle, "BBBB-BBBB") for _ in range(2)]
+        assert [_refusal(tried) for tried in tries] == [_WRONG] * 4 + [_TOO_MANY]
+        assert _refusal(_type(_elsewhere(), handle, _code(message))) == _TOO_MANY
+        # Used up, it starts over without that code, also when no mail follows.
+        with patch.object(_auth, "create_magic_link_in", return_value=None):
+            _asked(client, sent, request=handle)
+        assert _refusal(_type(_elsewhere(), handle, _code(message))) == _WRONG
+        handle, newer = _asked(client, sent, request=handle)
+        assert _refusal(_type(_elsewhere(), handle, _code(message))) == _WRONG
+        assert _type(_elsewhere(), handle, _code(newer)).status_code == 200
+
+    @pytest.mark.parametrize("limit", ["address", "network"])
+    def test_asking_again_past_a_limit_leaves_the_newest_code_good(self, client, sent, limit):
+        handle = None
+        for _ in range(6):
+            if limit == "address":
+                _auth._magic_link_requests.clear()
+            handle, message = _asked(client, sent, request=handle)
+        assert len(sent.delivered()) == 5
+        assert _type(client, handle, _code(message)).status_code == 200
+
+    def test_tries_at_somebody_elses_request_leave_the_owners_alone(self, client, sent):
+        handle, message = _asked(client, sent)
+        theirs, _ = _asked(client, sent)
+        assert [_type(client, theirs, "BBBB-BBBB").status_code for _ in range(5)] == [400] * 5
+        assert _type(_elsewhere(), handle, _code(message)).status_code == 200
+
+    async def test_a_deactivated_and_a_capped_address_read_as_any_other(self, client, sent):
+        read = {}
+        for kind in ("fresh", "capped", "deactivated"):
+            await TestTheAnswerGoesFirst._make(kind, f"{kind}@example.com")
+            # Not one of ours, so the first answer carries a new one, which the next two asks send.
+            handle, answers, refused = "a-handle", [], []
+            for tries in (3, 2, 1):
+                _auth._magic_link_requests.clear()
+                _auth._code_checks.clear()
+                asking = {"email": f"{kind}@example.com", "request": handle}
+                answers.append(client.post("/api/auth/magic-link", json=asking))
+                handle = answers[-1].json()["request"]
+                refused += [_type(client, handle, "BBBB-BBBB") for _ in range(tries)]
+            read[kind] = [_answer(a) for a in answers], [(_refusal(r), r.headers.raw, r.content) for r in refused]
+        assert [message.to for message in sent.delivered()] == ["fresh@example.com"] * 3
+        assert read["deactivated"] == read["capped"] == read["fresh"]
+        assert [_refusal(r) for r in refused] == [_WRONG] * 4 + [_TOO_MANY, _WRONG]
+
+    def test_one_ipv6_48_has_eight_times_the_checks_of_one_source(self, client, monkeypatch):
+        monkeypatch.setattr(_auth, "_MAX_MAGIC_LINK_REQUESTS_PER_SOURCE", 1)
+
+        def check(address: str) -> int:
+            return _type(TestClient(app, client=(address, 50000)), "a-handle", "BBBB-BBBB").status_code
+
+        assert [check(f"2001:db8:1:{n}::1") for n in range(1, 11)] == [400] * 8 + [429] * 2
+        assert check("203.0.113.1") == 400
+
+    def test_the_sixth_check_in_a_minute_from_one_source_waits_and_costs_no_try(self, client, sent):
+        handle, message = _asked(client, sent)
+        other, _ = _asked(client, sent)
+        for asked in (handle, handle, handle, handle, other):
+            assert _refusal(_type(client, asked, "BBBB-BBBB")) == _WRONG
+        sixth = _type(client, handle, "BBBB-BBBB")
+        assert (_refusal(sixth), sixth.headers.get("Retry-After")) == (_WAIT, "60")
+        # The fifth try, and the last the request allows.
+        assert _type(_elsewhere(), handle, _code(message)).status_code == 200
+
+    async def test_two_right_codes_at_once_open_one_session(self, client, sent):
+        handle, message = _asked(client, sent)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://app.retina.fm") as http:
+            answers = await asyncio.gather(*(_type(http, handle, _code(message)) for _ in range(2)))
+        won, lost = sorted(answers, key=lambda answer: answer.status_code)
+        assert (won.status_code, _refusal(lost)) == (200, _EXPIRED)
+        assert len(_rows("user_sessions")) == 1
+
+    def test_a_malformed_body_is_refused_without_repeating_it(self, client):
+        for body, fault, says in (
+            ({"request": "a-handle"}, "missing", "Field required"),
+            ({"request": "a-handle", "code": 12345678}, "string_type", "Input should be a valid string"),
+        ):
+            r = client.post("/api/auth/magic-link/code", json=body)
+            assert (r.status_code, r.json()["detail"]) == (422, [{"type": fault, "loc": ["body", "code"], "msg": says}])
+
+    def test_nothing_that_signs_in_reaches_the_log(self, client, sent, caplog):
+        caplog.set_level(logging.INFO)
+        for ours in ("core", "routes", "services"):
+            caplog.set_level(logging.DEBUG, logger=ours)
+        handle, message = _asked(client, sent)
+        code = _code(message)
+        (request,), (link,) = _rows("sign_in_requests"), _rows("magic_links")
+        assert [_type(client, handle, typed).status_code for typed in ("BBBB-BBBB", code, code)] == [400, 200, 400]
+        hashes = [request["handle_hash"], request["address_hash"], request["code_hash"], link["token_hash"]]
+        for secret in ("BBBB-BBBB", code, code.replace("-", ""), handle, _token(message), *hashes):
+            assert secret not in caplog.text
+
+
+# ── Signing in with the review account's fixed code ───────────────────────────
+
+
+REVIEW = "review@example.com"
+
+
+def _review_code(address: str) -> subprocess.CompletedProcess:
+    """The command, run with nothing in its environment."""
+    return subprocess.run(
+        [sys.executable, "-m", "scripts.review_code", address],
+        cwd=Path(__file__).resolve().parents[1],
+        env={},
+        capture_output=True,
+        text=True,
+    )
+
+
+class TestReviewSignIn:
+    @pytest.fixture(autouse=True)
+    def _alone(self, monkeypatch):
+        """No setting of the machine's own, and no event or administrator from another test."""
+        monkeypatch.delenv("REVIEW_SIGNIN_EMAIL", raising=False)
+        monkeypatch.delenv("REVIEW_SIGNIN_CODE_HASH", raising=False)
+        monkeypatch.setattr(admin, "_events", deque(maxlen=50))
+        monkeypatch.setattr(users, "_access_addresses", set())
+
+    @pytest.fixture()
+    def printed(self) -> dict[str, str]:
+        """What the command prints for the review address: its code, and the lines by name."""
+        out = _review_code(REVIEW).stdout
+        (code,) = re.findall(r"^[B-Z]{4}-[B-Z]{4}-[B-Z]{4}-[B-Z]{4}$", out, re.MULTILINE)
+        return {"code": code, **dict(re.findall(r"^(REVIEW_\w+)=(\S+)$", out, re.MULTILINE))}
+
+    @pytest.fixture()
+    def code(self, printed, monkeypatch) -> str:
+        """The code, with the lines printed beside it put where the server reads them."""
+        monkeypatch.setenv("REVIEW_SIGNIN_EMAIL", printed["REVIEW_SIGNIN_EMAIL"])
+        monkeypatch.setenv("REVIEW_SIGNIN_CODE_HASH", printed["REVIEW_SIGNIN_CODE_HASH"])
+        return printed["code"]
+
+    async def _ask(self, address: str = REVIEW) -> str:
+        handle = sign_in_requests.new_handle()
+        async with users.async_session_maker.begin() as session:
+            await sign_in_requests.record(session, handle, address, now=time.time())
+        return handle
+
+    async def test_it_is_off_until_it_is_set_up(self, printed):
+        assert _refusal(_type(TestClient(app), await self._ask(), printed["code"])) == _WRONG
+
+    async def test_the_printed_code_signs_in_again_for_each_request_of_its_address(self, code):
+        first = await self._ask()
+        web = _type(TestClient(app), first, code)
+        phone = _type(TestClient(app), await self._ask(), code.lower(), client="app")
+
+        assert (web.status_code, phone.status_code) == (200, 200)
+        assert "auth_token" in web.cookies and phone.json()["session_token"]
+        account = web.json()["user"]
+        assert (account["email"], phone.json()["user"]["id"]) == (REVIEW, account["id"])
+        assert [(e["category"], e["message"], e["severity"], e["meta"]) for e in admin._events] == [
+            ("user", f"Review sign-in to account {account['id']}", "info", {"user_id": account["id"], "client": client})
+            for client in ("app", "web")
+        ]
+        assert _refusal(_type(TestClient(app), first, code)) == _EXPIRED
+        assert _refusal(_type(TestClient(app), await self._ask("ada@example.com"), code)) == _WRONG
+
+    @pytest.mark.parametrize(
+        ("whose", "why"),
+        [
+            ("flagged", "the account is flagged as an administrator's."),
+            ("access", "Cloudflare Access knows the address as an administrator's."),
+            ("retired", "the address is one another account used before."),
+            ("deactivated", "the account is deactivated."),
+        ],
+    )
+    async def test_it_opens_no_account_but_the_review_accounts_own(self, code, whose, why, monkeypatch, caplog):
+        if whose == "access":
+            verified = SimpleNamespace(
+                is_configured=lambda: True, identity=AsyncMock(return_value="Review@Example.com")
+            )
+            monkeypatch.setattr(users, "access_identity", verified)
+            assert TestClient(app).get("/api/auth/me").json()["role"] == "admin"
+        else:
+            address = "ada@example.com" if whose == "retired" else REVIEW
+            account = users.User(email=address, is_superuser=whose == "flagged", is_active=whose != "deactivated")
+            async with users.async_session_maker() as session:
+                session.add(account)
+                await session.flush()
+                if whose == "retired":
+                    session.add(
+                        users.RetiredAddress(email=REVIEW, user_id=str(account.id), retired_at=datetime.now(UTC))
+                    )
+                await session.commit()
+
+        assert _refusal(_type(TestClient(app), await self._ask(), code)) == _WRONG
+        assert f"Refusing a review sign-in: {why}" in caplog.messages
+
+    @pytest.mark.parametrize(
+        ("pasted", "why"),
+        [
+            ("weak", "is weak: its salt is shorter than what scripts.review_code uses."),
+            ("the code", "is not a line printed by scripts.review_code."),
+        ],
+    )
+    async def test_a_wrong_setting_leaves_it_off_and_the_server_starts(self, code, pasted, why, monkeypatch, caplog):
+        caplog.set_level(logging.INFO)
+        scheme, salt, made = os.environ["REVIEW_SIGNIN_CODE_HASH"].split(":")
+        # Twenty characters of base64 are 15 bytes.
+        wrong = f"{scheme}:{salt[:20]}:{made}" if pasted == "weak" else code
+        monkeypatch.setenv("REVIEW_SIGNIN_CODE_HASH", wrong)
+
+        with TestClient(app) as started:
+            assert started.get("/api/health").status_code == 200
+
+        assert f"Review sign-in is off: REVIEW_SIGNIN_CODE_HASH {why}" in caplog.messages
+        assert not [value for value in (REVIEW, code, salt[:20], made) if value in caplog.text]
+        assert _refusal(_type(TestClient(app), await self._ask(), code)) == _WRONG
+
+    async def test_checking_a_code_costs_next_to_nothing(self, code):
+        """In this process's own time, which a busy machine does not stretch."""
+        handle = sign_in_requests.new_handle()
+        asked_for = sign_in_requests.address_hash(handle, REVIEW)
+        before = time.process_time()
+        for _ in range(300):
+            assert await _auth.review_sign_in.account_for(handle, "BBBB-BBBB-BBBB-BBBB", asked_for) is None
+        assert time.process_time() - before < 1
+
+    def test_the_command_refuses_an_address_without_review_in_it(self):
+        ran = _review_code("someone@example.com")
+        assert (ran.returncode, ran.stdout) == (1, "")
+        assert ran.stderr == 'REVIEW_SIGNIN_EMAIL has no "review" before the @.\n'
 
 
 # ── Visits ────────────────────────────────────────────────────────────────────

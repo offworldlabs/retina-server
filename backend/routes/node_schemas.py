@@ -161,7 +161,10 @@ class PublicationChoice(_RequestModel):
     membership lists they carry.
 
     `choice` is required, with no default: a node must send an explicit value.
-    It stands until the node registers again, which replaces it.
+    It stands until the node registers again, which replaces it. Once an owner
+    has chosen on the website, that choice stands instead, and what the node
+    sends is not applied. A website choice of `public` ends when the node is
+    released or given another owner, and the next registration decides again.
     """
 
     version: str = Field(max_length=32)
