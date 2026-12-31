@@ -64,7 +64,7 @@ check() {
     # with a dash is read as an option otherwise, and grep then exits non-zero
     # having matched nothing, which is indistinguishable here from a body that
     # genuinely lacks it.
-    if echo "$BODY" | grep -qF -e "$expected"; then
+    if grep -qF -e "$expected" <<<"$BODY"; then
         echo "OK"
         PASS=$((PASS+1))
     else
@@ -166,7 +166,7 @@ check_header() {
     printf "  %-40s " "$name"
     HEADERS=$($CURL -o /dev/null -D - "$url" 2>/dev/null) || { echo "FAIL (connection error)"; FAIL=$((FAIL+1)); return; }
 
-    if echo "$HEADERS" | tr 'A-Z' 'a-z' | grep -q "^${header}:"; then
+    if grep -q "^${header}:" < <(tr 'A-Z' 'a-z' <<<"$HEADERS"); then
         echo "OK"
         PASS=$((PASS+1))
     else
@@ -181,7 +181,7 @@ check_header_value() {
     printf "  %-40s " "$name"
     HEADERS=$($CURL -o /dev/null -D - "$url" 2>/dev/null) || { echo "FAIL (connection error)"; FAIL=$((FAIL+1)); return; }
 
-    if echo "$HEADERS" | tr 'A-Z' 'a-z' | grep "^${header}:" | grep -qF -e "$value"; then
+    if grep -qF -e "$value" < <(tr 'A-Z' 'a-z' <<<"$HEADERS" | grep "^${header}:"); then
         echo "OK"
         PASS=$((PASS+1))
     else
@@ -276,7 +276,7 @@ check_rate_limit() {
     local codes summary
     codes=$(seq 1 "$tries" | xargs -P "$tries" -I{} $CURL -X "$method" -o /dev/null -w '%{http_code}\n' "$url" 2>/dev/null || true)
 
-    if printf '%s\n' "$codes" | grep -q '^429$'; then
+    if grep -q '^429$' <<<"$codes"; then
         echo "OK (429 after burst)"
         PASS=$((PASS+1))
     else

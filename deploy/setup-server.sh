@@ -44,8 +44,8 @@ APP_DIR="${APP_DIR:-/opt/retina-server}"
 # (or :), where a value that is blank, "" or '' once compose trims it is no key.
 # Section 4 checks again, for a file that appears while this script runs.
 if [ -f "${APP_DIR}/backend/.env" ] &&
-    ! grep -E '^[[:space:]]*(export[[:blank:]]+)?RADAR_API_KEY[[:space:]]*[=:]' "${APP_DIR}/backend/.env" 2>/dev/null | tail -1 |
-        grep -qE "^[^=:]*[=:][[:space:]]*([^[:space:]\"']|\"[^\"]|'[^'])"; then
+    ! grep -qE "^[^=:]*[=:][[:space:]]*([^[:space:]\"']|\"[^\"]|'[^'])" \
+        < <(grep -E '^[[:space:]]*(export[[:blank:]]+)?RADAR_API_KEY[[:space:]]*[=:]' "${APP_DIR}/backend/.env" 2>/dev/null | tail -1); then
     echo "  ✗ ${APP_DIR}/backend/.env is kept as it is but has no effective" >&2
     echo "    RADAR_API_KEY, and without one the server refuses to boot. Set it in" >&2
     echo "    that file to the key this box's senders use (the fleet reads it there;" >&2
@@ -331,8 +331,8 @@ if [ -f backend/.env ]; then
     # RADAR_API_KEY above, which need not be the key this box's senders hold.
     # The same rule as at the top, which already refused a file that was here
     # when this script started.
-    if ! grep -E '^[[:space:]]*(export[[:blank:]]+)?RADAR_API_KEY[[:space:]]*[=:]' backend/.env 2>/dev/null | tail -1 |
-        grep -qE "^[^=:]*[=:][[:space:]]*([^[:space:]\"']|\"[^\"]|'[^'])"; then
+    if ! grep -qE "^[^=:]*[=:][[:space:]]*([^[:space:]\"']|\"[^\"]|'[^'])" \
+        < <(grep -E '^[[:space:]]*(export[[:blank:]]+)?RADAR_API_KEY[[:space:]]*[=:]' backend/.env 2>/dev/null | tail -1); then
         echo "  ✗ ${APP_DIR}/backend/.env is kept as it is but has no effective" >&2
         echo "    RADAR_API_KEY, and without one the server refuses to boot. Set it in" >&2
         echo "    that file to the key this box's senders use (the fleet reads it there;" >&2

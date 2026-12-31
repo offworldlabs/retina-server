@@ -97,7 +97,7 @@ assert_tower_contract() {
         return 1
     done
 
-    if ! printf '%s' "$body" | grep -qF "$TOWER_CONTRACT_ECHO"; then
+    if ! grep -qF "$TOWER_CONTRACT_ECHO" <<<"$body"; then
         # Both causes look identical from here, so name them both.
         echo "${endpoint} answered 200 without ${TOWER_CONTRACT_ECHO}. Either \`frequencies\`"
         echo "is not implemented there yet (ClickUp 86capx9mv scope item 2), or it is"
@@ -165,7 +165,7 @@ _assert_json_keys() {
     done
 
     for key in "$@"; do
-        if ! printf '%s' "$body" | grep -qF "$key"; then
+        if ! grep -qF "$key" <<<"$body"; then
             echo "${label}: answered 200 without ${key}. Callers read that key; see"
             echo "deploy/tower-contract.sh. First 300 bytes of the response:"
             printf '    %s\n' "$(printf '%s' "$body" | head -c 300)"
@@ -234,7 +234,7 @@ assert_elevation_contract() {
         return 1
     done
 
-    if ! printf '%s' "$body" | grep -qF "$TOWER_CONTRACT_ELEVATION_KEY"; then
+    if ! grep -qF "$TOWER_CONTRACT_ELEVATION_KEY" <<<"$body"; then
         echo "elevation: answered 200 without ${TOWER_CONTRACT_ELEVATION_KEY}. Callers read"
         echo "that key; see deploy/tower-contract.sh. First 300 bytes of the response:"
         printf '    %s\n' "$(printf '%s' "$body" | head -c 300)"
