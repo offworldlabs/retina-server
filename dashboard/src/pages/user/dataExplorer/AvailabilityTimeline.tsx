@@ -22,9 +22,9 @@ import {
 } from "./timeline";
 import type { ExplorerFilters } from "./urlState";
 
-// Its own chunk, which the rest of the page does not wait for. Vite's CommonJS
-// interop hands back the component; Node's, under vitest, hands back
-// `module.exports`, whose `default` is the component.
+// Its own chunk, which the rest of the page does not wait for. CommonJS interop
+// hands back the vendored file's `module.exports`, whose `default` is the
+// component; the vitest stub's default is the component itself.
 const EDSCTimeline = lazy(() =>
   import("@edsc/timeline").then((m) => {
     const exported = m.default as unknown as { default?: typeof m.default };

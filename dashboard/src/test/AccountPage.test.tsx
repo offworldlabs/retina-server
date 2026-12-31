@@ -12,6 +12,7 @@ import { ThemeProvider } from "../context/ThemeContext";
 import AccountPage from "../pages/user/AccountPage";
 import { consoleRoutes } from "../routes";
 import type { AccountSession } from "../types";
+import { ROUTER_PROPS } from "../utils/routerProps";
 import { stubMatchMedia } from "./matchMedia";
 
 /**
@@ -95,7 +96,7 @@ function Where() {
 
 function renderAccount() {
   return render(
-    <MemoryRouter initialEntries={["/overview", "/account"]} initialIndex={1}>
+    <MemoryRouter initialEntries={["/overview", "/account"]} initialIndex={1} {...ROUTER_PROPS}>
       <ThemeProvider>
         <AuthProvider>
           <Routes>

@@ -14,9 +14,9 @@ import type { AvailabilityHour } from "./replay/types";
 import { ARCHIVE_LAG_MS } from "./replay/useArchiveReplay";
 import type { TrackAvailability } from "./replay/useTrackAvailability";
 
-// Its own chunk, as in the Data Explorer. Vite's CommonJS interop hands back
-// the component; Node's, under vitest, hands back `module.exports`, whose
-// `default` is the component.
+// Its own chunk, as in the Data Explorer. CommonJS interop hands back the
+// vendored file's `module.exports`, whose `default` is the component; the
+// vitest stub's default is the component itself.
 const EDSCTimeline = lazy(() =>
   import("@edsc/timeline").then((m) => {
     const exported = m.default as unknown as { default?: typeof m.default };

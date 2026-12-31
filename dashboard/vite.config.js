@@ -2,8 +2,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Vendored CommonJS (see vendor/edsc-timeline/NOTICE.md). Vite converts CommonJS
-// only inside node_modules unless told otherwise, in dev and build separately.
+// Vendored CommonJS (see vendor/edsc-timeline/NOTICE.md). The build converts it
+// wherever it lies, but the dev server only inside node_modules unless told to.
 const EDSC_TIMELINE = fileURLToPath(new URL("./vendor/edsc-timeline/index.js", import.meta.url));
 
 export default defineConfig({
@@ -26,16 +26,20 @@ export default defineConfig({
     },
   },
   build: {
-    commonjsOptions: {
-      include: [/node_modules/, /vendor\/edsc-timeline\//],
-    },
-    rollupOptions: {
+    // Vite 5's default, kept so that the same browsers can still run the console.
+    target: ["es2020", "edge88", "firefox78", "chrome87", "safari14"],
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          "vendor-react": ["react", "react-dom", "react-router-dom"],
-          "vendor-charts": ["recharts"],
-          "vendor-leaflet": ["leaflet"],
-          "vendor-timeline": ["@edsc/timeline"],
+        // A group takes its modules' dependencies too, and an earlier group
+        // takes them first, so React stays out of the chart chunk. Scripts
+        // only: leaflet.css stays with the page that imports it.
+        codeSplitting: {
+          groups: [
+            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom)[\\/].*\.[cm]?js$/ },
+            { name: "vendor-charts", test: /node_modules[\\/]recharts[\\/].*\.[cm]?js$/ },
+            { name: "vendor-leaflet", test: /node_modules[\\/]leaflet[\\/].*\.[cm]?js$/ },
+            { name: "vendor-timeline", test: /vendor[\\/]edsc-timeline[\\/].*\.[cm]?js$/ },
+          ],
         },
       },
     },

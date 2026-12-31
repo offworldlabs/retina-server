@@ -6,6 +6,7 @@ import Header from "../components/Header";
 import RequireAuth from "../components/RequireAuth";
 import { AuthProvider } from "../context/AuthContext";
 import { ThemeProvider } from "../context/ThemeContext";
+import { ROUTER_PROPS } from "../utils/routerProps";
 import { stubMatchMedia } from "./matchMedia";
 
 /**
@@ -44,7 +45,7 @@ function SignInCard() {
 
 function renderConsole(entry: string, isAdmin = false) {
   return render(
-    <MemoryRouter initialEntries={[entry]}>
+    <MemoryRouter initialEntries={[entry]} {...ROUTER_PROPS}>
       <ThemeProvider>
         <AuthProvider>
           <Routes>

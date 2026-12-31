@@ -5,6 +5,7 @@ import App from "./App";
 import { AuthProvider } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import ErrorBoundary from "./components/ErrorBoundary";
+import { ROUTER_PROPS } from "./utils/routerProps";
 import { reloadOnStaleChunk } from "./utils/staleChunk";
 import "@retina/shared/css/tokens.css";
 import "@retina/shared/css/ui.css";
@@ -42,7 +43,7 @@ new MutationObserver(syncThemeColor).observe(document.documentElement, {
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <ThemeProvider>
-      <BrowserRouter>
+      <BrowserRouter {...ROUTER_PROPS}>
         <ErrorBoundary>
           <AuthProvider>
             <App />
