@@ -71,6 +71,7 @@ const share = (value: number | null): number | null => (value === null ? null : 
 export const LIVE_FIGURES: readonly LiveFigure[] = [
   { key: "availability24h", label: "% Online (24 h)", value: (r) => share(r.availability24h) },
   { key: "availability7d", label: "% Online (7 d)", value: (r) => share(r.availability7d) },
+  { key: "radioShare24h", label: "Radio data processed (%)", value: (r) => share(r.radioShare24h) },
   { key: "daysSinceFirstOnline", label: "Days Since First Online", value: (r) => r.daysSinceFirstOnline },
   { key: "tracksPerDay", label: "Tracks / Day (avg)", value: (r) => r.tracksPerDay },
   { key: "detectionsPerDay", label: "Detections / Day (avg)", value: (r) => r.detectionsPerDay },

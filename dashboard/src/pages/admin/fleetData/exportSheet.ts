@@ -65,6 +65,7 @@ const COLUMNS: readonly ExportColumn[] = [
   ["Connectivity", "Last Seen (UTC)", (r) => moment(r.lastSeen)],
   ["Connectivity", "% Online (24 h)", (r) => percent(r.availability24h)],
   ["Connectivity", "% Online (7 d)", (r) => percent(r.availability7d)],
+  ["Connectivity", "Radio data processed (%)", (r) => percent(r.radioShare24h)],
   ["Connectivity", "Up Since Boot (h)", (r) => (r.uptimeS === null ? null : round(r.uptimeS / 3600, 1))],
   [
     "Issues",

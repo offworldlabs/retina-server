@@ -237,6 +237,8 @@ export interface FleetDataRow {
   lastSeen: number | null;
   availability24h: number | null;
   availability7d: number | null;
+  /** How much of its radio's data the node processed over the last 24 hours. */
+  radioShare24h: number | null;
   state: string | null;
   uptimeS: number | null;
   tracks: number | null;
@@ -382,6 +384,7 @@ function menderOnlyRow(nodeId: string, device: MenderDevice): AdminFleetRow {
     status: null,
     first_seen_at: null,
     last_seen_at: null,
+    radio_share_24h: null,
     claim_email: null,
     claim_verified: null,
     contact_email: null,
@@ -525,6 +528,7 @@ export function buildRows(
       lastSeen: row.last_seen_at,
       availability24h: num(stats?.metrics?.availability_24h),
       availability7d: num(stats?.metrics?.availability_7d),
+      radioShare24h: num(row.radio_share_24h),
       // An external system sends no report to say what it is doing: its
       // state is that it is one.
       state:

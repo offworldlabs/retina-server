@@ -26,6 +26,7 @@ from core.mender_mirror import (
 from core.node_ids import FLEET
 from core.nodes import Node, NodeClaim, NodeContact
 from core.users import accounts_by_id
+from services import radio_share
 
 PRESENCES = ("both", "registry_only", "mender_only")
 
@@ -81,6 +82,7 @@ def _row(
     claim: NodeClaim | None,
     claim_email: str | None,
     contact_email: str | None,
+    radio: float | None = None,
 ) -> dict[str, Any]:
     if node is not None:
         presence = "both" if device is not None else "registry_only"
@@ -99,6 +101,7 @@ def _row(
         "status": node.status if node else None,
         "first_seen_at": _epoch(node.first_seen_at) if node else None,
         "last_seen_at": _epoch(node.last_seen_at) if node else None,
+        "radio_share_24h": None if radio is None else round(radio, 4),
         "claim_email": claim_email,
         "claim_verified": bool(claim.verified) if claim else None,
         "contact_email": contact_email,
@@ -142,6 +145,7 @@ async def build_fleet(session: AsyncSession, now: datetime) -> dict[str, Any]:
                 claim,
                 claim_email(claim),
                 contact.email if contact else None,
+                radio_share.latest_share(node_id, now.timestamp()),
             )
         )
     rows.extend(_row(None, None, device, None, None, None) for device in unidentified)

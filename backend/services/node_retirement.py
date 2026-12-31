@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import constants
 from core import state
-from services import node_contact_store
+from services import node_contact_store, radio_share
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +112,7 @@ def stale_node_ids() -> list[str]:
     held |= set(state.chain_entries)
     held |= set(state.iq_commitments)
     held |= set(state.recent_node_frames())
+    held |= radio_share.node_ids()
     # node_reported_state is left out: a node heartbeating from outside the
     # registry (blocked, or with no configuration) reports on every beat, so it
     # would read as stale and be back within the minute.
@@ -195,6 +196,7 @@ def _clear(node_id: str, was_connected: bool) -> dict:
     report["pipeline_evicted"] = state.node_pipelines.pop(node_id, None) is not None
     # The frame-starvation check's records, which nothing else drops.
     state.forget_node_frames(node_id)
+    radio_share.forget(node_id)
     state.node_reported_state.pop(node_id, None)
 
     try:

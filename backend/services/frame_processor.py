@@ -30,6 +30,7 @@ from services.geo import (
 from services.id_utils import normalize_hex_key as _normalize_hex_key
 from services.known_claiming import FollowedClaims, claim_known_targets, strip_claimed_detections
 from services.node_config import position_status, resolve_altitudes
+from services.radio_share import count_radio_frame
 from services.storage import archive_detections
 
 # ── Archive batching ──────────────────────────────────────────────────────────
@@ -449,7 +450,9 @@ def process_one_frame(node_id: str, frame: dict, default_pipeline: PassiveRadarP
     _t0_wall = time.monotonic()
     _t0_cpu = time.thread_time()
 
-    state.record_node_frame(node_id, time.time())
+    _now = time.time()
+    state.record_node_frame(node_id, _now)
+    count_radio_frame(node_id, frame, _now)
     _t1 = time.thread_time()
     state.node_analytics.record_detection_frame(node_id, frame)
     _d_analytics = time.thread_time() - _t1

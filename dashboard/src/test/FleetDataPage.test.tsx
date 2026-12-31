@@ -48,6 +48,7 @@ const BLANK: AdminFleetRow = {
   status: "active",
   first_seen_at: null,
   last_seen_at: null,
+  radio_share_24h: null,
   claim_email: null,
   claim_verified: null,
   contact_email: null,
@@ -68,6 +69,7 @@ const UP: AdminFleetRow = {
   node_ref: "nde1111",
   first_seen_at: now - 100 * DAY,
   last_seen_at: now - 30,
+  radio_share_24h: 0.0982,
   claim_email: "ada@example.com",
   email_state: "claimed_verified",
 };
@@ -552,6 +554,7 @@ describe("the Excel sheet", () => {
   it("writes numbers as numbers and moments as dates", () => {
     const [up, down] = sheet.rows;
     expect(up![at("% Online (24 h)")]).toBe(99.3);
+    expect(up![at("Radio data processed (%)")]).toBe(9.8);
     expect(up![at("MHz")]).toBe(213);
     expect(up![at("Disk Free (GB)")]).toBe(15.2);
     expect(up![at("Last Seen (UTC)")]).toEqual(new Date("2026-12-07T11:59:30Z"));
@@ -676,6 +679,14 @@ describe("the Fleet Data page", () => {
   };
 
   const bodyRows = () => screen.getAllByRole("row").filter((row) => within(row).queryAllByRole("cell").length > 0);
+
+  it("shows how much of its radio's data a node processed, and a dash where that is not known", async () => {
+    await open();
+    const at = screen.getAllByRole("columnheader").findIndex((th) => th.textContent?.startsWith("Radio data processed"));
+    const groups = screen.getAllByRole("row")[0]!.children.length;
+    const shown = (id: string) => screen.getByText(id).closest("tr")!.children[at - groups]!.textContent;
+    expect([shown("ret1111"), shown("ret2222")]).toEqual(["9.8%", "—"]);
+  });
 
   it("marks a value with where it came from, and explains the dots under the column's ?", async () => {
     vi.mocked(api.adminFleetMender).mockResolvedValue({ total: 1, devices: [mender("ret1111")] });

@@ -16,7 +16,7 @@ import pytest
 from core import runtime_config, state, users
 from core.nodes import Node
 from core.users import ACCESS_ASSERTION_HEADER
-from services import fleet_data, fleet_history, node_auth
+from services import fleet_data, fleet_history, node_auth, node_sites, radio_share
 from services.tasks import fleet_history as task
 
 ASSERTION = "an-access-assertion"
@@ -443,6 +443,72 @@ class TestIssueCheck:
             ("Tracker: no data", "2026-12-08", "2026-12-09"),
             ("Tracker: no tracks", "2026-12-09", "2026-12-10"),
         ]
+
+    # Where a stream is broken: the seconds to that frame, and what is new in it.
+    BREAKS = {
+        1000: (20, {"seq": 1040}),
+        2000: (45, {"seq": 0, "boot_id": "b2"}),
+        3000: (300, {}),
+        4000: (-30, {}),
+        5000: (10, {"config_version": 2}),
+    }
+
+    @pytest.fixture
+    async def nodes(self, node_session, monkeypatch):
+        """Nodes long in service, heard from to the end, each at a CPI of 0.5 s."""
+        monkeypatch.setattr(node_sites, "cpi_under", lambda _node_id, _version: 0.5)
+        ids = [f"ret0000000{n}" for n in range(5)]
+        for node_id in ids:
+            node = Node(node_id=node_id, node_ref=node_auth.mint_node_ref(), first_seen_at=NOW - timedelta(days=60))
+            node.last_seen_at = NOW + timedelta(days=30)
+            node_session.add(node)
+        await node_session.commit()
+        return ids
+
+    def stream(self, node_id, every, end=NOW, seconds=3700, breaks=None):
+        """Frames `every` seconds apart, two hours before the day that ends at `end` is closed."""
+        frame = {"seq": 0, "boot_id": "b1", "config_version": 1, "timestamp": T * 1000}
+        for i in range(int(seconds / every)):
+            after, new = (breaks or {}).get(i, (every, {}))
+            frame |= {"seq": frame["seq"] + 1, "timestamp": frame["timestamp"] + after * 1000} | new
+            radio_share.count_radio_frame(node_id, frame, end.timestamp() - 7200)
+
+    async def test_the_day_says_how_much_of_its_radios_data_a_node_processed(self, nodes):
+        healthy, starved, slow, broken, brief = nodes
+        self.stream(healthy, 0.5)
+        self.stream(starved, 5.1)
+        self.stream(slow, 0.5 / 0.56)
+        self.stream(broken, 0.5, breaks=self.BREAKS)
+        self.stream(brief, 0.5, seconds=3500)
+
+        await task.record_ended_day(NOW)
+
+        entries = fleet_data.history()["days"][0]["nodes"]
+        shares = {node_id: entry["radioShare24h"] for node_id, entry in entries.items() if "radioShare24h" in entry}
+        assert shares == {healthy: 100.0, starved: 9.8, slow: 56.0, broken: 100.0}
+        (issue,) = fleet_data.issues()["issues"]
+        assert (issue["node_id"], issue["issue"], issue["severity"]) == (starved, "Radio: losing data", "Medium")
+        assert issue["detail"] == "Processed 10% of its radio's data."
+
+    async def test_the_radio_issue_stays_as_long_as_the_fault_and_recovery_closes_it(self, nodes):
+        faulty, slow, *_ = nodes
+        # Off for a day in the middle, which the hourly write must not fill in.
+        days = [0.5] * 4 + [5.1] * 2 + [1.25] * 8 + [None, 1.25]
+        for day, every in enumerate([*days, 0.5]):
+            if day == len(days):
+                (issue,) = fleet_data.issues()["issues"]
+                assert (issue["status"], issue["last_seen"]) == ("Open", "2026-12-22")
+                assert issue["detail"] == "Processed 40% of its radio's data; 100% on a usual day."
+            end = NOW + timedelta(days=day)
+            await task.record_today(end - timedelta(hours=23))
+            self.stream(slow, 0.5 / 0.56, end)
+            if every:
+                self.stream(faulty, every, end)
+            await task.record_ended_day(end)
+
+        (issue,) = fleet_data.issues()["issues"]
+        assert (issue["node_id"], issue["occurred"], issue["closed_on"]) == (faulty, "2026-12-11", "2026-12-23")
+        assert "radioShare24h" not in fleet_data.history()["days"][14]["nodes"][faulty]
 
 
 class TestRoute:

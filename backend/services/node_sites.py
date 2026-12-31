@@ -158,6 +158,7 @@ class _ActiveConfig(NamedTuple):
     cpi_s: float | None
     # ARCHIVE_COLUMNS' values, in that order.
     archive: tuple
+    version: int | None = None
 
 
 _lock = threading.Lock()
@@ -302,6 +303,7 @@ def _active_configs_from_db() -> dict[str, _ActiveConfig]:
         rows = conn.execute(
             select(
                 NodeConfig.node_id,
+                NodeConfig.version,
                 NodeConfig.tx_callsign,
                 NodeConfig.cpi_s,
                 NodeConfig.tower_eirp_dbm,
@@ -310,8 +312,8 @@ def _active_configs_from_db() -> dict[str, _ActiveConfig]:
             ).where(NodeConfig.superseded_at.is_(None))
         )
         return {
-            node_id: _ActiveConfig(tx_callsign, cpi_s, (eirp if status == "matched" else None, *values))
-            for node_id, tx_callsign, cpi_s, eirp, status, *values in rows
+            node_id: _ActiveConfig(tx_callsign, cpi_s, (eirp if status == "matched" else None, *values), version)
+            for node_id, version, tx_callsign, cpi_s, eirp, status, *values in rows
         }
 
 
@@ -466,6 +468,13 @@ def tx_and_cpi(node_id: str) -> tuple[str | None, float | None]:
     _ensure_fresh()
     active = _active.get(node_id)
     return (None, None) if active is None else (active.tx_callsign, active.cpi_s)
+
+
+def cpi_under(node_id: str, config_version: int | None) -> float | None:
+    """The CPI of this node's active config, None if that is not the version given."""
+    _ensure_fresh()
+    active = _active.get(node_id)
+    return active.cpi_s if active is not None and active.version == config_version else None
 
 
 def archive_columns(node_id: str) -> dict[str, float | int | str | bool | None]:
