@@ -8,6 +8,7 @@ import RequireAuth from "../components/RequireAuth";
 import { AuthProvider, useAuth, type SignOutResult } from "../context/AuthContext";
 import { ThemeProvider } from "../context/ThemeContext";
 import { describeFailure } from "../utils/requestFailure";
+import { ROUTER_PROPS } from "../utils/routerProps";
 import { stubMatchMedia } from "./matchMedia";
 
 /**
@@ -61,7 +62,7 @@ function Where() {
 
 function renderConsole(entry = "/overview", isAdmin = false) {
   return render(
-    <MemoryRouter initialEntries={[entry]}>
+    <MemoryRouter initialEntries={[entry]} {...ROUTER_PROPS}>
       <ThemeProvider>
         <AuthProvider>
           <Routes>

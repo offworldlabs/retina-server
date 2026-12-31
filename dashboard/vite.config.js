@@ -35,10 +35,10 @@ export default defineConfig({
         // only: leaflet.css stays with the page that imports it.
         codeSplitting: {
           groups: [
-            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|react-router-dom)[\\/].*\.js$/ },
-            { name: "vendor-charts", test: /node_modules[\\/]recharts[\\/].*\.js$/ },
-            { name: "vendor-leaflet", test: /node_modules[\\/]leaflet[\\/].*\.js$/ },
-            { name: "vendor-timeline", test: /vendor[\\/]edsc-timeline[\\/].*\.js$/ },
+            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom)[\\/].*\.[cm]?js$/ },
+            { name: "vendor-charts", test: /node_modules[\\/]recharts[\\/].*\.[cm]?js$/ },
+            { name: "vendor-leaflet", test: /node_modules[\\/]leaflet[\\/].*\.[cm]?js$/ },
+            { name: "vendor-timeline", test: /vendor[\\/]edsc-timeline[\\/].*\.[cm]?js$/ },
           ],
         },
       },
