@@ -37,7 +37,8 @@ _TTL_S = 5.0
 _ERROR_RETRY_S = 2.0
 
 _lock = threading.Lock()
-_graduated: frozenset[str] = frozenset()
+# None when the last read failed: nothing is known about any polled node.
+_graduated: frozenset[str] | None = None
 _expires_at: float = 0.0
 _engine = None
 
@@ -54,7 +55,7 @@ def _reset_for_tests() -> None:
     """Drop the cached answer and the engine. Tests only."""
     global _graduated, _expires_at, _engine
     with _lock:
-        _graduated = frozenset()
+        _graduated = None
         _expires_at = 0.0
         if _engine is not None:
             _engine.dispose()
@@ -76,7 +77,7 @@ def _query() -> frozenset[str]:
         return frozenset(nid for (nid,) in rows)
 
 
-def _graduated_ids() -> frozenset[str]:
+def _graduated_ids() -> frozenset[str] | None:
     global _graduated, _expires_at
     if time.monotonic() < _expires_at:
         return _graduated
@@ -89,7 +90,7 @@ def _graduated_ids() -> frozenset[str]:
         except Exception:
             # Not the last known set: that could hold open a node that has
             # since gone back to probation.
-            _graduated = frozenset()
+            _graduated = None
             _expires_at = time.monotonic() + _ERROR_RETRY_S
             logger.exception("probation: could not read graduated radars; gating every polled node")
         return _graduated
@@ -102,11 +103,21 @@ def invalidate() -> None:
         _expires_at = 0.0
 
 
-def in_probation(node_id: str | None) -> bool:
-    """Whether a node's data is held back from everything but its own analytics and tracker."""
+def standing(node_id: str | None) -> bool | None:
+    """Whether a node is on probation, or None when that could not be read.
+
+    For a caller that keeps what it already has when a read fails. Whatever
+    holds a node's data back asks in_probation, which counts None as yes.
+    """
     # Prefix, then flag: fleet frames must not pay for either the environment or the cache.
     if not (isinstance(node_id, str) and node_id.startswith(POLLED_BLAH2)):
         return False
     if not enabled() or system_of(node_id) != POLLED_BLAH2:
         return False
-    return node_id not in _graduated_ids()
+    graduated = _graduated_ids()
+    return None if graduated is None else node_id not in graduated
+
+
+def in_probation(node_id: str | None) -> bool:
+    """Whether a node's data is held back from everything but its own analytics and tracker."""
+    return standing(node_id) is not False

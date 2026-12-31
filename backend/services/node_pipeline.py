@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.constants import NODE_OFFLINE_THRESHOLD_S
 from core import state
 from core.nodes import Node, NodeConfig
-from services import node_registration
+from services import node_registration, node_sites
 from services.node_config import canonical_config
 
 if TYPE_CHECKING:
@@ -173,6 +173,9 @@ async def register_with_pipeline(session: AsyncSession, node: Node) -> None:
             "is_synthetic": False,
             "capabilities": {"adsb_report": True},
         }
+    # The entry above is where the node is published from, and how it is
+    # published depends on where it stands: the two change together.
+    node_sites.invalidate()
     # A live node's pipeline (if it has one yet) was built from whichever
     # config was active when it was first created; nothing else refreshes it,
     # so a config replacement must evict it here or the antenna geometry the
@@ -235,6 +238,7 @@ async def reregister_changed(session: AsyncSession, node_ids: Iterable[str]) -> 
             # anything to do. The entry goes back as it stood.
             with state.connected_nodes_lock:
                 state.connected_nodes[node.node_id] = known
+            node_sites.invalidate()
             logger.exception("node_api: %s could not be registered again after its configuration changed", node.node_id)
             continue
         changed.append(node.node_id)
@@ -295,6 +299,8 @@ async def prime_pipeline_at_startup() -> int:
     import core.users
     from services.alerting import send_alert
 
+    # Only the server runs this, so only the server writes the file.
+    node_sites.keep_on_disk()
     try:
         async with core.users.async_session_maker() as session:
             return await prime_pipeline(session)

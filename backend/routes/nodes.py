@@ -200,6 +200,11 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # neither and stays conformant. A server older than 1.8.0 ignores them, so a
 # node may send them before servers move.
 #
+# 1.8.1 says on `PublicationChoice` that a choice its owner has made on the
+# website stands when the node registers again, and that what the node sends is
+# then not applied; until then what a node sends stands until it registers
+# again, as before. Prose only, a patch as 1.6.1 was: nothing on the wire moves.
+#
 # 1.8.2 publishes the `429` that `PUT /v1/nodes/config` answers past 30
 # configurations a minute from one node, with `Retry-After`, as detection and
 # heartbeat have had it from the start. A patch, as 1.7.1 was: no field moves,

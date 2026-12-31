@@ -101,16 +101,22 @@ def _apply_agreements(node: Node, agreements: Agreements) -> None:
 
     Rewritten on every registration, not only the first: the three records are
     separately versioned because they are withdrawn separately, and a board that
-    comes back having withdrawn its publication choice must not be left carrying
-    the old one.
+    comes back having withdrawn one must not be left carrying the old one.
+
+    The publication record is the exception once an owner has chosen on the
+    website, which leaves a date and no version (services/owner_nodes.py,
+    _write_publication): that choice stands, and what the node sends is not
+    applied. A change of owner ends it when it was `public`
+    (services/node_claim_store.py, _end_public_choice).
     """
     node.licence_version = agreements.licence.version
     node.licence_accepted_at = agreements.licence.accepted_at
     node.remote_management_version = agreements.remote_management.version
     node.remote_management_accepted_at = agreements.remote_management.accepted_at
-    node.publication = agreements.publication.choice
-    node.publication_version = agreements.publication.version
-    node.publication_chosen_at = agreements.publication.accepted_at
+    if node.publication_chosen_at is None or node.publication_version is not None:
+        node.publication = agreements.publication.choice
+        node.publication_version = agreements.publication.version
+        node.publication_chosen_at = agreements.publication.accepted_at
 
 
 # The published description, written for whoever implements a node against this
@@ -488,6 +494,9 @@ async def _write_registration(
         # have been read before another registration committed: one that looks
         # unchanged there would not be written.
         await session.execute(update(Node).where(Node.node_id == request.node_id).values(proved_key_fingerprint=proved))
+    # Read again now that this transaction holds the write lock: the owner may
+    # have chosen on the website since the row was read.
+    await session.refresh(node, ["publication", "publication_version", "publication_chosen_at"])
     _apply_agreements(node, request.agreements)
     # Registering is hearing from the node, and priming reads this to decide
     # whether it is online.
@@ -499,7 +508,7 @@ async def _write_registration(
     node.active_config_version = version
     token = await mint_token(session, request.node_id)
     await session.commit()
-    # Registration rewrites the publication choice, including for blocked
+    # Registration can change the publication choice, including for blocked
     # nodes. Expire the old policy before the handler can publish this node
     # through the pipeline; a failed transaction must leave the cache alone.
     publication.invalidate()
