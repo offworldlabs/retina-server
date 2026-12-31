@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.pool import NullPool
@@ -48,6 +49,9 @@ from core import state
 from core.nodes import Node
 from core.users import DATABASE_URL, async_session_maker
 from services import node_sites, probation
+
+if TYPE_CHECKING:
+    from routes.node_schemas import PublicationChoice
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +158,22 @@ def _query() -> frozenset[str]:
     with _sync_engine().connect() as conn:
         rows = conn.execute(select(Node.node_id, Node.publication)).all()
     return frozenset(nid for nid, choice in rows if nid and (choice == "private" or probation.in_probation(nid)))
+
+
+def take_node_choice(node: Node, sent: PublicationChoice) -> None:
+    """Put the choice a node registers with on its row, unless its owner has
+    chosen on the website.
+
+    A choice made there leaves a date and no version (services/owner_nodes.py,
+    _write_publication). It stands, and what the node sends is not applied. A
+    change of owner ends it when it was `public` (services/node_claim_store.py,
+    _end_public_choice). The caller holds the write lock, with the row read
+    under it.
+    """
+    if node.publication_chosen_at is None or node.publication_version is not None:
+        node.publication = sent.choice
+        node.publication_version = sent.version
+        node.publication_chosen_at = sent.accepted_at
 
 
 def invalidate() -> None:

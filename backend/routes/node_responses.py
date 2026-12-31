@@ -64,7 +64,7 @@ this API answers in FastAPI's `{"detail": ...}`, which its own callers parse.
 
 | Status | Means |
 |---|---|
-| `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema |
+| `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema or holds text that cannot be stored (an unpaired surrogate, such as `"\\ud800"`) |
 | `401` | The bearer token is bad, revoked or expired |
 | `403` | Registration refused, without saying why. For a desktop also `link_invalid` or `desktop_limit`, when it registers, and `wrong_machine`, its token used on another computer |
 | `404` | `not_found`: this server does not link computers |
@@ -185,6 +185,13 @@ RATE_LIMITED = _response(
     headers=RETRY_AFTER,
 )
 
+RATE_LIMITED_CONFIG = _response(
+    "Rate limited, per node, at 30 configurations a minute. Nothing was stored, and streaming goes on as "
+    "before. Send the configuration again once `Retry-After` has passed, as it stands by then.",
+    retry=RETRY_AFTER_HEADER,
+    headers=RETRY_AFTER,
+)
+
 TOO_LARGE = _response(
     "The body exceeded this path's cap, which is checked from `Content-Length` before parsing. "
     "Per-field bounds in the schemas do not make this unreachable: `HeartbeatRequest.errors` alone "
@@ -210,7 +217,8 @@ def _refused_body(what: str) -> dict[str, Any]:
     mis-serialised frame would resend a configuration that was never at fault.
     """
     return _response(
-        f"{what} `detail` names the offending field and nothing else, so retina-gui can put the "
+        f"{what} Text with an unpaired surrogate cannot be stored and is `invalid_body` in any field. "
+        "`detail` names the offending field and nothing else, so retina-gui can put the "
         "message next to the input it belongs to. Retrying unchanged will not help.",
         retry=RETRY_NEVER,
     )

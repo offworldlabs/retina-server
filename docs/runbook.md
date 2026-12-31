@@ -437,8 +437,9 @@ which has 5 tries. The code and the link spend each other. A mail an
 administrator sends ("Send sign-in link") has the link alone.
 
 One network (an IPv4 address, or an IPv6 /64) may check 5 codes a minute, then
-the answer is 429. nginx's limit on `/api/auth/`, also 5 a minute
-(`deploy/nginx-security.conf`), counts asking and checking together.
+the answer is 429. The networks of one IPv6 /48 may check 40 between them.
+nginx's limit on `/api/auth/`, also 5 a minute (`deploy/nginx-security.conf`),
+counts asking and checking together.
 
 When somebody's code does not work, they can ask for a new mail and use the code
 in the newest one, or open the link. Wrong codes leave the link working. Asking
@@ -2334,6 +2335,22 @@ running reports at least hourly, and switched off it never reports.
 `no_opportunities`, or `config_suspect` for a node over the residual line, and
 the leaderboard shows no status: no node is ranked, so it keeps today's order
 and numbers with every new field null.
+
+---
+
+## Published node sites
+
+`data/runtime/node_sites.json` remembers how each node is published: the site it
+belongs to, the position its public point is worked out from and the key of its
+offset, for the places it has stood at (`backend/services/node_sites.py`). A key
+is a node id, or an id with a number (`ret0a1b2c3d#1`) once that node has moved
+to another place. The file lives in the backend-data volume beside
+`node_fuzz_salt` and holds true positions, so treat it like `users.db`. The
+server writes it when a node registers, moves or is claimed, and reads it once,
+at start. Don't edit or delete it: without it the next start forms the sites
+again from where the nodes stand, and published points can move. When it cannot
+be read or written the log says so (`node_sites:`), and the server tries again
+every five seconds.
 
 ---
 

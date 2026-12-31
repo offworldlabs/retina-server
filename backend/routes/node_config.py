@@ -20,13 +20,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.node_ids import DESKTOP, system_of
 from core.nodes import Node
 from core.users import get_async_session
-from routes.node_responses import INVALID_CONFIG, NODE_BODY_LIMITS, SERVER_ERROR, TOO_LARGE, UNAUTHORIZED
+from routes.node_responses import (
+    INVALID_CONFIG,
+    NODE_BODY_LIMITS,
+    RATE_LIMITED_CONFIG,
+    SERVER_ERROR,
+    TOO_LARGE,
+    UNAUTHORIZED,
+)
 from routes.node_schemas import ConfigResponse, ErrorBody
 from services import desktop_trust, probation, publication
 from services.node_auth import bearer_node, node_bearer_scheme
 from services.node_config import ConfigInvalid, config_json_schema, validate_config
 from services.node_config_store import upsert_config
 from services.node_pipeline import register_with_pipeline
+from services.node_rate_limits import token_rate_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +83,13 @@ response does not mention it, and nothing about streaming depends on the node no
 @router.put(
     "/config",
     response_model=ConfigResponse,
-    responses={400: INVALID_CONFIG, 401: UNAUTHORIZED, 413: TOO_LARGE, "5XX": SERVER_ERROR},
+    responses={
+        400: INVALID_CONFIG,
+        401: UNAUTHORIZED,
+        413: TOO_LARGE,
+        429: RATE_LIMITED_CONFIG,
+        "5XX": SERVER_ERROR,
+    },
     summary="Resend the full configuration.",
     description=_DESCRIPTION,
     response_description="The active configuration version, whether or not this call created it.",
@@ -108,10 +122,24 @@ async def put_config(
     refusal in front of identity resolution and make the difference between it and
     a 401 an oracle for which tokens are live. Resolving the bearer as a dependency
     keeps that ordering — dependencies run first, and nothing here declares a body
-    for FastAPI to parse. It is also why the payload stays an untyped dict, as
+    for FastAPI to parse. All that is asked of a body sooner is whether its text can
+    be stored (routes/nodes.py), and a live token and a dead one get the same answer
+    to that. It is also why the payload stays an untyped dict, as
     `RegisterRequest.config` does: `services/node_config.py` owns configuration
     validation, and it is called once identity has resolved.
+
+    The limiter is asked in between, as routes/node_stream.py asks it: after the
+    bearer, which says whose allowance is spent, and ahead of the validation, so
+    an invalid configuration spends one as a valid one does.
     """
+    refusal = token_rate_limiter.admit(node_id, "config")
+    if refusal is not None:
+        return JSONResponse(
+            refusal.body,
+            status_code=refusal.status_code,
+            headers={"Retry-After": str(refusal.retry_after_s)},
+        )
+
     try:
         payload = await request.json()
     except ValueError:

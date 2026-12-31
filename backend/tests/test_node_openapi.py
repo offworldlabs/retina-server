@@ -382,6 +382,7 @@ def test_only_the_operations_that_cost_a_mailbox_or_the_pipeline_are_rate_limite
     assert limited == {
         "POST /v1/nodes/detection",
         "POST /v1/nodes/heartbeat",
+        "PUT /v1/nodes/config",
         "PUT /v1/nodes/claim",
         "POST /v1/nodes/claim/resend",
         "POST /v1/nodes/link",

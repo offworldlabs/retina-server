@@ -425,13 +425,8 @@ async def _write_registration(
     node.licence_version = agreements.licence.version
     node.licence_accepted_at = agreements.licence.accepted_at
     # A computer's setup doesn't ask about the location: it always sends "public".
-    # So a choice its owner made on the site, stored without a version, stands,
-    # whatever the date on the computer's record.
-    asked = agreements.publication
-    if node.publication_chosen_at is None or node.publication_version is not None:
-        node.publication = asked.choice
-        node.publication_version = asked.version
-        node.publication_chosen_at = asked.accepted_at
+    # So a choice its owner made on the site stands, whatever the date on this one.
+    publication.take_node_choice(node, agreements.publication)
     version = await upsert_config(session, node.node_id, fields)
     reconfigured = version != node.active_config_version
     node.active_config_version = version

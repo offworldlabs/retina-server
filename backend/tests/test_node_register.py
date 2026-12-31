@@ -28,18 +28,22 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
+import main
 from core import state
 from core.mender_mirror import SYNC_STATE_ID, MenderDevice, MenderSyncState
 from core.nodes import Node, NodeClaim, NodeConfig, NodeReregisterHold, NodeToken
 from core.users import User
 from routes import node_register
-from services import alerting, mender, node_auth, publication, reregistration
-from services.node_rate_limits import REGISTRATION_LIMITS, registration_limiter
+from services import alerting, mender, node_auth, node_rate_limits, owner_nodes, publication, reregistration
+from services.node_claim_store import set_owner
+from services.node_rate_limits import REGISTRATION_LIMITS, RegistrationRateLimiter, registration_limiter
 from tests.claim_mail_helpers import HOST_APP, Outbox, configure_mail
 
 NODE_ID = "ret1a2b3c4d"
@@ -588,6 +592,27 @@ def test_the_limiter_is_keyed_per_node_id(node_client, accepted_in_mender):
     assert _register(node_client, OTHER_ID).status_code == 200
 
 
+@pytest.mark.usefixtures("no_quiet_window")
+def test_one_network_uses_its_own_share_of_the_node_ids_and_no_more(node_client, accepted_in_mender, monkeypatch):
+    """A share of two node_ids, in a map with room for three."""
+    monkeypatch.setattr(node_rate_limits, "REGISTRATION_NETWORK_LIMIT", (2, 86400))
+    monkeypatch.setattr(node_register, "registration_limiter", RegistrationRateLimiter(max_tracked=6))
+
+    def register(address: str, node_id: str):
+        accepted_in_mender(node_id)
+        return _register(TestClient(main.app, client=(address, 5000)), node_id)
+
+    # Three addresses of one IPv6 /48. A node_id it has used is not counted again.
+    assert register("2001:db8:1:1::1", "ret1a2b3c4d").status_code == 200
+    assert register("2001:db8:1:2::1", "ret1a2b3c4d").status_code == 200
+    assert register("2001:db8:1:2::1", "ret2b3c4d5e").status_code == 200
+    refused = register("2001:db8:1:3::1", "ret3a4b5c6d")
+    assert (refused.status_code, refused.json()) == (403, {"error": "forbidden"})
+    assert register("2001:db8:1:3::1", "ret1a2b3c4d").status_code == 200
+
+    assert register("203.0.113.1", "ret3a4b5c6d").status_code == 200
+
+
 def test_a_malformed_node_id_never_reaches_mender(node_client, mender_down, alerts):
     """`lookup_device` matches on `identity_data["node_id"]`, which Mender's
     records default to the empty string, so an empty identity would resolve to
@@ -716,8 +741,8 @@ async def test_a_blocked_board_re_registers_without_returning_to_the_pipeline(
 
 @pytest.mark.usefixtures("no_quiet_window")
 async def test_re_registration_records_a_withdrawn_publication_choice(node_client, accepted_in_mender, node_session):
-    """The agreement set is rewritten on every registration, so a board that
-    comes back with a changed choice is not left carrying the old one."""
+    """Nobody chose on the website, so a board that comes back with a changed
+    choice is not left carrying the old one."""
     accepted_in_mender(NODE_ID)
     _register(node_client)
     agreements = AGREEMENTS | {"publication": AGREEMENTS["publication"] | {"choice": "private"}}
@@ -726,6 +751,50 @@ async def test_re_registration_records_a_withdrawn_publication_choice(node_clien
 
     node = await node_session.get(Node, NODE_ID)
     assert node.publication == "private"
+
+
+def _choose_on_the_website(session, monkeypatch, owner: str, private: bool):
+    monkeypatch.setattr(owner_nodes, "async_session_maker", async_sessionmaker(session.bind))
+    return owner_nodes.edit(NODE_ID, owner, private=private)
+
+
+async def test_a_choice_made_on_the_website_stands_when_the_node_registers_again(
+    node_client, accepted_in_mender, node_session, monkeypatch
+):
+    """Hidden, then shown, by the owner; the other two records are the node's."""
+    accepted_in_mender(NODE_ID)
+    _register(node_client)
+    owner = await _give_verified_owner(node_session)
+    again = {name: record | {"version": "2026-12-01"} for name, record in AGREEMENTS.items()}
+    for private, choice in ((True, "private"), (False, "public")):
+        await _choose_on_the_website(node_session, monkeypatch, owner, private)
+        [chosen] = _committed(node_session, "SELECT publication, publication_version, publication_chosen_at FROM nodes")
+        assert chosen[:2] == (choice, None)
+        await _allow_as_admin(node_session)
+
+        assert _register(node_client, agreements=again).status_code == 200
+
+        stored = "SELECT publication, publication_version, publication_chosen_at, licence_version FROM nodes"
+        assert _committed(node_session, stored) == [(*chosen, "2026-12-01")]
+
+
+@pytest.mark.parametrize("new_owner", [None, "0b7e9d2c-1a3f-4e6d-9c8b-7a6f5e4d3c2b"], ids=["released", "reassigned"])
+@pytest.mark.parametrize("private,sent", [(True, "public"), (False, "private")], ids=["hidden", "shown"])
+@pytest.mark.usefixtures("no_quiet_window")
+async def test_a_change_of_owner_keeps_a_node_hidden_and_ends_a_choice_to_show_it(
+    node_client, accepted_in_mender, node_session, monkeypatch, private, sent, new_owner
+):
+    accepted_in_mender(NODE_ID)
+    agreements = AGREEMENTS | {"publication": AGREEMENTS["publication"] | {"choice": sent}}
+    _register(node_client, agreements=agreements)
+    owner = await _give_verified_owner(node_session)
+    await _choose_on_the_website(node_session, monkeypatch, owner, private)
+
+    await set_owner(node_session, NODE_ID, new_owner)
+    await node_session.commit()
+
+    assert _register(node_client, agreements=agreements).status_code == 200
+    assert _committed(node_session, "SELECT publication FROM nodes") == [("private",)]
 
 
 # ── Who may register again ───────────────────────────────────────────────────

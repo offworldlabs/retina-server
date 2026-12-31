@@ -262,6 +262,17 @@ def _isolate_state_snapshot(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_node_sites(tmp_path):
+    """Point the remembered placements at a per-test path, for the reasons above."""
+    from services import node_sites
+
+    orig = node_sites._PLACEMENTS_FILE
+    node_sites._PLACEMENTS_FILE = tmp_path / "node_sites.json"
+    yield
+    node_sites._PLACEMENTS_FILE = orig
+
+
+@pytest.fixture(autouse=True)
 def _reset_module_state():
     """Reset every module-level mutable store before each test.
 
@@ -286,6 +297,7 @@ def _reset_module_state():
         node_bias,
         node_linking,
         node_refs,
+        node_sites,
         probation,
         probation_evidence,
         publication,
@@ -312,6 +324,7 @@ def _reset_module_state():
         node_bias,
         node_linking,
         node_refs,
+        node_sites,
         probation,
         probation_evidence,
         publication,

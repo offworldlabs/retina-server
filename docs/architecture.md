@@ -228,7 +228,8 @@ All of them are one SPA, the console (`dashboard/`), served at the root.
   unless set) and `ARCHIVE_RATE_PER_MINUTE` per minute (120), both of which must
   have room. The address is the peer after uvicorn's trusted-proxy handling,
   so a forwarding header from anyone but the local nginx changes nothing, and an
-  IPv6 /64 is one address. Past either window the answer is `429` with
+  IPv6 /64 is one address, the /64s of one /48 having eight budgets between
+  them. Past either window the answer is `429` with
   `Retry-After`, the seconds until every full window has room again. The
   addresses it counts are bounded in number, and when full it refuses addresses
   it does not hold rather than forget a live one. The Data Explorer's
@@ -485,6 +486,12 @@ default.
   still open and the claim rate-limit counters. The outbox's bodies are
   encrypted under `data/mail-outbox.key`, which the daily object store backup
   does not copy.
+- **Node sites** (`data/runtime/node_sites.json`) — how each node is published:
+  which receivers share a point, from which position, and under which key its
+  offset is drawn. A node takes another key when it moves to another place.
+  Beside it, `node_fuzz_salt` keys the offsets when `NODE_FUZZ_SALT` is unset.
+  Both keep published points where they are across restarts, and neither is
+  backed up.
 - **Object store.** S3-compatible: Backblaze B2, with R2 until the move (see
   the runbook). It holds the coverage/track Parquet archives (`archive/`,
   `tracks/`, uploaded after a day and pruned locally), the daily `users.db`

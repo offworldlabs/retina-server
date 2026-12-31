@@ -193,11 +193,12 @@ def _code(message: mail.Message) -> str:
 def _clear_source_quota():
     """The per-source windows are module state shared by every test in the
     session, and TestClient presents the same client address to all of them."""
-    _auth._magic_link_requests.clear()
-    _auth._code_checks.clear()
+    tables = (_auth._magic_link_requests, _auth._magic_link_ipv6_48s, _auth._code_checks, _auth._code_check_ipv6_48s)
+    for table in tables:
+        table.clear()
     yield
-    _auth._magic_link_requests.clear()
-    _auth._code_checks.clear()
+    for table in tables:
+        table.clear()
 
 
 # ── Requesting a link ─────────────────────────────────────────────────────────
@@ -844,6 +845,19 @@ class TestSourceDerivation:
         with _peer(router_app, other) as caller:
             assert self._mailed(caller, sent)
 
+    def test_one_ipv6_48_has_eight_quotas_and_leaves_room_for_other_networks(self, router_app, sent, monkeypatch):
+        monkeypatch.setattr(_auth, "_MAX_MAGIC_LINK_REQUESTS_PER_SOURCE", 1)
+        monkeypatch.setattr(_auth, "_MAX_MAGIC_LINK_SOURCES", 9)
+
+        def mailed(address: str) -> bool:
+            with _peer(router_app, address) as caller:
+                return self._mailed(caller, sent)
+
+        # The second request of one /64 is its own to be refused, and costs the /48 nothing.
+        assert [mailed("2001:db8:1:1::1"), mailed("2001:db8:1:1::2")] == [True, False]
+        assert [mailed(f"2001:db8:1:{n}::1") for n in range(2, 12)] == [True] * 7 + [False] * 3
+        assert mailed("203.0.113.1")
+
 
 # ── Previewing a link ─────────────────────────────────────────────────────────
 
@@ -1113,6 +1127,15 @@ class TestSignInWithCode:
         assert [message.to for message in sent.delivered()] == ["fresh@example.com"] * 3
         assert read["deactivated"] == read["capped"] == read["fresh"]
         assert [_refusal(r) for r in refused] == [_WRONG] * 4 + [_TOO_MANY, _WRONG]
+
+    def test_one_ipv6_48_has_eight_times_the_checks_of_one_source(self, client, monkeypatch):
+        monkeypatch.setattr(_auth, "_MAX_MAGIC_LINK_REQUESTS_PER_SOURCE", 1)
+
+        def check(address: str) -> int:
+            return _type(TestClient(app, client=(address, 50000)), "a-handle", "BBBB-BBBB").status_code
+
+        assert [check(f"2001:db8:1:{n}::1") for n in range(1, 11)] == [400] * 8 + [429] * 2
+        assert check("203.0.113.1") == 400
 
     def test_the_sixth_check_in_a_minute_from_one_source_waits_and_costs_no_try(self, client, sent):
         handle, message = _asked(client, sent)

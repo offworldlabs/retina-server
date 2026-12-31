@@ -63,7 +63,7 @@ from services import (
     review_sign_in,
 )
 from services.claim_resend import Result
-from services.client_source import client_source
+from services.client_source import client_source, ipv6_48
 from services.node_claiming import (
     ClaimOutcome,
     complete_claim,
@@ -138,37 +138,63 @@ async def _exchange_legacy_cookie(
 # asks for more mails gets no more checks for it.
 _MAGIC_LINK_WINDOW_S = 60.0
 _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE = 5
+# The sources of one IPv6 /48 get this many times as much between them.
+_IPV6_48_FACTOR = 8
 # Distinct sources tracked at once: without a bound, a flood from many addresses
 # is a way to grow this dict until the process dies. Full, no further source is
 # admitted, so sign-in stops for the length of one window — which is the better
 # of the two failures.
+#
+# The sources of one IPv6 /48 hold at most 40 of them, and the /48s are tracked
+# apart, to the same bound.
 _MAX_MAGIC_LINK_SOURCES = 4096
 
 _magic_link_requests: dict[str, list[float]] = {}
+_magic_link_ipv6_48s: dict[str, list[float]] = {}
 _code_checks: dict[str, list[float]] = {}
+_code_check_ipv6_48s: dict[str, list[float]] = {}
 _magic_link_lock = threading.Lock()
 
 
-def _quota_available(admitted: dict[str, list[float]], source: str) -> bool:
-    """Whether this source may do again what `admitted` counts, recording it there if so."""
+def _quota_available(admitted: dict[str, list[float]], ipv6_48s: dict[str, list[float]], source: str) -> bool:
+    """Whether this source may do again what `admitted` counts, recording it there
+    if so, and in `ipv6_48s` for the /48 around it.
+
+    The /48 is asked first, so a request it is refused for takes no room among
+    the sources. A request its own source is refused for costs the /48 nothing.
+    """
     with _magic_link_lock:
         now = monotonic()
-        for key, times in list(admitted.items()):
-            fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
-            if fresh:
-                admitted[key] = fresh
-            else:
-                del admitted[key]
-        recent = admitted.get(source)
-        if recent is None:
-            if len(admitted) >= _MAX_MAGIC_LINK_SOURCES:
-                logger.warning("Magic-link source table is full; refusing new sources")
-                return False
-            recent = admitted.setdefault(source, [])
-        if len(recent) >= _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE:
+        limit = _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE
+        around = ipv6_48(source)
+        if around is not None and not _admitted(ipv6_48s, around, _IPV6_48_FACTOR * limit, now):
             return False
-        recent.append(now)
-        return True
+        if _admitted(admitted, source, limit, now):
+            return True
+        if around is not None:
+            ipv6_48s[around].pop()
+        return False
+
+
+def _admitted(requests: dict[str, list[float]], key: str, limit: int, now: float) -> bool:
+    """Whether `key` has made fewer than `limit` of these requests in the last
+    window, recording one more if so. The caller holds the lock."""
+    for tracked, times in list(requests.items()):
+        fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
+        if fresh:
+            requests[tracked] = fresh
+        else:
+            del requests[tracked]
+    recent = requests.get(key)
+    if recent is None:
+        if len(requests) >= _MAX_MAGIC_LINK_SOURCES:
+            logger.warning("Magic-link source table is full; refusing new sources")
+            return False
+        recent = requests.setdefault(key, [])
+    if len(recent) >= limit:
+        return False
+    recent.append(now)
+    return True
 
 
 #: Where the mailed link lands: the console's own route (AuthLinkPage), at the
@@ -431,7 +457,7 @@ async def request_magic_link(body: MagicLinkRequest, request: Request, backgroun
     landing = sign_in_landing()
     handle = sign_in_requests.handle_for(body.request)
 
-    if _quota_available(_magic_link_requests, client_source(request)):
+    if _quota_available(_magic_link_requests, _magic_link_ipv6_48s, client_source(request)):
         background.add_task(_mail_sign_in_link, request.receive, handle, body.email, landing, body.next, body.client)
 
     return MagicLinkAccepted(status="accepted", request=handle)
@@ -527,7 +553,7 @@ async def sign_in_with_code(body: SignInCode, request: Request):
     cookie. The app's, client "app", is the `session_token` in the answer, with
     no cookie set.
     """
-    if not _quota_available(_code_checks, client_source(request)):
+    if not _quota_available(_code_checks, _code_check_ipv6_48s, client_source(request)):
         raise _code_refused("throttled")
     review_account = None
     request_spent = False

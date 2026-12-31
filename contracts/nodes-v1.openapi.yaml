@@ -17,7 +17,7 @@ info:
 
     | Status | Means |
     |---|---|
-    | `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema |
+    | `400` | The body was refused. `invalid_config` for a configuration that failed validation, `invalid_contact` for contact details that failed it, `invalid_claim` for an address that failed it, `invalid_body` for a body that failed the schema or holds text that cannot be stored (an unpaired surrogate, such as `"\ud800"`) |
     | `401` | The bearer token is bad, revoked or expired |
     | `403` | Registration refused, without saying why. For a desktop also `link_invalid` or `desktop_limit`, when it registers, and `wrong_machine`, its token used on another computer |
     | `404` | `not_found`: this server does not link computers |
@@ -165,11 +165,11 @@ paths:
         the same latency, with the same `Retry-After`. Rate limiting answers it too. Each response
         carries `x-retry`, which is the field to act on.
 
-        Registration is limited per `node_id` at 5 an hour and 20 a day. An ordinary node uses a
-        handful of attempts in its lifetime. One waiting to be allowed to register again can use
-        them all, and gets them back when it is allowed. The backoff is worth making real and
-        jittered: a CGNAT pool rebooting together is a case the server is sized for, but a hot
-        loop is not.
+        Registration is limited per `node_id` at 5 an hour and 20 a day, and per network at 500
+        different nodes a day. An ordinary node uses a handful of attempts in its lifetime. One
+        waiting to be allowed to register again can use them all, and gets them back when it is
+        allowed. The backoff is worth making real and jittered: a CGNAT pool rebooting together is a
+        case the server is sized for, but a hot loop is not.
 
         ## Recovering a node that has lost its token
 
@@ -220,8 +220,9 @@ paths:
         '400':
           description: 'The configuration or the agreement records failed validation: `invalid_config`
             for a configuration value out of range, `invalid_body` for anything that failed the schema.
-            `detail` names the offending field and nothing else, so retina-gui can put the message next
-            to the input it belongs to. Retrying unchanged will not help.'
+            Text with an unpaired surrogate cannot be stored and is `invalid_body` in any field. `detail`
+            names the offending field and nothing else, so retina-gui can put the message next to the
+            input it belongs to. Retrying unchanged will not help.'
           content:
             application/json:
               schema:
@@ -321,8 +322,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/LinkStartResponse'
         '400':
-          description: The body failed the schema, as `invalid_body`. `detail` names the offending field
-            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+          description: The body failed the schema, as `invalid_body`. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
           content:
             application/json:
@@ -432,8 +434,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/LinkPollResponse'
         '400':
-          description: The body failed the schema, as `invalid_body`. `detail` names the offending field
-            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+          description: The body failed the schema, as `invalid_body`. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
           content:
             application/json:
@@ -563,9 +566,10 @@ paths:
         '400':
           description: '`invalid_body` for anything that failed the schema, or `invalid_config` for a
             configuration value out of range, which is only looked at once the code has been found good.
-            The approval stays good: correct the value and register again with the same code. `detail`
-            names the offending field and nothing else, so retina-gui can put the message next to the
-            input it belongs to. Retrying unchanged will not help.'
+            The approval stays good: correct the value and register again with the same code. Text with
+            an unpaired surrogate cannot be stored and is `invalid_body` in any field. `detail` names
+            the offending field and nothing else, so retina-gui can put the message next to the input
+            it belongs to. Retrying unchanged will not help.'
           content:
             application/json:
               schema:
@@ -707,9 +711,10 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The configuration failed validation, as `invalid_config`. A body that is not JSON
-            at all lands here too, since the remedy is the same. `detail` names the offending field and
-            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
-            unchanged will not help.
+            at all lands here too, since the remedy is the same. Text with an unpaired surrogate cannot
+            be stored and is `invalid_body` in any field. `detail` names the offending field and nothing
+            else, so retina-gui can put the message next to the input it belongs to. Retrying unchanged
+            will not help.
           x-retry: never
           x-terminal: false
           content:
@@ -733,6 +738,24 @@ paths:
             puts no length limit on a number''s text, so a schema-valid body can still exceed it.'
           x-retry: never
           x-terminal: false
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '429':
+          description: Rate limited, per node, at 30 configurations a minute. Nothing was stored, and
+            streaming goes on as before. Send the configuration again once `Retry-After` has passed, as
+            it stands by then.
+          x-retry: retry-after
+          x-terminal: false
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Honour it, then back off with jitter.
+              required: true
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 86400
           content:
             application/json:
               schema:
@@ -808,8 +831,9 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The contact details failed validation, as `invalid_contact`. A body that is not
-            JSON at all lands here too, since the remedy is the same. `detail` names the offending field
-            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+            JSON at all lands here too, since the remedy is the same. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
           x-retry: never
           x-terminal: false
@@ -928,9 +952,10 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
         '400':
           description: The address failed validation, as `invalid_claim`. A body that is not JSON at all
-            lands here too, since the remedy is the same. `detail` names the offending field and nothing
-            else, so retina-gui can put the message next to the input it belongs to. Retrying unchanged
-            will not help.
+            lands here too, since the remedy is the same. Text with an unpaired surrogate cannot be stored
+            and is `invalid_body` in any field. `detail` names the offending field and nothing else, so
+            retina-gui can put the message next to the input it belongs to. Retrying unchanged will not
+            help.
           x-retry: never
           x-terminal: false
           content:
@@ -1336,8 +1361,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '400':
-          description: The frame failed the schema, as `invalid_body`. `detail` names the offending field
-            and nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+          description: The frame failed the schema, as `invalid_body`. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
             unchanged will not help.
           x-retry: never
           x-terminal: false
@@ -1475,9 +1501,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '400':
-          description: The heartbeat failed the schema, as `invalid_body`. `detail` names the offending
-            field and nothing else, so retina-gui can put the message next to the input it belongs to.
-            Retrying unchanged will not help.
+          description: The heartbeat failed the schema, as `invalid_body`. Text with an unpaired surrogate
+            cannot be stored and is `invalid_body` in any field. `detail` names the offending field and
+            nothing else, so retina-gui can put the message next to the input it belongs to. Retrying
+            unchanged will not help.
           x-retry: never
           x-terminal: false
           content:
@@ -2483,8 +2510,10 @@ components:
         membership lists they carry.
 
         `choice` is required, with no default: a node must send an explicit value.
-        It stands until the node registers again, which replaces it. On a desktop,
-        a choice its owner has made on the website is kept.
+        It stands until the node registers again, which replaces it. Once an owner
+        has chosen on the website, that choice stands instead, and what the node
+        sends is not applied. A website choice of `public` ends when the node is
+        released or given another owner, and the next registration decides again.
     RegisterRequest:
       properties:
         node_id:

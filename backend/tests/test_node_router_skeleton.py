@@ -77,6 +77,27 @@ def test_a_trailing_slash_does_not_escape_the_cap(path):
     assert r.json() == {"error": "too_large"}
 
 
+@pytest.mark.parametrize(
+    ("path", "body", "field"),
+    [
+        ("/v1/nodes/register", rb'{"config": {"tx_callsign": "\ud800"}}', "config.tx_callsign"),
+        ("/v1/nodes/config", rb'{"sdr_model": "\ud800"}', "sdr_model"),
+        ("/v1/nodes/contact", rb'{"first_name": "A\udfff"}', "first_name"),
+        ("/v1/nodes/claim", rb'{"email": "\ud800@example.com"}', "email"),
+        ("/v1/nodes/heartbeat", rb'{"errors": ["fine", "\ud800"]}', "errors.1"),
+        # The bytes UTF-8 would have for it, which json.loads takes too.
+        ("/v1/nodes/detection", b'{"tracker": {"run": "\xed\xa0\x80"}}', "tracker.run"),
+        # A key, which is named as it was escaped.
+        ("/v1/nodes/config", rb'{"\ud800": 1}', r"\ud800"),
+    ],
+)
+def test_text_that_cannot_be_stored_is_a_400_naming_its_field(path, body, field):
+    """On every path that takes text, and before anybody is looked up: no token
+    is sent here, and no database is behind the client."""
+    r = _send(path, body)
+    assert (r.status_code, r.json()) == (400, {"error": "invalid_body", "detail": field})
+
+
 def test_every_capped_path_has_a_method_and_vice_versa():
     """Guards against a new endpoint landing in one table but not the other.
 

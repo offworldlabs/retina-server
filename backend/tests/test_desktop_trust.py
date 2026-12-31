@@ -12,6 +12,7 @@ from core.users import async_session_maker
 from routes import node_config
 from services import desktop_trust, node_auth, node_sites, probation, publication
 from services.node_config import validate_config
+from services.node_rate_limits import token_rate_limiter
 from services.public_location import public_latlon
 from tests.test_node_config_endpoint import CONFIG
 from tests.test_polled_radar_graduation import _ADMIN, _FLEET, _RADAR, _run
@@ -30,6 +31,18 @@ def _fence_on(monkeypatch):
     monkeypatch.delenv("DESKTOP_PROBATION_ENABLED", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    """A fresh allowance per test, as in test_node_config_endpoint.py."""
+    token_rate_limiter.reset()
+    yield
+    token_rate_limiter.reset()
+
+
+def _claim(node_id: str, owner: str) -> NodeClaim:
+    return NodeClaim(node_id=node_id, user_id=owner, email="owner@example.com", verified=True)
+
+
 def _seed(*, trust_state: str = "graduated", owner: str | None = "owner", status: str = "active", **config) -> str:
     """A desktop at its first epoch, and its token."""
 
@@ -41,7 +54,7 @@ def _seed(*, trust_state: str = "graduated", owner: str | None = "owner", status
             desktop = Desktop(node_id=_NODE, machine_hash=_MACHINE, device_type="desktop-macos-arm64", linked_at=_NOW)
             session.add_all([NodeConfig(node_id=_NODE, version=1, **declared), desktop])
             if owner is not None:
-                session.add(NodeClaim(node_id=_NODE, user_id=owner, email="owner@example.com"))
+                session.add(_claim(_NODE, owner))
                 session.add(NodeLabel(node_id=_NODE, user_id=owner, label="Roof"))
             await session.flush()
             await desktop_trust.start_epoch(session, desktop, declared, kind="linked", actor="owner", now=_NOW)
@@ -101,9 +114,18 @@ def test_a_move_takes_the_approval_away_before_the_pipeline_has_the_new_place(cl
     assert _held(client) == (2, "probation", [f"{kind} 2 node", _LINKED])
 
 
-def test_an_approved_desktop_is_at_once_where_the_fleet_node_beside_it_is(client, monkeypatch, request):
+def test_an_approved_desktop_is_at_once_where_its_owners_node_beside_it_is(client, monkeypatch, request):
     request.addfinalizer(node_sites._reset_for_tests)
     node_sites._reset_for_tests()
+
+    async def _the_owner_has_a_fleet_node():
+        async with async_session_maker() as session:
+            session.add(Node(node_id=_FLEET, node_ref=node_auth.mint_node_ref()))
+            await session.flush()
+            session.add(_claim(_FLEET, "owner"))
+            await session.commit()
+
+    _run(_the_owner_has_a_fleet_node())
     _seed(trust_state="probation")
     lat, lon = CONFIG["rx_lat"] + 0.0005, CONFIG["rx_lon"]
     monkeypatch.setitem(state.connected_nodes, _FLEET, {"config": {"rx_lat": lat, "rx_lon": lon}})
