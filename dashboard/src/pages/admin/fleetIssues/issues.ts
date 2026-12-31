@@ -204,10 +204,12 @@ export function sortIssues(
 
 /** The figure of the fleet's history that best shows an issue, for drawing it
  *  against time: whether the node was reachable, what its tracker made, how
- *  its deployments went, how long it has sat on its software. */
+ *  much of its radio's data it processed, how its deployments went, how long it
+ *  has sat on its software. */
 export function figureFor(issue: string): string {
   const name = issue.replace(/^Acknowledged: /, "");
   if (/^Tracker:/.test(name)) return "tracks_4h";
+  if (/^Radio:/.test(name)) return "radioShare24h";
   if (/deployment/i.test(name)) return "failed_deployments";
   if (/version differs|changed since|rollout|Dev build/i.test(name)) return "days_on_os";
   if (/Offline|overdue|tunnel|not receiving/i.test(name)) return "pct_online";

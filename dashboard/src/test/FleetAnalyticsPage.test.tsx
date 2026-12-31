@@ -43,6 +43,7 @@ const BLANK: AdminFleetRow = {
   status: "active",
   first_seen_at: null,
   last_seen_at: null,
+  radio_share_24h: null,
   claim_email: null,
   claim_verified: null,
   contact_email: null,
@@ -421,7 +422,7 @@ describe("the Fleet Visualization page", () => {
 
   it("draws the daily record's figures against time", () => {
     const keys = FIGURES.map((f) => f.key);
-    for (const key of ["tracks_day", "detections_day", "issues_medium", "availability24h", "tempC"]) {
+    for (const key of ["tracks_day", "detections_day", "issues_medium", "availability24h", "radioShare24h", "tempC"]) {
       expect(keys).toContain(key);
     }
   });

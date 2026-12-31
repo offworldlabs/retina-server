@@ -13,10 +13,14 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import NullPool, create_engine, func, select
 
 from core import state
 from core.nodes import Node, NodeConfig, NodeToken
+from pipeline.passive_radar import DEFAULT_NODE_CONFIG, PassiveRadarPipeline
+from services import node_sites, publication
+from services.fleet import build_fleet
+from services.frame_processor import process_one_frame
 from services.node_rate_limits import token_rate_limiter
 
 DETECTION = "/v1/nodes/detection"
@@ -238,6 +242,30 @@ async def test_the_restart_local_counter_travels_with_the_frame(registered_node,
 
     ((_, frame),) = _queued()
     assert (frame["seq"], frame["boot_id"]) == (41, "k3n8v2qp71ab")
+
+
+async def test_the_fleet_says_how_much_of_its_radios_data_a_node_processes(
+    registered_node, node_client, node_session, tmp_path, monkeypatch
+):
+    """From the frames' own times and the CPI of the configuration they name."""
+    token, node_id = registered_node
+    (await node_session.execute(select(NodeConfig))).scalars().one().cpi_s = 5.0
+    await _supersede_config(node_session, node_id)
+    monkeypatch.setattr(publication, "_engine", create_engine(f"sqlite:///{tmp_path}/nodes.db", poolclass=NullPool))
+    node_sites._reset_for_tests()
+    # Those under version 1, no longer the active one, are not counted.
+    for version, every in ((2, 50), (1, 5)):
+        for i in range(74):
+            token_rate_limiter.reset()
+            frame = _frame(t=1753900000 + i * every, seq=i, config_version=version)
+            node_client.post(DETECTION, headers=_auth(token), json=frame)
+    await node_session.rollback()
+    default = PassiveRadarPipeline(DEFAULT_NODE_CONFIG)
+    for queued in _queued():
+        process_one_frame(*queued, default)
+
+    (row,) = (await build_fleet(node_session, datetime.now(UTC)))["rows"]
+    assert (row["node_id"], row["radio_share_24h"]) == (node_id, 0.1)
 
 
 async def test_the_association_is_not_filed_as_a_position(registered_node, node_client):

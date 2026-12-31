@@ -711,6 +711,9 @@ export interface AdminFleetRow {
   status: string | null;
   first_seen_at: number | null;
   last_seen_at: number | null;
+  /** The share, 0 to 1, of its radio's data the node processed over the last
+   *  24 hours; null with less than an hour of it measured. */
+  radio_share_24h: number | null;
   claim_email: string | null;
   claim_verified: boolean | null;
   contact_email: string | null;

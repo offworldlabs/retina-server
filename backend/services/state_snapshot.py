@@ -2,8 +2,8 @@
 
 Saved every SAVE_INTERVAL_S (60 s) by a background task.  Restored once at startup.
 Persists: trust_scores, reputations, node_metrics, server_minutes,
-accuracy_samples, chain_entries, node_identities, iq_commitments, anomaly_log,
-simulation_config.
+radio_share, accuracy_samples, chain_entries, node_identities, iq_commitments,
+anomaly_log, simulation_config.
 """
 
 import hashlib
@@ -15,6 +15,7 @@ from collections import deque
 from dataclasses import asdict
 
 from core import state
+from services import radio_share
 from services.alerting import send_alert
 
 _SNAPSHOT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
@@ -53,6 +54,7 @@ def save_snapshot() -> None:
         "reputations": reps,
         "node_metrics": node_metrics,
         "server_minutes": state.node_analytics.server_minutes.to_state(),
+        "radio_share": radio_share.to_state(),
         "accuracy_samples": list(state.accuracy_samples),
         "chain_entries": dict(state.chain_entries),
         "node_identities": identities,
@@ -353,6 +355,7 @@ def restore_snapshot() -> bool:
         state.node_analytics.metrics[nid] = NodeMetrics.from_state(metrics_data)
     if "server_minutes" in snap:
         state.node_analytics.server_minutes = MinuteRing.from_state(snap["server_minutes"])
+    radio_share.restore(snap.get("radio_share", {}))
 
     # Accuracy samples
     samples_list = snap.get("accuracy_samples", [])

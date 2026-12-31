@@ -14,6 +14,7 @@ from retina_analytics.trust import AdsReportEntry, TrustScoreState
 from retina_custody.models import IQCapturePackage, NodeIdentity
 
 from core import state
+from services import radio_share
 from services.custody import ingest_chain_entry
 from services.state_snapshot import restore_snapshot, save_snapshot
 from tests.custody_helpers import ChainNode
@@ -130,6 +131,14 @@ class TestSnapshotRoundTrip:
         finally:
             state.node_analytics.metrics.pop("node-9", None)
             state.node_analytics.server_minutes = saved_up
+
+    def test_the_share_of_radio_data_processed_survives_round_trip(self, tmp_path):
+        radio_share.restore({"node-9": [[10, 1800.0, 3600.0]]})
+        with patch("services.state_snapshot._SNAPSHOT_PATH", str(tmp_path / "snap.json")):
+            save_snapshot()
+            radio_share.forget("node-9")
+            restore_snapshot()
+        assert radio_share.share("node-9", 0) == 0.5
 
     def test_accuracy_samples_survive_round_trip(self, tmp_path):
         from core import state

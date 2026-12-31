@@ -22,7 +22,7 @@ import orjson
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import state
-from services import fleet_data, fleet_issue_rules
+from services import fleet_data, fleet_issue_rules, radio_share
 from services.fleet import build_fleet
 from services.node_report_store import ERRORS_KEPT, all_reports
 
@@ -85,6 +85,7 @@ def day_records(
     now: float,
     since: float | None = None,
     so_far: Mapping[str, Mapping[str, Any]] | None = None,
+    radio: Mapping[str, float | None] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each node's entry for the 24 hours ending at `now` (epoch seconds).
 
@@ -93,7 +94,8 @@ def day_records(
     node_ref, `issues` the fleet's issues, and `previous` the last entry each
     node has, for the day's share of its running totals. `so_far` is the entry
     each node already has for this day and `since` when that was written (or
-    when the day began), for the day's count of errors.
+    when the day began), for the day's count of errors. `radio` is the share of
+    its radio's data each node processed on this day (services.radio_share).
 
     ``state`` is "down" for a node the server did not hear from in those 24
     hours and "ok" for one it did, whether or not it sent any data; how much
@@ -135,11 +137,13 @@ def day_records(
         counts = open_by_node.get(node_id, {})
         disk = _number(health.get("disk_free_mb"))
         week = _number(metrics.get("availability_7d"))
+        processed = (radio or {}).get(node_id)
 
         record: dict[str, Any] = {
             "state": "ok" if heard else "down",
             "availability24h": None if share is None else round(share * 100, 1),
             "availability7d": None if week is None else round(week * 100, 1),
+            "radioShare24h": None if processed is None else round(processed * 100, 1),
             "daysSinceFirstOnline": None if first_seen is None else int((now - first_seen) // DAY_S),
             "tracks": tracks,
             "detections": detections,
@@ -188,7 +192,8 @@ def check_issues(
         types = {node_id: entry.get("type") for node_id, entry in fleet_data.all_nodes().items()}
         last_seen = {str(row.get("node_id")): _seconds(row.get("last_seen_at")) for row in rows}
         rules = fleet_data.issues()["rules"]
-        found, clear = fleet_issue_rules.assess(records, last_seen, types, rules, now)
+        usual = fleet_issue_rules.usual_radio_shares(fleet_data.history()["days"], date)
+        found, clear = fleet_issue_rules.assess(records, last_seen, types, rules, now, usual)
         changed = fleet_data.apply_findings(date, found, clear, fleet_issue_rules.STANDS_FOR)
         counts = open_counts(fleet_data.issues()["issues"])
     except Exception:
@@ -196,6 +201,8 @@ def check_issues(
         return None
     for node_id, record in records.items():
         record.update(issue_figures(counts.get(node_id, {})))
+        if (node_id, fleet_issue_rules.RADIO_LOSS) in found:
+            record["radio_loss"] = 1
     return changed
 
 
@@ -223,10 +230,14 @@ async def record(session: AsyncSession, now: datetime, date: str | None = None, 
     days = fleet_data.history()["days"]
     previous = _latest_entries(days, date)
     today = next((day for day in days if day.get("date") == date), None) or {}
+    start = datetime.fromisoformat(date).replace(tzinfo=UTC).timestamp()
     # The day's errors are counted from its last write, or from its start.
-    since = _seconds(today.get("recorded_at")) or datetime.fromisoformat(date).replace(tzinfo=UTC).timestamp()
+    since = _seconds(today.get("recorded_at")) or start
+    # The day's own hours, not the last 24: a day the node was off would keep the
+    # figure of the day before, and count it again towards what is usual.
+    radio = {row["node_id"]: radio_share.share(row["node_id"], int(start // 3600)) for row in fleet["rows"]}
     records = day_records(
-        fleet["rows"], reports, analytics, issues, previous, now.timestamp(), since, today.get("nodes") or {}
+        fleet["rows"], reports, analytics, issues, previous, now.timestamp(), since, today.get("nodes") or {}, radio
     )
     if check:
         changed = check_issues(date, records, fleet["rows"], now.timestamp())

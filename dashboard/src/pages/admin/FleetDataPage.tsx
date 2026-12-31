@@ -486,6 +486,17 @@ const COLUMNS: readonly Column[] = [
     },
   },
   {
+    id: "radio",
+    label: "Radio data processed",
+    group: "Connectivity",
+    source: "server",
+    value: (r) => r.radioShare24h,
+    render: (r) => formatAvailability(r.radioShare24h),
+    help: {
+      text: "How much of what its radio received over the last 24 hours the node processed. Compare a node with itself: a slow one sits near 50% for good. Far below its usual, it is losing data. Blank for a polled radar, and with less than an hour measured.",
+    },
+  },
+  {
     id: "uptime",
     label: "Up Since Boot",
     group: "Connectivity",

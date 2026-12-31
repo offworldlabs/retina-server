@@ -176,6 +176,7 @@ describe("an issue's graph", () => {
     expect(figureFor("Offline")).toBe("pct_online");
     expect(figureFor("Acknowledged: Offline")).toBe("pct_online");
     expect(figureFor("Tracker: needs tuning")).toBe("tracks_4h");
+    expect(figureFor("Radio: losing data")).toBe("radioShare24h");
     expect(figureFor("Repeated deployment failures")).toBe("failed_deployments");
     expect(figureFor("OS version differs from fleet")).toBe("days_on_os");
     expect(figureFor("No name tag")).toBe("issues");

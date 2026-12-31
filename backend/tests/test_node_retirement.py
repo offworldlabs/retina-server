@@ -19,7 +19,7 @@ from config.constants import DISPOSABLE_SWEEP_INTERVAL_S
 from core import state
 from core.env_parsing import parse_comma_list
 from core.task_registry import TASK_EXPECTED_INTERVAL_S
-from services import node_retirement
+from services import node_retirement, radio_share
 from services.tasks import periodic
 
 _CFG = dict(rx_lat=34.85, rx_lon=-82.40, tx_lat=34.90, tx_lon=-82.30, max_range_km=50, max_bistatic_range_km=50)
@@ -94,11 +94,13 @@ class TestStaleDetection:
     def test_retiring_a_node_drops_its_frame_and_report_records(self, fleet):
         state.node_recent_frames["departed"] = deque([1.0])
         state.node_reported_state["departed"] = ("stalled", 1.0)
+        radio_share.restore({"departed": [[0, 1.0, 1.0]]})
 
         node_retirement.retire_node("departed")
 
         assert "departed" not in state.node_recent_frames
         assert "departed" not in state.node_reported_state
+        assert "departed" not in radio_share.node_ids()
 
 
 class TestRetireNode:

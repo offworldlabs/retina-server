@@ -2109,7 +2109,9 @@ or database row is changed.
 
 **What a day says.** `state` is `down` for a node the server did not hear from in
 those 24 hours and `ok` for one it did, whether or not it sent any data;
-`availability24h` is how much of the day its data arrived. The running totals
+`availability24h` is how much of the day its data arrived. `radioShare24h` is how
+much of its radio's data the node processed in the hours of that UTC day, left
+out with less than an hour measured. The running totals
 are kept with what they grew by that day (`tracks_day`, `detections_day`).
 `errors_day` is the errors the node reported that day, added up from one hourly
 write to the next, because the server holds only each node's last 64
@@ -2146,10 +2148,10 @@ takes one run of it, `{"date": "YYYY-MM-DD", "issues": [...]}` with every
 issue the run has open, and brings the file in line: an issue the run has is
 opened or kept going, and one open on file that the run no longer has is
 closed on the run's date. The kinds the daily check judges (Offline, Check-in
-overdue, the two Tracker kinds) on nodes the server hears from are left to it,
-both ways. An issue someone has edited on the page keeps its severity and
-known mark, and a `Lab` node's are held to Low as the daily check holds its
-own. A run with no issues is refused, since it would close everything.
+overdue, the two Tracker kinds, Radio: losing data) on nodes the server hears
+from are left to it, both ways. An issue someone has edited on the page keeps its
+severity and known mark, and a `Lab` node's are held to Low as the daily check
+holds its own. A run with no issues is refused, since it would close everything.
 
 A run may also bring what it read from Mender about each device, under
 `mender`: a batch as "Mender fleet data" below describes. It is stored with
@@ -2167,6 +2169,8 @@ the issues or, if either is refused, not at all.
 - *Tracker: no data*, for a node that checked in during the day and whose
   detections did not grow, and *Tracker: no tracks*, for one whose data arrived
   for at least half the day with detections and no new tracks.
+- *Radio: losing data*, for a node that processed under 25% of its radio's data,
+  or under half of what it usually does.
 
 A finding with an open issue keeps that issue going; one without opens a new
 one; an open issue judged clear is closed that day. An issue of any other kind
@@ -2178,6 +2182,24 @@ node, then whatever the file's `rules` say for the node (`nodes` with
 A severity set by hand on the page is not rated again, and the follow-up and
 the known mark are never touched. A check that fails is logged and the day is
 recorded without it.
+
+**Radio: losing data.** The node is up and sends frames, but too few: most of what
+its radio received was never processed, so it misses most aircraft. The share is
+worked out from the frames' own times and the node's `cpi_s`
+(`backend/services/radio_share.py`): at a CPI of 0.5 s, a frame every 5 s is 10%.
+An older node can sit near 50% for good, because processing a frame takes it
+longer than the CPI. So a node is compared with its own usual: the median of its
+last seven recorded days with a figure, at least three, days with this issue left
+out. Check first, on the node:
+
+1. The SDRplay service's log (`journalctl -u sdrplay.service`, or the
+   `sdrplay-api` container's on a Linux desktop) for `USB buffer overflow`. The lines
+   only show while blah2 has the SDK's debug level above Error.
+2. The C library versions of the host and of the blah2 image.
+   `docs/runtime-base-image.md` in blah2-arm says which work together and how to
+   read an image's.
+3. The CPU load. At its limit, the node is too slow for its settings. Idle, the
+   samples are lost before they reach blah2, which points at the two above.
 
 **Needs Followup.** A third status beside Open and Closed, set on the page. It
 is open wherever that is asked: on the uptime grid, in the counts, and to the
