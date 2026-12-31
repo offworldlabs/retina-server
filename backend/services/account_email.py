@@ -19,7 +19,8 @@ The link is a magic link under its own intent, so it can neither sign in nor
 claim, and no other link can confirm a change. An account has one change
 waiting at most (pending_address_changes): a new request replaces it and kills
 the earlier link in the same transaction, as a node's claim challenge is
-replaced. Confirming opens no session; it proves the new address and nothing
+replaced. The mail that carries the earlier link goes too, if it is still
+queued. Confirming opens no session; it proves the new address and nothing
 else.
 
 An account asking for itself is never told whose an address is: another
@@ -50,7 +51,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from pydantic import EmailStr, TypeAdapter, ValidationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.auth import (
@@ -61,6 +62,7 @@ from core.auth import (
     peek_magic_link,
     redeem_magic_link_in,
 )
+from core.nodes import NodeClaimChallenge
 from core.rate_counters import RateCounter
 from core.users import (
     MagicLink,
@@ -74,7 +76,7 @@ from core.users import (
 )
 from services import claim_links, mail, mail_outbox, mail_templates, review_setting
 from services.email_address import MAX_ADDRESS_LENGTH, is_address
-from services.node_claim_store import drop_challenge, read_challenge
+from services.node_claim_store import drop_challenge
 from services.node_rate_limits import CLAIM_LIMITS, _counter_key, _spend
 
 logger = logging.getLogger(__name__)
@@ -351,14 +353,15 @@ async def _send_link(
         # wait here would say this one is free. Answered as a taken one is:
         # nothing new is minted, the links already out for it still work, and
         # the change the account had waiting goes.
-        await _drop_waiting(session, user_key)
+        await withdraw_change(session, user_key)
         logger.info("Account %s asked for an address holding all the links it may and was sent no link", user_key)
         return
-    displaced = await _put_pending(session, user_key, address, _hash_token(token), now)
+    handle = _hash_token(token)
+    displaced = await _put_pending(session, user_key, address, handle, now)
     if displaced is not None:
         # Dies with the row that named it, so a link mailed to a mistyped
         # address stops working once it is corrected.
-        await session.execute(delete(MagicLink).where(MagicLink.token_hash == displaced))
+        await _kill_link(session, displaced)
     rendered = mail_templates.address_change(landing + token, CHANGE_EXPIRY_S // 60)
     await mail_outbox.enqueue(
         session,
@@ -366,6 +369,7 @@ async def _send_link(
         kind=mail_outbox.KIND_ADDRESS_CHANGE,
         # The link's own expiry, so a mail held up past it is never sent.
         expires_at=now + CHANGE_EXPIRY_S,
+        handle=handle,
         now=now,
     )
     logger.info("Account %s has an address change waiting for its link", user_key)
@@ -384,7 +388,7 @@ async def _turn_away(session: AsyncSession, user_key: str, holder: User, address
     as one link is for a free address, and the work a request does cannot
     tell a retired address from one in use or a free one.
     """
-    await _drop_waiting(session, user_key)
+    await withdraw_change(session, user_key)
     former = None if normalise_email(holder.email) == address else address
     rendered = mail_templates.address_taken(former=former)
     await mail_outbox.enqueue(
@@ -397,13 +401,22 @@ async def _turn_away(session: AsyncSession, user_key: str, holder: User, address
     logger.info("Account %s asked for another account's address and was sent no link", user_key)
 
 
-async def _drop_waiting(session: AsyncSession, user_key: str) -> None:
-    """End the change the account has waiting, and kill its link, in
-    request_change's transaction."""
+async def withdraw_change(session: AsyncSession, user_key: str) -> None:
+    """End the change the account has waiting, and kill its link, in the
+    caller's transaction. For a request here, and for an account's deletion
+    (core/sessions.py, remove_account)."""
     waiting = await session.get(PendingAddressChange, user_key)
     if waiting is not None:
-        await session.execute(delete(MagicLink).where(MagicLink.token_hash == waiting.handle))
+        await _kill_link(session, waiting.handle)
         await session.delete(waiting)
+
+
+async def _kill_link(session: AsyncSession, handle: str) -> None:
+    """Kill a change's link, and stop the mail that carries it if that is still
+    queued. Found by the link rather than by the address, which another
+    account may be waiting for as well, on a link of its own."""
+    await session.execute(delete(MagicLink).where(MagicLink.token_hash == handle))
+    await mail_outbox.cancel_link(session, handle, kind=mail_outbox.KIND_ADDRESS_CHANGE)
 
 
 async def _put_pending(session: AsyncSession, user_key: str, address: str, handle: str, now: float) -> str | None:
@@ -497,6 +510,9 @@ async def _swap(session: AsyncSession, token: str, now: float) -> tuple[str, str
     if account is None or not account.is_active:
         raise Refused(400, DEAD_LINK)
     await session.delete(waiting)
+    # Still queued when the provider took it and its answer was lost. The link
+    # is spent, so sending the mail again would only carry a dead one.
+    await mail_outbox.cancel_link(session, waiting.handle, kind=mail_outbox.KIND_ADDRESS_CHANGE)
     old = account.email
     if normalise_email(old) != address:
         if await _holder(session, address, account.id) is not None:
@@ -525,8 +541,12 @@ async def _swap(session: AsyncSession, token: str, now: float) -> tuple[str, str
                 MagicLink.used_at.is_(None),
             )
         )
-        # So would a claim link there, binding its node to the account first.
-        await _withdraw_claims(session, mailed_to_old)
+        # So would a claim link there, binding its node to the account first:
+        # one for the old address, or one for an address the account retired
+        # before, which claim_links.queue forwarded there. Either finds the
+        # account through the address it names. A node that asks again is
+        # mailed at the account's new address.
+        await withdraw_claims(session, mailed_to_old)
         rendered = mail_templates.address_changed()
         await mail_outbox.enqueue(
             session,
@@ -548,38 +568,56 @@ async def _retired_by(session: AsyncSession, user_key: str) -> list[str]:
     return [email for email in retired.all() if await forwarding_address(session, email) is not None]
 
 
-async def _withdraw_claims(session: AsyncSession, addresses: list[str]) -> None:
-    """Kill every claim link still out for `addresses`, in confirm's transaction,
-    and with it the challenge it was for and the claim mail queued to carry it.
+async def withdraw_mail(session: AsyncSession, user_key: str, address: str) -> None:
+    """Stop the mail still queued to the account that is no use once it is
+    deleted, in remove_account's transaction (core/sessions.py), while its
+    retired addresses are still on record. `address` is the one it has,
+    normalised.
 
-    Those are the links in the old mailbox: the ones for the old address, and
-    the ones for addresses the account retired before, whose mail
-    claim_links.queue forwarded there. Any of them finds the account through
-    the address it names, so whoever reads that mailbox could bind its node to
-    the account and be signed in by the click.
+    That is a sign-in link, which dies with the account, and the request to let
+    a node register again, on the page of a node the account has just handed
+    back. Either may have been queued to an address it has retired since. The
+    notices about an address still go: they ask for nothing and say what
+    happened. So does a claim mail to `address`, whose link still works.
+    """
+    addresses = [address, *await _retired_by(session, user_key)]
+    await mail_outbox.cancel_to(session, addresses, kinds=(mail_outbox.KIND_SIGN_IN, mail_outbox.KIND_REREGISTER_HELD))
+
+
+async def withdraw_claims(session: AsyncSession, addresses: list[str]) -> None:
+    """Kill every claim link still out for `addresses`, in the caller's
+    transaction, and with it the challenge it was for and the claim mail queued
+    to carry it. For an address change here, and for an account's deletion
+    (core/sessions.py, remove_account).
 
     A node waiting on one reads unclaimed with its address on file, as a
-    declined link leaves it, so whoever is at the node can ask again, and that
-    mail goes to the account's new address. A node whose challenge is another
-    link by now keeps it, and the mail queued for it.
+    declined link leaves it, so whoever is at the node can ask again. A node
+    whose challenge is for another address by now keeps it, and the mail queued
+    for it.
+
+    The challenges are found by the address they are for, which is always their
+    link's, rather than through the link: an expired link's row is swept
+    (core/auth.py, sweep_expired_links), and its challenge, which can still
+    renew it, has to go all the same. One whose link is still there once the
+    unspent ones are deleted stays, since that link is spent: its click or its
+    decline is being recorded, in a transaction after the spend's
+    (services/node_claiming.py), and a decline is recorded by its challenge.
     """
-    links = (
-        await session.execute(
-            select(MagicLink.token_hash, MagicLink.node_id).where(
-                MagicLink.email.in_(addresses),
-                MagicLink.intent == claim_links.INTENT_CLAIM,
-                MagicLink.used_at.is_(None),
-            )
+    if not addresses:
+        return
+    await session.execute(
+        delete(MagicLink).where(
+            MagicLink.email.in_(addresses),
+            MagicLink.intent == claim_links.INTENT_CLAIM,
+            MagicLink.used_at.is_(None),
         )
-    ).all()
-    for handle, node_id in links:
-        await claim_links.invalidate_in(session, handle)
-        if node_id is None:
-            continue
-        challenge = await read_challenge(session, node_id)
-        if challenge is not None and challenge.handle == handle:
-            # Every claim mail queued for the node carries this challenge's
-            # link, since a new challenge cancels the mail queued for the one
-            # it replaces.
-            await mail_outbox.cancel(session, node_id=node_id)
-            await drop_challenge(session, node_id)
+    )
+    spent = exists().where(MagicLink.token_hash == NodeClaimChallenge.handle)
+    waiting = await session.scalars(
+        select(NodeClaimChallenge.node_id).where(NodeClaimChallenge.email.in_(addresses), ~spent)
+    )
+    for node_id in waiting.all():
+        # Every claim mail queued for the node carries this challenge's link,
+        # since a new challenge cancels the mail queued for the one it replaces.
+        await mail_outbox.cancel(session, node_id=node_id)
+        await drop_challenge(session, node_id)

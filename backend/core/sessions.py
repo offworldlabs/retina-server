@@ -40,7 +40,7 @@ import jwt
 from fastapi import Response
 from fastapi.requests import HTTPConnection
 from jwt.utils import base64url_decode, base64url_encode
-from sqlalchemy import ColumnElement, and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
@@ -48,11 +48,10 @@ from sqlalchemy.orm.attributes import set_committed_value
 from core.anomaly_alerts import delete_account_alert_data
 from core.auth import INTENT_SIGNIN, _hash_token
 from core.node_links import NodeLinkRequest
-from core.nodes import Desktop, NodeClaim
+from core.nodes import Desktop, NodeClaim, NodeLabel, NodeReregisterApproval
 from core.users import (
     JWT_SECRET,
     MagicLink,
-    PendingAddressChange,
     RetiredAddress,
     RetiredLegacyToken,
     User,
@@ -61,8 +60,7 @@ from core.users import (
     forwarding_address,
     normalise_email,
 )
-from services import account_email, claim_links, mail_outbox
-from services.node_claim_store import drop_challenge, read_challenge
+from services import account_email
 
 logger = logging.getLogger(__name__)
 
@@ -733,16 +731,18 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     """Delete an account that owns no node, with everything it signs in by, in one transaction.
 
     The row and the sign-in links outstanding for its address go together, and
-    so does the link of a change of address it had waiting, which is keyed on
-    the new address rather than on the account. The row takes its sessions,
-    the retirements of its JWT cookies and that waiting change with it (ON
-    DELETE CASCADE): a cookie naming an account that is gone resolves to
-    nobody either way. The address is nobody's afterwards. Claim links to it
-    stay, as they are about a node rather than the account, and one clicked
-    later makes a new account. Those to an address it retired go, with their
-    claims' challenges and mail (_withdraw_forwarded_claims). Used links of
-    every kind go from its address and from each one it retired, as nothing
-    reads a used link again.
+    so does a change of address it had waiting, with its link, which is keyed
+    on the new address rather than on the account. Mail still queued with one
+    of those links is not sent, nor is one about a node it owned asking to
+    register again (services/account_email.py, withdraw_change and
+    withdraw_mail). The row takes its sessions and the retirements of its JWT
+    cookies with it (ON DELETE CASCADE): a cookie naming an account that is
+    gone resolves to nobody either way. The address is nobody's afterwards.
+    Claim links to it stay, as they are about a node rather than the account,
+    and one clicked later makes a new account. Those to an address it retired
+    go, with their claims' challenges and mail (_withdraw_forwarded_claims).
+    Used links of every kind go from its address and from each one it retired,
+    as nothing reads a used link again.
 
     Another account may have retired the address before this one had it,
     which a rollback across migration 0025 leaves, and that account's claim to
@@ -754,6 +754,13 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
     address and not this one, and with neither account left at it a click
     would make an account there, verified and signed in. A link does not say
     which mailbox it went to, so all of them go, and their nodes ask again.
+
+    Every name it gave a node goes as well, whoever owns the node now: a label
+    outlives the release of its node, and nobody but the account was ever shown
+    it. The approvals for a node to register again stay, as the node's record
+    of who allowed what, and name the account by its id alone. Ones saved
+    before owners were named by id hold an address the account had, which is
+    rewritten to the id.
 
     Whether a node names it is read under the write lock, so the answer holds
     to the commit. A claim that bound a node before the lock is seen, and
@@ -797,17 +804,33 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
             if retired_by is not None and retired_by != user_key:
                 # And the claim links on it, some of which that account's
                 # mailbox holds.
-                await _withdraw_claim_links(db, [address])
+                await account_email.withdraw_claims(db, [address])
             await db.execute(delete(MagicLink).where(MagicLink.email == address, MagicLink.intent == INTENT_SIGNIN))
             await db.execute(
                 delete(MagicLink).where(MagicLink.email.in_([address, *retired]), MagicLink.used_at.is_not(None))
             )
-            # Before the row, whose cascade takes the change that names it.
-            waiting = select(PendingAddressChange.handle).where(PendingAddressChange.user_id == user_key)
+            # Before the row, whose cascade takes the waiting change and the
+            # retired addresses, which these two read.
+            await account_email.withdraw_change(db, user_key)
+            await account_email.withdraw_mail(db, user_key, address)
+            await db.execute(delete(NodeLabel).where(NodeLabel.user_id == user_key))
+            # By the granter's id, so an approval from before a change of
+            # address is reached too, and an administrator's is left alone.
             await db.execute(
-                delete(MagicLink).where(
-                    MagicLink.token_hash.in_(waiting), MagicLink.intent == account_email.INTENT_EMAIL_CHANGE
+                update(NodeReregisterApproval)
+                .where(
+                    NodeReregisterApproval.granted_by_role == "owner",
+                    NodeReregisterApproval.granted_by_user_id == user_key,
                 )
+                .values(granted_by=user_key)
+            )
+            # By address, in whatever case it was stored. The row does not say
+            # in which role somebody cancelled, so the account's address goes
+            # even where they cancelled as an administrator.
+            await db.execute(
+                update(NodeReregisterApproval)
+                .where(func.lower(NodeReregisterApproval.cancelled_by).in_([address, *retired]))
+                .values(cancelled_by=user_key)
             )
             # The computers it answered, and what lets it link back the desktops
             # it unlinked. What is left of those names no person and no computer.
@@ -824,55 +847,21 @@ async def remove_account(user_id: str | uuid.UUID, *, now: datetime | None = Non
 
 async def _withdraw_forwarded_claims(db: AsyncSession, retired: list[str]) -> None:
     """Kill every claim link still out for an address the account retired and
-    is mailed for, in remove_account's transaction (_withdraw_claim_links).
+    is mailed for, in remove_account's transaction, with its node's challenge
+    and queued mail (services/account_email.py, withdraw_claims).
 
     Their mail went to the address the account has now (services/claim_links.py,
     queue), so whoever holds one proved that address and not the one the link
     names. While the account stands, a click binds the node to it. Once it is
     gone, nothing ties the two addresses together, and a click would make an
-    account at the retired one, verified, owning the node and signed in. The
-    links to the account's own address are left: whoever clicks one proved it.
+    account at the retired one, verified, owning the node and signed in. A node
+    that asks again is mailed at that address itself, which is nobody's by then.
+    The links to the account's own address are left: whoever clicks one proved it.
     So are those to a retired address another account has as its own, which
     is mailed itself (core/users.py, forwarding_address).
     """
     forwarded = [email for email in retired if await forwarding_address(db, email) is not None]
-    await _withdraw_claim_links(db, forwarded)
-
-
-async def _withdraw_claim_links(db: AsyncSession, addresses: list[str]) -> None:
-    """Kill every claim link still out for `addresses`, in remove_account's
-    transaction, and with it the challenge it was for and the claim mail
-    queued to carry it.
-
-    The steps an address change takes for the links in the old mailbox
-    (services/account_email.py, _withdraw_claims). A node waiting on one reads
-    unclaimed with its address on file, so whoever is at it can ask again, and
-    that mail goes to the address itself, which is nobody's once the account
-    is gone. A node whose challenge is another link by now keeps it, and the
-    mail queued for it.
-    """
-    if not addresses:
-        return
-    links = (
-        await db.execute(
-            select(MagicLink.token_hash, MagicLink.node_id).where(
-                MagicLink.email.in_(addresses),
-                MagicLink.intent == claim_links.INTENT_CLAIM,
-                MagicLink.used_at.is_(None),
-            )
-        )
-    ).all()
-    for handle, node_id in links:
-        await claim_links.invalidate_in(db, handle)
-        if node_id is None:
-            continue
-        challenge = await read_challenge(db, node_id)
-        if challenge is not None and challenge.handle == handle:
-            # Every claim mail queued for the node carries this challenge's
-            # link, since a new challenge cancels the mail queued for the one
-            # it replaces.
-            await mail_outbox.cancel(db, node_id=node_id)
-            await drop_challenge(db, node_id)
+    await account_email.withdraw_claims(db, forwarded)
 
 
 def set_session_cookie(response: Response, token: str, session: UserSession, *, now: datetime | None = None) -> None:
