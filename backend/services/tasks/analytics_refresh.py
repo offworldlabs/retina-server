@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 
 import numpy as np
 import orjson
@@ -22,7 +22,7 @@ from config.constants import (
     DELAY_MATCH_THRESHOLD_US as _DELAY_MATCH_THRESHOLD_US,
 )
 from core import state
-from services import fov_detectability, performance_store
+from services import fov_detectability, performance_store, public_overlaps
 from services.geo import bearing_deg, bistatic_delay_us, haversine_km, node_beam_params, point_in_beam
 from services.geo import valid_latlon as _valid_latlon
 from services.id_utils import multinode_hex_from_key
@@ -31,7 +31,6 @@ from services.node_kind import is_synthetic_node
 from services.node_refs import (
     owner_identity,
     public_analytics,
-    public_identity,
     public_name,
     public_records,
     published_identity,
@@ -154,6 +153,7 @@ def _reset_for_tests() -> None:
     _COVERAGE_PENDING.clear()
     _COVERAGE_PENDING_SINCE.clear()
     _DETECTED_RECENTLY.clear()
+    public_overlaps._reset_for_tests()
 
 
 def _quantize_digest(digest: tuple) -> tuple:
@@ -407,6 +407,23 @@ def _public_location_block(node_id: str, cfg: dict) -> dict:
     }
 
 
+def _overlaps_payload(zones: Iterable[dict], registered: Iterable[str], private: Container[str]) -> bytes:
+    """The /api/radar/association/overlaps body over these zones and nodes.
+
+    Only the zones with actual overlap, to keep the payload small. A zone names
+    both of its nodes, so it survives only if both resolve and neither is private.
+    """
+    overlaps = []
+    for zone in zones:
+        if not zone["has_overlap"]:
+            continue
+        a, b = published_identity(zone["node_a"], private), published_identity(zone["node_b"], private)
+        if a is not None and b is not None:
+            overlaps.append({**zone, "node_a": a, "node_b": b})
+    nodes = [ref for nid in registered if (ref := published_identity(nid, private)) is not None]
+    return orjson.dumps({"overlaps": overlaps, "registered_nodes": nodes}, option=orjson.OPT_SERIALIZE_NUMPY)
+
+
 def _refresh_analytics_and_nodes():
     """Heavy work: recompute analytics, nodes, and overlaps → store as bytes."""
     # Co-located receivers share one fuzz offset, and the pairs that ALMOST
@@ -537,27 +554,18 @@ def _refresh_analytics_and_nodes():
     }
     state.latest_nodes_bytes = orjson.dumps(nodes_data, option=orjson.OPT_SERIALIZE_NUMPY)
 
-    # Overlaps: only include zones with actual overlap to keep payload small.
-    # A zone names both of its nodes, so it survives only if both resolve and
-    # neither is private: half a pair describes a baseline between a known node
-    # and an unnamed one.  Same _private as the node listing above, so the two
+    # Overlaps, with the same _private as the node listing above, so the two
     # payloads leave out the same nodes.
-    _overlaps = []
-    for _z in state.node_associator.get_overlap_summary():
-        if not _z["has_overlap"] or _z["node_a"] in _private or _z["node_b"] in _private:
-            continue
-        _a, _b = public_identity(_z["node_a"]), public_identity(_z["node_b"])
-        if _a is None or _b is None:
-            continue
-        _overlaps.append({**_z, "node_a": _a, "node_b": _b})
     # Keys snapshotted before resolving them: a ref lookup can block on a cache
     # refresh, and the associator registers nodes from another thread.
     _registered = list(state.node_associator.node_geometries.keys())
-    overlaps_data = {
-        "overlaps": _overlaps,
-        "registered_nodes": [r for n in _registered if (r := published_identity(n, _private)) is not None],
-    }
-    state.latest_overlaps_bytes = orjson.dumps(overlaps_data, option=orjson.OPT_SERIALIZE_NUMPY)
+    state.latest_overlaps_bytes = _overlaps_payload(state.node_associator.get_overlap_summary(), _registered, _private)
+
+    # Real-only variant, as for the analytics above, over the zones built from
+    # the published points.
+    _real = [nid for nid in _registered if nid in real_node_ids and nid not in _private]
+    public_overlaps.rebuild(_real)
+    state.latest_overlaps_real_bytes = _overlaps_payload(public_overlaps.zones(), _real, _private)
 
     # Solver-vs-ADS-B accuracy statistics
     _refresh_accuracy_stats()

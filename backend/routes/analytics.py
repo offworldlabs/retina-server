@@ -19,7 +19,7 @@ from core import state
 from core.data_access import Principal, require_data_access
 from core.radar_key import radar_key_admits
 from routes.output import once_per_source, real_node_ids
-from services import anomaly_events, node_bias, performance_views
+from services import anomaly_events, node_bias, performance_views, public_overlaps
 from services.node_refs import id_for_identity, public_analytics, public_identity, published_identity
 from services.public_location import public_node_summary
 from services.publication import is_private, private_node_ids
@@ -144,45 +144,22 @@ async def submit_adsb_report(
 async def association_overlaps(principal: Principal = Depends(require_data_access)):
     """Which node pairs have an overlapping detection zone, and how big it is.
 
-    Serves no geometry, so nothing here is fuzzed and it stays public.  The
-    overlap zones are computed FROM node positions, but
-    ``NodeAssociator.get_overlap_summary()`` emits only the two node ids, a
-    grid-point count, the delay/Doppler gates and a has_overlap flag — no
-    coordinates, no grid, no extent.  Both ids are published as node_refs, as
-    is every entry of ``registered_nodes``; the same is true of the copy
-    ``/api/radar/association/status`` serves, which must stay in ref space or
-    the two payloads join on a shared pair to give the mapping away.  A node
-    registered private is in neither: no zone that names it, no entry in
-    ``registered_nodes`` (services/tasks/analytics_refresh.py).
-    A pair count and a gate width constrain the inter-node distance far too
-    loosely to locate either node, so admin-gating this would cost the map its
-    coverage layer and buy nothing.  If this payload ever grows a lat/lon (a
-    zone centroid, a bounding box, the grid itself), it has to be rebuilt from
-    published positions or moved behind require_admin before it ships.
+    One entry per overlapping pair: its two nodes, the number of grid points
+    that lie in both footprints, the delay and Doppler gates and a has_overlap
+    flag. ``registered_nodes`` lists every node the service holds a geometry
+    for. Nodes are named by ref, here and in the copy
+    ``/api/radar/association/status`` serves. A node registered private is in
+    neither: no zone that names it, no entry in ``registered_nodes``.
 
     A key or a session is shown the real nodes alone: no zone naming another
-    node, and no other node among ``registered_nodes``.
+    node, and no other node among ``registered_nodes``. Its zones are computed
+    from the point each node is published at, as ``/api/radar/nodes`` lists it,
+    and from the transmitter, range and beam the node declares
+    (services/public_overlaps.py). Internal access is shown the zones
+    association pairs detections with.
     """
-    cached = state.latest_overlaps_bytes
-    return Response(content=cached if principal.internal else _real_overlaps(cached), media_type="application/json")
-
-
-@once_per_source
-def _real_overlaps(source: bytes) -> bytes:
-    # The payload names nodes by ref, and only the node behind a ref says
-    # whether it is real; a synthetic node publishes under its own id.
-    real = real_node_ids()
-
-    def is_real(ref: str) -> bool:
-        return id_for_identity(ref) in real
-
-    overlaps = orjson.loads(source)
-    return orjson.dumps(
-        {
-            "overlaps": [z for z in overlaps.get("overlaps", []) if is_real(z["node_a"]) and is_real(z["node_b"])],
-            "registered_nodes": [ref for ref in overlaps.get("registered_nodes", []) if is_real(ref)],
-        }
-    )
+    cached = state.latest_overlaps_bytes if principal.internal else state.latest_overlaps_real_bytes
+    return Response(content=cached, media_type="application/json")
 
 
 @router.get("/api/radar/accuracy")
@@ -241,15 +218,18 @@ async def association_status(principal: Principal = Depends(require_data_access)
     looking like live telemetry.  They are replaced by the counters that do
     move on the path in use.
 
-    Unauthenticated, and its sibling ``/api/radar/association/overlaps``
-    publishes the same pair list under refs, so every identifier here is a ref
-    too: one payload naming a pair by id beside another naming it by ref is a
-    join on a shared key, and the mapping comes out of it.
+    Every node is named by its ref, as in its sibling
+    ``/api/radar/association/overlaps``. ``overlaps`` lists the same zones and
+    the pairs that do not overlap, and ``overlap_zones`` counts both. For a key
+    or a session they too are computed from the points the nodes are published
+    at.
 
     A node registered private is left out as it is from the overlaps payload:
-    no pending_tracks entry, no zone naming it, and not in the two counts,
-    which would otherwise say how many there are. For a key or a session so
-    is every node that is not real; the counters are process-wide and stay.
+    no pending_tracks entry, no zone naming it, and not in the two counts. For
+    a key or a session so is every node that is not real. The counters are
+    process-wide: they say what association has done since boot, for no node in
+    particular. ``pending_tracks`` is how many confirmed tracks a node last
+    submitted, whatever its position.
     """
     _a = state.node_associator
     _private = private_node_ids()
@@ -263,7 +243,8 @@ async def association_status(principal: Principal = Depends(require_data_access)
         for nid, tracks in list(_a._pending_tracks.items())
         if _shown(nid) and (ref := published_identity(nid, _private)) is not None
     }
-    _zones = [z for z in _a.get_overlap_summary() if _shown(z["node_a"]) and _shown(z["node_b"])]
+    _held = _a.get_overlap_summary() if principal.internal else public_overlaps.zones()
+    _zones = [z for z in _held if _shown(z["node_a"]) and _shown(z["node_b"])]
     # A zone names both of its nodes, so it survives only if both resolve, the
     # same rule the overlaps payload applies.
     _overlaps = []

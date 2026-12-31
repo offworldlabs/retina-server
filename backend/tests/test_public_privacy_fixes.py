@@ -14,6 +14,7 @@ would rewrite the cached payloads these tests build.
 
 import asyncio
 import hashlib
+from itertools import combinations
 
 import orjson
 import pytest
@@ -23,17 +24,20 @@ from retina_custody.canonical import canonicalize
 from retina_custody.models import NodeIdentity
 
 from core import state
-from core.nodes import Node
+from core.nodes import Node, NodeClaim
 from core.users import async_session_maker
 from main import app
-from services import node_auth, node_refs, publication
+from services import node_auth, node_refs, public_overlaps, publication
+from services.node_registration import register_node_blocking
 from services.tasks.analytics_refresh import _refresh_analytics_and_nodes
+from tests.route_helpers import entitled_key_headers
 
 # Real-node ids: none of the synthetic prefixes, which publish under their own
 # ids, and not the polled prefix, which probation answers for.
 _PRIV = "retprv00001"
 _PUB = "retpub00001"
 _PUB2 = "retpub00002"
+_PUB3 = "retpub00003"
 
 # str() of a peername tuple, which is how services/tcp_handler.py stores it.
 # 192.0.2.0/24 is the documentation range.
@@ -287,6 +291,48 @@ class TestAssociationStatus:
     def test_nothing_names_it_anywhere_in_the_body(self, status):
         for value in (_PRIV, _ref(_PRIV)):
             assert value.encode() not in status.content, value
+
+
+def test_a_key_is_shown_zones_computed_from_the_published_points(api, seed):
+    """_PUB2 joins the site of its owner's _PUB, so it is published there wherever it stands within it."""
+    shown = [_PUB, _PUB2, _PUB3]
+    seed(**dict.fromkeys(shown, "public"), **{_PRIV: "private"})
+
+    async def _caller() -> dict[str, str]:
+        async with async_session_maker() as session:
+            session.add_all(NodeClaim(node_id=nid, user_id="owner-1", verified=True) for nid in (_PUB, _PUB2))
+            await session.commit()
+        return await entitled_key_headers("contributor@example.com")
+
+    key = asyncio.run(_caller())
+
+    def _place(**latitudes: float) -> None:
+        for nid, lat in latitudes.items():
+            config = {"rx_lat": lat, "rx_lon": -82.0, "tx_lat": 33.9, "tx_lon": -82.2, "max_range_km": 60.0}
+            state.connected_nodes[nid] = {"is_synthetic": nid.startswith("synth-"), "config": config}
+            register_node_blocking(nid, config)
+        _refresh_analytics_and_nodes()
+
+    def _answers(headers: dict[str, str]) -> list[dict]:
+        overlaps, status = (
+            _body(api.get(f"/api/radar/association/{p}", headers=headers)) for p in ("overlaps", "status")
+        )
+        del status["assoc_world_skipped_pairs"]  # rises with every registration
+        return [overlaps, status]
+
+    _place(**{_PUB: 34.0, _PUB2: 34.0012, _PUB3: 34.15, _PRIV: 34.1, "synth-node-1": 34.1})
+    internal, keyed = _answers({}), _answers(key)
+    assert keyed[0]["registered_nodes"] == [_ref(nid) for nid in shown]
+    assert _pairs(keyed[0]) == _pairs(keyed[1]) == [(_ref(a), _ref(b)) for a, b in combinations(shown, 2)]
+    assert keyed[0]["overlaps"][0].keys() == internal[0]["overlaps"][0].keys()
+
+    _place(**{_PUB2: 33.9988})
+    assert _answers(key) == keyed
+    assert all(now != before for now, before in zip(_answers({}), internal, strict=True))
+    assert public_overlaps.rebuild(shown) == 0
+
+    _place(**{_PUB3: 34.2})
+    assert all(now != before for now, before in zip(_answers(key), keyed, strict=True))
 
 
 # ── Before the policy has been read ──────────────────────────────────────────
