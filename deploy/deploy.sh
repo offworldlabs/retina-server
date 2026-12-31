@@ -122,7 +122,7 @@ preflight() {
     if [ "$DEPLOY_ENV" = prod ]; then
         # Production refuses to import without it (backend/core/users.py), and
         # 32 characters rejects the placeholder published in backend/.env.example.
-        grep -E '^JWT_SECRET=' backend/.env 2>/dev/null | tail -1 | grep -qE '^JWT_SECRET=.{32,}$' ||
+        grep -qE '^JWT_SECRET=.{32,}$' < <(grep -E '^JWT_SECRET=' backend/.env 2>/dev/null | tail -1) ||
             fail "backend/.env has no effective JWT_SECRET of at least 32 characters, and production refuses to boot without one. On the droplet, replacing any existing line: printf 'JWT_SECRET=%s\n' \"\$(openssl rand -hex 32)\" >> ${APP_DIR}/backend/.env"
     fi
 
@@ -134,8 +134,8 @@ preflight() {
     local key_from=""
     [ "$DEPLOY_ENV" != prod ] || key_from=" to the RADAR_API_KEY secret's value"
     [ "$DEPLOY_ENV" != staging ] || key_from=" to the STAGING_RADAR_API_KEY secret's value"
-    grep -E '^[[:space:]]*(export[[:blank:]]+)?RADAR_API_KEY[[:space:]]*[=:]' backend/.env 2>/dev/null | tail -1 |
-        grep -qE "^[^=:]*[=:][[:space:]]*([^[:space:]\"']|\"[^\"]|'[^'])" ||
+    grep -qE "^[^=:]*[=:][[:space:]]*([^[:space:]\"']|\"[^\"]|'[^'])" \
+        < <(grep -E '^[[:space:]]*(export[[:blank:]]+)?RADAR_API_KEY[[:space:]]*[=:]' backend/.env 2>/dev/null | tail -1) ||
         fail "backend/.env on $(hostname) has no effective RADAR_API_KEY, and without one the server refuses to boot. Set it in ${APP_DIR}/backend/.env${key_from} and deploy again. The running stack is untouched."
     if [ "$DEPLOY_ENV" != test ]; then
         # nginx verifies Cloudflare's client certificate and will not start
