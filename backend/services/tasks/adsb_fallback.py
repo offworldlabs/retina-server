@@ -27,6 +27,7 @@ from typing import NamedTuple
 from clients.adsb_service import AdsbServiceClient, RateLimited
 from config.constants import ADSB_FALLBACK_INTERVAL_S
 from core import state
+from services import probation
 from services.adsb_regions import Region, regions_for_nodes
 from services.known_claiming import KNOWN_CLAIM_MAX_FIX_AGE_S
 from services.node_config import position_status
@@ -80,14 +81,15 @@ def positioned_real_nodes() -> list[tuple[str, float, float]]:
 def real_node_regions() -> list[Region]:
     """Query regions over every positioned_real_nodes receiver.
 
-    Recomputed only when the positions change, so regions_for_nodes's cap
-    warning is not repeated every cycle.
+    Recomputed only when a position changes or a node enters or leaves
+    probation, so regions_for_nodes's cap warning is not repeated every cycle.
     """
     global _regions_key, _regions
-    positions = [(lat, lon) for _, lat, lon in positioned_real_nodes()]
-    key = tuple(sorted(positions))
+    nodes = [(lat, lon, probation.in_probation(node_id)) for node_id, lat, lon in positioned_real_nodes()]
+    key = tuple(sorted(nodes))
     if key != _regions_key:
-        _regions_key, _regions = key, regions_for_nodes(positions)
+        positions = [(lat, lon) for lat, lon, _ in nodes]
+        _regions_key, _regions = key, regions_for_nodes(positions, [held for _, _, held in nodes])
     return _regions
 
 

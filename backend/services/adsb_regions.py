@@ -7,7 +7,7 @@ spread rather than by headcount: a node joining an existing metro costs nothing.
 
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -304,21 +304,31 @@ def regions_covering(positions: Iterable[tuple[Any, Any]]) -> list[Region]:
     return [_region_from_members(row, col, members) for (row, col), members in groups.items()]
 
 
-def regions_for_nodes(positions: list[tuple[float, float]]) -> list[Region]:
+def regions_for_nodes(positions: list[tuple[float, float]], on_probation: Sequence[bool] | None = None) -> list[Region]:
     """Query regions covering every positioned node.
 
     Ordered busiest first so the cap sheds the least-populated regions, and
     tie-broken on cell index so the selection is deterministic.
+
+    ``on_probation`` says of each position whether its node is on probation. Such
+    a node is covered like any other but counts for nothing in the order, so a
+    region that holds no other kind is the first the cap sheds and never costs a
+    node that counts its region.
     """
+    if on_probation is None:
+        on_probation = [False] * len(positions)
     groups: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    counted: dict[tuple[int, int], int] = {}
     unusable: list[tuple] = []
-    for lat, lon in positions:
+    for (lat, lon), held in zip(positions, on_probation, strict=True):
         if is_position_absent(lat, lon):
             continue
         if not is_usable(lat, lon):
             unusable.append((lat, lon))
             continue
-        groups.setdefault(cell_of(lat, lon), []).append((lat, lon))
+        cell = cell_of(lat, lon)
+        groups.setdefault(cell, []).append((lat, lon))
+        counted[cell] = counted.get(cell, 0) + (not held)
 
     if unusable:
         log.warning(
@@ -328,7 +338,7 @@ def regions_for_nodes(positions: list[tuple[float, float]]) -> list[Region]:
         )
 
     regions = [_region_from_members(row, col, members) for (row, col), members in groups.items()]
-    regions.sort(key=lambda r: (-r.n_nodes, r.row, r.col))
+    regions.sort(key=lambda r: (-counted[r.row, r.col], r.row, r.col))
 
     if len(regions) > ADSB_MAX_REGIONS_PER_CYCLE:
         dropped = regions[ADSB_MAX_REGIONS_PER_CYCLE:]

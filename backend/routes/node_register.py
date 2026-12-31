@@ -104,19 +104,13 @@ def _apply_agreements(node: Node, agreements: Agreements) -> None:
     comes back having withdrawn one must not be left carrying the old one.
 
     The publication record is the exception once an owner has chosen on the
-    website, which leaves a date and no version (services/owner_nodes.py,
-    _write_publication): that choice stands, and what the node sends is not
-    applied. A change of owner ends it when it was `public`
-    (services/node_claim_store.py, _end_public_choice).
+    website: that choice stands (services/publication.py, take_node_choice).
     """
     node.licence_version = agreements.licence.version
     node.licence_accepted_at = agreements.licence.accepted_at
     node.remote_management_version = agreements.remote_management.version
     node.remote_management_accepted_at = agreements.remote_management.accepted_at
-    if node.publication_chosen_at is None or node.publication_version is not None:
-        node.publication = agreements.publication.choice
-        node.publication_version = agreements.publication.version
-        node.publication_chosen_at = agreements.publication.accepted_at
+    publication.take_node_choice(node, agreements.publication)
 
 
 # The published description, written for whoever implements a node against this

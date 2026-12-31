@@ -18,6 +18,8 @@ export interface CurrentUser {
   synthetic_fleet?: boolean;
   /** Whether this server takes registrations of stock blah2 radars. */
   polled_radar_registration?: boolean;
+  /** Whether this server links desktops to accounts. */
+  desktop_linking_enabled?: boolean;
 }
 
 /** The first ask waits on a server that may still be opening its database, so

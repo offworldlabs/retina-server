@@ -11,6 +11,11 @@ Nothing here is an authorisation decision. Offering an address grants nothing
 and a node with an unverified one runs exactly as a node with none does; what
 grants is the click, which lands on `/api/auth` rather than in the node API,
 because the person clicking is not the node.
+
+A desktop has no use for any of it: whoever linked it owns it (routes/link.py),
+and nobody else is ever mailed about it. It may read its claim, and offering an
+address or asking for a mail is refused as an owned node's is, whatever the row
+says.
 """
 
 import time
@@ -19,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.node_ids import DESKTOP, system_of
 from core.users import get_async_session
 from routes.node_responses import (
     ALREADY_CLAIMED,
@@ -180,6 +186,9 @@ async def put_claim(
     now = time.time()
     status = await claim_status(session, node_id, now)
 
+    if system_of(node_id) == DESKTOP:
+        return _state(status, 409)
+
     if status.state == "owned":
         # Writing the address it already holds is accepted and changes nothing;
         # a different one is refused, and the refusal carries the address that
@@ -253,6 +262,8 @@ async def resend_claim(
     nothing on file is answered `unclaimed` with no address, which is how it
     knows to nominate one first.
     """
+    if system_of(node_id) == DESKTOP:
+        return _state(await claim_status(session, node_id, time.time()), 409)
     return _answer(await claim_resend.resend(session, node_id, time.time()))
 
 

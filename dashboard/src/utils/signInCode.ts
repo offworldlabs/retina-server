@@ -18,7 +18,7 @@ export function isCode(letters: string): boolean {
 }
 
 /** In fours with a dash between, as the mail sets it. */
-function grouped(letters: string): string {
+export function grouped(letters: string): string {
   return letters.replace(/.{4}(?=.)/g, "$&-");
 }
 

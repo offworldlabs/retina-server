@@ -55,6 +55,7 @@ from routes.sim_ingest import synthetic_fleet_enabled
 from services import (
     account_email,
     claim_resend,
+    desktops,
     mail,
     mail_outbox,
     mail_templates,
@@ -218,12 +219,14 @@ def _session_user(user_dict: dict) -> dict:
     `synthetic_fleet` is the rule that mounts the fleet's ingest routes, so the
     physics layer is offered exactly where there is a fleet for it to draw.
     `polled_radar_registration` offers the radar registration page only where
-    its routes answer.
+    its routes answer, and `desktop_linking_enabled` the page for linking a
+    computer.
     """
     return {
         **user_dict,
         "synthetic_fleet": synthetic_fleet_enabled(os.environ),
         "polled_radar_registration": polled_registration.enabled(),
+        "desktop_linking_enabled": desktops.linking_enabled(),
     }
 
 

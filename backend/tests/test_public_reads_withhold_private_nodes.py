@@ -41,6 +41,7 @@ from core import state, users
 from core.users import get_current_user, require_admin
 from main import app
 from routes import radar, stats, streaming
+from routes.auth import _signed_in_session
 from routes.owner import owned_node
 from routes.test import require_admin_or_radar_key
 from services import (
@@ -673,7 +674,14 @@ def test_neither_event_stream_shows_the_private_node(world, path):
 # ── The route table ──────────────────────────────────────────────────────────
 
 # A route depending on one of these answers nobody without credentials.
-_GATES = (require_admin, require_admin_or_radar_key, get_current_user, owned_node, bearer_node)
+_GATES = (
+    require_admin,
+    require_admin_or_radar_key,
+    get_current_user,
+    owned_node,
+    bearer_node,
+    _signed_in_session,
+)
 # Routes that read the session cookie in the handler rather than through a
 # dependency: the caller's own session and nodes, which is what they serve.
 _SESSION_PREFIXES = ("/api/auth/", "/ws/aircraft/owner")

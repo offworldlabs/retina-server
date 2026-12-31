@@ -42,12 +42,12 @@ import random
 import secrets
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -66,7 +66,7 @@ from core.mail_outbox import (
     UNDELIVERABLE,
     MailOutbox,
 )
-from core.users import async_session_maker
+from core.users import async_session_maker, normalise_email
 from services import mail
 from services.cancel_shield import to_completion
 
@@ -344,6 +344,9 @@ async def enqueue(
     link, when it stops being worth sending. A mail that could not go out with
     at least a minute of that left is not sent at all, and settles as "expired".
 
+    `handle` is the link's, the SHA-256 of its token as magic_links keys it.
+    `cancel_link` finds the mail by it.
+
     Raises OutboxKeyError when the key beside the database cannot be used: the
     mail is refused rather than stored where it could be read.
     """
@@ -403,9 +406,36 @@ async def cancel(session: AsyncSession, *, node_id: str, kind: str = KIND_CLAIM)
     every queued row for the node is cancelled, including one queued a moment ago.
     """
     _check_kind(kind)
+    return await _cancel(session, MailOutbox.node_id == node_id, MailOutbox.kind == kind)
+
+
+async def cancel_link(session: AsyncSession, handle: str, *, kind: str) -> int:
+    """`cancel`, for the queued mail of `kind` that carries the link `handle`
+    names, whoever else has a mail queued to the same address."""
+    _check_kind(kind)
+    return await _cancel(session, MailOutbox.handle == handle, MailOutbox.kind == kind)
+
+
+async def cancel_to(session: AsyncSession, addresses: Collection[str], *, kinds: Collection[str]) -> int:
+    """`cancel`, for every queued mail of `kinds` to one of `addresses`, given
+    normalised.
+
+    A row keeps the address as it was typed, so it is normalised here rather
+    than in the statement: SQLite's lower() folds ASCII alone.
+    """
+    for kind in kinds:
+        _check_kind(kind)
+    queued = await session.execute(
+        select(MailOutbox.id, MailOutbox.recipient).where(MailOutbox.kind.in_(kinds), MailOutbox.status == QUEUED)
+    )
+    ids = [row_id for row_id, recipient in queued.tuples() if normalise_email(recipient) in addresses]
+    return await _cancel(session, MailOutbox.id.in_(ids))
+
+
+async def _cancel(session: AsyncSession, *which: ColumnElement[bool]) -> int:
     result = await session.execute(
         update(MailOutbox)
-        .where(MailOutbox.node_id == node_id, MailOutbox.kind == kind, MailOutbox.status == QUEUED)
+        .where(MailOutbox.status == QUEUED, *which)
         .values(status=CANCELLED, body=None, settled_at=time.time(), lease_owner=None, lease_until=None)
         .returning(MailOutbox.id)
     )

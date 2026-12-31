@@ -8,6 +8,7 @@ import { NodeOwnerSettings } from "../../components/nodeOwner/NodeOwnerSettings"
 import { useFetch } from "../../hooks/usePolling";
 import type { OwnedNode } from "../../types";
 import { AdminClaimCard } from "../admin/claims/AdminClaimCard";
+import { DesktopCard } from "./nodeDetail/DesktopCard";
 import { loadNode, type NodeView } from "./nodeDetail/loadNode";
 import { NodeFigures, NoFiguresYet } from "./nodeDetail/NodeFigures";
 import { NodeHeading } from "./nodeDetail/NodeHeading";
@@ -102,6 +103,7 @@ function NodeDetail({ param }: { param: string }) {
     );
     body = (
       <>
+        {node.desktop && <DesktopCard desktop={node.desktop} />}
         {view.analytics ? <NodeFigures analytics={view.analytics} /> : !view.analyticsError && <NoFiguresYet />}
         <OwnerRfCard node={node} />
         <NodeOwnerSettings
@@ -113,7 +115,8 @@ function NodeDetail({ param }: { param: string }) {
           onGone={() => leave("gone")}
         />
         <NodeOwnerRecords nodeId={node.node_id} refreshKey={recordsKey} onGone={() => leave("gone")} />
-        <ReregistrationCard nodeId={node.node_id} surface="owner" />
+        {/* Reflashing is a Pi's matter. */}
+        {!node.desktop && <ReregistrationCard nodeId={node.node_id} surface="owner" />}
       </>
     );
     ownership = <OwnershipCard node={node} nodeRef={param} onReleased={leave} />;

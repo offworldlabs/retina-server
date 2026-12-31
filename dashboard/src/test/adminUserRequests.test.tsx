@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UserActions } from "../pages/admin/users/UserActions";
 import type { AdminUser } from "../types";
 
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({}) }));
+
 // A row's actions over the real API client, with fetch standing in for the
 // server: what is asserted here is the request that leaves the console, by
 // method, path and body, and what the console makes of the server's answer.

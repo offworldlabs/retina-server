@@ -7,6 +7,7 @@ import NodeManagementPage from "../pages/admin/NodeManagementPage";
 
 vi.mock("../api/client", () => ({
   api: {
+    adminDesktops: vi.fn().mockResolvedValue([]),
     nodes: vi.fn(),
     analytics: vi.fn(),
     adminNodeContacts: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock("../api/client", () => ({
     adminPolledRadars: vi.fn().mockResolvedValue({ probation_enabled: true, radars: [] }),
   },
 }));
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({ desktopLinking: false }) }));
 
 const NODES = {
   nodes: {

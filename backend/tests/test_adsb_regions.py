@@ -5,6 +5,7 @@ covering every node is correct for one metro and wrong for a spread fleet.
 """
 
 import math
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,6 +14,7 @@ from config.constants import (
     ADSB_MAX_REGIONS_PER_CYCLE,
     ADSB_NODE_RANGE_MARGIN_KM,
 )
+from core import state
 from services.adsb_regions import (
     _DLAT_FOR_MARGIN,
     _KM_PER_DEG_LAT_NOMINAL,
@@ -28,6 +30,7 @@ from services.adsb_regions import (
     regions_for_nodes,
 )
 from services.geo import R_EARTH_KM, haversine_km
+from services.tasks import adsb_fallback, periodic
 
 # Real metros, far enough apart that no two can share a 400 km cell.
 ATLANTA = (33.75, -84.39)
@@ -448,6 +451,33 @@ class TestRegionsForNodes:
 
     def test_no_nodes_gives_no_regions(self):
         assert regions_for_nodes([]) == []
+
+
+class TestNodesOnProbation:
+    """As many regions with a node that counts as the cap allows, and a busier one of desktops with no row."""
+
+    COUNTING = [(20.0 + i * 5.0, -100.0) for i in range(ADSB_MAX_REGIONS_PER_CYCLE)]
+
+    @pytest.fixture(autouse=True)
+    def _fleet(self, monkeypatch):
+        monkeypatch.delenv("DESKTOP_PROBATION_ENABLED", raising=False)
+        placed = {f"ret{i:08x}": at for i, at in enumerate(self.COUNTING)}
+        for node_id, (lat, lon) in (placed | {"dsk0a1b2c3d": ATLANTA, "dsk1a2b3c4d": ATLANTA}).items():
+            cfg = {"rx_lat": lat, "rx_lon": lon, "tx_lat": lat + 0.1, "tx_lon": lon}
+            state.connected_nodes[node_id] = {"status": "active", "config": cfg}
+        self.counting_cells = {cell_of(*at) for at in self.COUNTING}
+
+    def test_the_claim_poller_sheds_them_until_they_leave_probation(self, monkeypatch):
+        assert {(r.row, r.col) for r in adsb_fallback.real_node_regions()} == self.counting_cells
+        monkeypatch.setenv("DESKTOP_PROBATION_ENABLED", "0")
+        assert adsb_fallback.real_node_regions()[0].n_nodes == 2
+
+    async def test_the_truth_fetcher_sheds_them(self, monkeypatch):
+        opensky = AsyncMock(return_value=({}, set(), set(), True))
+        monkeypatch.setattr(periodic, "_fetch_opensky", opensky)
+        monkeypatch.setattr(periodic, "_fetch_adsb_lol", AsyncMock(return_value=({}, set())))
+        await periodic._fetch_external_adsb()
+        assert {(r.row, r.col) for r in opensky.call_args.args[0]} == self.counting_cells
 
 
 class TestMalformedPositions:

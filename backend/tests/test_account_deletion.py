@@ -28,9 +28,19 @@ from config.constants import EVENT_LOG_MAX
 from core import sessions, users
 from core.anomaly_alerts import AnomalyAlert, AnomalyAlertLocation, AnomalyAlertSetting
 from core.api_access import ApiKey, Entitlement
-from core.auth import create_magic_link, peek_magic_link
+from core.auth import MAGIC_LINK_EXPIRY_S, create_magic_link, peek_magic_link, sweep_expired_links
 from core.mail_outbox import MailOutbox
-from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeEvent, PolledRadar
+from core.node_links import NodeLinkRequest
+from core.nodes import (
+    Desktop,
+    Node,
+    NodeClaim,
+    NodeClaimChallenge,
+    NodeEvent,
+    NodeLabel,
+    NodeReregisterApproval,
+    PolledRadar,
+)
 from core.push import NodePushMute, NotificationPreference, PushToken
 from core.rate_counters import RateCounter
 from core.sessions import COOKIE_NAME, LEGACY_TOKEN_LIFETIME
@@ -44,12 +54,23 @@ from core.users import (
     async_session_maker,
 )
 from routes import admin
-from services import account_email, accounts, blah2_poller, claim_links, node_auth, node_claiming, push_preferences
+from services import (
+    account_email,
+    accounts,
+    blah2_poller,
+    claim_links,
+    mail,
+    node_auth,
+    node_claiming,
+    push_preferences,
+    reregistration,
+)
 from services.mail_outbox import run_once
 from services.node_claim_store import put_challenge, set_claim_address
 from services.node_claiming import ClaimOutcome, complete_claim
 from services.polled_radars import create_polled_radar
 from tests.claim_mail_helpers import Transport, configure_mail
+from tests.desktop_helpers import approved, beat, link, open_linking, register
 from tests.owner_helpers import real_sessions
 from tests.ownership_helpers import get_node_owner, own_registered_node, register_node_row
 from tests.test_polled_radars import _args as _radar_args
@@ -213,6 +234,18 @@ async def _bearer(node_id: str) -> dict[str, str]:
         async with db.begin():
             token = await node_auth.mint_token(db, node_id)
     return {"Authorization": f"Bearer {token}"}
+
+
+async def _saved_approvals(*saved: tuple[str, str, str, str]) -> None:
+    """Cancelled approvals for NODES[0] to register again, saved while owners
+    were named by address: the granter's role and id, who granted, who cancelled."""
+    await register_node_row(NODES[0])
+    at = dict.fromkeys(("created_at", "expires_at", "cancelled_at"), datetime.now(UTC))
+    async with async_session_maker() as db:
+        async with db.begin():
+            for role, user_id, granted_by, cancelled_by in saved:
+                given = {"granted_by_role": role, "granted_by_user_id": user_id, "granted_by": granted_by}
+                db.add(NodeReregisterApproval(node_id=NODES[0], cancelled_by=cancelled_by, **given, **at))
 
 
 async def _polled_radar(owner_id: str, owner_email: str = ADA) -> str:
@@ -388,6 +421,33 @@ class TestWhatGoes:
         assert [(row.user_id, row.kind) for row in await _rows(Entitlement)] == [(bob_id, "customer")]
         assert [(row.user_id, row.prefix) for row in await _rows(ApiKey)] == [(bob_id, "bobkey01")]
 
+    async def test_the_names_it_gave_nodes_go_from_one_it_handed_back_too(self, client):
+        ada, bob = await _sign_in(client), await _sign_in(client, BOB)
+        for node_id, cookie, email in ((NODES[0], ada, ADA), (NODES[1], ada, ADA), (BOBS_NODE, bob, BOB)):
+            await own_registered_node(node_id, await _id_of(email))
+            client.patch(f"/api/auth/me/nodes/{node_id}", json={"name": "Roof"}, headers=_as(cookie))
+        client.delete(f"/api/auth/me/nodes/{NODES[0]}/claim", headers=_as(ada))
+        assert {row.node_id for row in await _rows(NodeLabel)} == {NODES[0], NODES[1], BOBS_NODE}
+
+        assert _delete(client, ada).json() == {"ok": True, "released": 1}
+
+        assert [(row.node_id, row.label) for row in await _rows(NodeLabel)] == [(BOBS_NODE, "Roof")]
+
+    async def test_saved_approvals_name_it_by_its_id_and_everybody_else_as_before(self, client):
+        cookie, ada_id = await _moved(client)
+        administrator = "admin@example.com"
+        await _saved_approvals(
+            ("owner", ada_id, ADA, "Ada.New@Example.COM"),
+            ("admin", "admins-id", administrator, ADA),
+            ("admin", "admins-id", administrator, administrator),
+            ("owner", "bobs-id", BOB, BOB),
+        )
+
+        assert _delete(client, cookie, NEW).status_code == 200
+
+        named = [(row.granted_by, row.cancelled_by) for row in await _rows(NodeReregisterApproval)]
+        assert named == [(ada_id, ada_id), (administrator, ada_id), (administrator, administrator), (BOB, BOB)]
+
     async def test_the_row_goes_and_the_deletion_is_recorded(self, client):
         cookie = await _sign_in(client)
         ada_id = await _id_of()
@@ -426,6 +486,40 @@ class TestWhatGoes:
         assert (r.status_code, r.json()) == (400, DEAD_SIGN_IN_LINK)
         assert await _account() is None
         assert await peek_magic_link(bobs, intent="signin") is not None
+
+    async def test_mail_still_queued_with_a_link_of_the_account_is_not_sent(self, client, claim_mail):
+        """The confirmation the provider gave no answer for, though it was opened,
+        a sign-in link, a node of its own asking to register again, and two
+        changes of address, the second in place of the first. The notice to its
+        old address still goes, and so does the link of another account waiting
+        for the same address."""
+        claimed = await _claim_link(ADA, NODES[0])
+        cookie = _set_cookies(client.post("/api/auth/claim/consume", json={"token": claimed}))[0].value
+        ada_id = await _id_of()
+        bob = await users.get_or_create_magic_link_user(BOB)
+        unanswered = Transport(mail.Delivery(mail.RETRY, "timed out"))
+        await account_email.request_change(ada_id, NEW)
+        await run_once(owner="test-worker", transport=unanswered)
+        await account_email.confirm(re.findall(r"/auth/email/([\w-]+)", unanswered.sent[0].text)[0])
+        client.post("/api/auth/magic-link", json={"email": "Ada.New@example.com"})
+        async with async_session_maker() as db:
+            assert await reregistration.hold(db, await db.get(Node, NODES[0]), datetime.now(UTC), None, None)
+            await db.commit()
+        await account_email.request_change(ada_id, "mistyped@example.com")
+        await account_email.request_change(ada_id, "wanted@example.com")
+        await account_email.request_change(bob.id, "wanted@example.com")
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 1}
+
+        transport = Transport()
+        while await run_once(owner="test-worker", now=time.time() + 60, transport=transport):
+            pass
+        assert [(message.to, message.subject) for message in transport.sent] == [
+            (ADA, "Your RETINA address was changed"),
+            ("wanted@example.com", "Confirm your new RETINA address"),
+        ]
+        bobs = re.findall(r"/auth/email/([\w-]+)", transport.sent[1].text)[0]
+        assert await account_email.preview(bobs) == "wanted@example.com"
 
     async def test_a_fresh_sign_in_afterwards_opens_a_new_empty_account(self, client):
         cookie = await _sign_in(client)
@@ -484,6 +578,19 @@ class TestWhatGoes:
         assert statuses == {NODES[0]: "cancelled", NODES[1]: "queued", NODES[2]: "queued"}
         assert await claim_links.peek(own) is not None
         assert await claim_links.peek(bobs) is not None
+
+    async def test_a_claim_whose_forwarded_link_has_expired_dies_with_the_account_too(self, client, claim_mail):
+        """The expired link's row is gone by then, and the challenge it leaves
+        could still renew it from the claim page."""
+        cookie, _ = await _moved(client)
+        await _mailed_claim_link(ADA, NODES[0])
+        await sweep_expired_links(time.time() + MAGIC_LINK_EXPIRY_S + 1)
+        assert await _rows(MagicLink) == []
+
+        assert _delete(client, cookie, NEW).json() == {"ok": True, "released": 0}
+
+        assert await _rows(NodeClaimChallenge, node_id=NODES[0]) == []
+        assert [row.status for row in await _rows(MailOutbox, node_id=NODES[0])] == ["cancelled"]
 
     async def test_the_used_links_of_every_address_it_had_go_with_it(self, client, claim_mail):
         claimed = await _claim_link(ADA, NODES[0])
@@ -814,6 +921,45 @@ class TestARacingClaim:
         assert [await get_node_owner(n) for n in NODES[:2]] == [None, None]
 
 
+class TestItsDesktops:
+    async def test_every_computer_stops_and_nothing_ties_one_to_the_account_or_to_its_next_node(
+        self, client, monkeypatch
+    ):
+        """One unlinked before, one linked, and one that registers with its
+        approval while the account is being deleted."""
+        open_linking(monkeypatch)
+        cookie = await _sign_in(client)
+        machines = ["a" * 64, "b" * 64, "c" * 64]
+        linked = [link(client, cookie, machine) for machine in machines[:2]]
+        client.delete(f"/api/auth/me/nodes/{linked[0][0]}/claim")
+        waiting = approved(client, cookie, machines[2])
+        approved(client, cookie, "d" * 64)
+        remove = sessions.remove_account
+
+        async def registers_first(user_id, **kw):
+            if len(linked) == 2:
+                # Off the app's own event loop, which the call needs.
+                body = (await asyncio.to_thread(register, client, waiting, machines[2])).json()
+                linked.append((body["node_id"], body["token"]))
+            return await remove(user_id, **kw)
+
+        monkeypatch.setattr(sessions, "remove_account", registers_first)
+
+        assert _delete(client, cookie).json() == {"ok": True, "released": 2}
+
+        for machine, (node_id, bearer) in zip(machines, linked, strict=True):
+            assert beat(client, bearer, machine).status_code == 401
+            [desktop] = await _rows(Desktop, node_id=node_id)
+            kept = desktop.machine_hash, desktop.released_by_user_id, desktop.released_owned_since
+            assert kept == (None, None, None)
+        assert await _rows(NodeLinkRequest) == []
+        assert await _rows(NodeClaim) == []
+
+        monkeypatch.setattr(sessions, "remove_account", remove)
+        anew, _ = link(client, await _sign_in(client), machines[0])
+        assert anew not in [node_id for node_id, _ in linked]
+
+
 # ── A deletion that fails part way ───────────────────────────────────────────
 #
 # The nodes go while the account can still sign in, and the row, its sessions
@@ -861,6 +1007,10 @@ class TestAFailurePartWay:
         phone = await _sign_in(client)
         ada_id = await _id_of()
         stale = await create_magic_link(ADA)
+        await _saved_approvals(("owner", ada_id, ADA, ADA))
+        async with async_session_maker() as db:
+            async with db.begin():
+                db.add(NodeLabel(node_id=NODES[0], user_id=ada_id, label="Roof"))
 
         def refused(_conn, _cursor, statement, *_):
             if statement.startswith("DELETE FROM user "):
@@ -878,3 +1028,5 @@ class TestAFailurePartWay:
         assert _me(client, laptop).status_code == _me(client, phone).status_code == 200
         assert await peek_magic_link(stale, intent="signin") is not None
         assert len(await _rows(MagicLink, email=ADA)) >= 1
+        assert [row.label for row in await _rows(NodeLabel, user_id=ada_id)] == ["Roof"]
+        assert [(row.granted_by, row.cancelled_by) for row in await _rows(NodeReregisterApproval)] == [(ADA, ADA)]

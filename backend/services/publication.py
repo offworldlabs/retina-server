@@ -40,32 +40,37 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.pool import NullPool
 
+from core import state
 from core.nodes import Node
 from core.users import DATABASE_URL, async_session_maker
 from services import node_sites, probation
+
+if TYPE_CHECKING:
+    from routes.node_schemas import PublicationChoice
 
 logger = logging.getLogger(__name__)
 
 
 class PrivateNodeIds(frozenset):
-    """The private set, with every polled node on probation folded in.
+    """The private set, with every node on probation folded in.
 
     Probation reaches ids no table holds (services/probation.py fails closed on
-    an unknown `bla` id), so membership asks it per id, and while the fence is on
-    the set is never empty. Iterating or intersecting sees only the ids the
-    registry knows, so a reader asks about the node in hand rather than walking
-    the set.
+    an unknown `bla` or `dsk` id), so membership asks it per id, and while either
+    fence is on the set is never empty. Iterating or intersecting sees only the
+    ids the registry knows, so a reader asks about the node in hand rather than
+    walking the set.
     """
 
     def __contains__(self, node_id) -> bool:
         return frozenset.__contains__(self, node_id) or probation.in_probation(node_id)
 
     def __bool__(self) -> bool:
-        return frozenset.__len__(self) > 0 or probation.enabled()
+        return frozenset.__len__(self) > 0 or probation.any_enabled()
 
 
 # How long an answer is reused.  The choice is a registration, so it changes at
@@ -143,8 +148,8 @@ def _sync_engine():
 
 
 def _query() -> frozenset[str]:
-    """Every registered node that chose private, and every registered polled
-    node on probation, so iterating the set finds it as membership does.
+    """Every registered node that chose private, and every registered node on
+    probation, so iterating the set finds it as membership does.
 
     ``Node.publication`` is read for every node rather than filtered to the
     private ones, because probation is answered per id and a filter would drop
@@ -155,25 +160,51 @@ def _query() -> frozenset[str]:
     return frozenset(nid for nid, choice in rows if nid and (choice == "private" or probation.in_probation(nid)))
 
 
+def take_node_choice(node: Node, sent: PublicationChoice) -> None:
+    """Put the choice a node registers with on its row, unless its owner has
+    chosen on the website.
+
+    A choice made there leaves a date and no version (services/owner_nodes.py,
+    _write_publication). It stands, and what the node sends is not applied. A
+    change of owner ends it when it was `public` (services/node_claim_store.py,
+    _end_public_choice). The caller holds the write lock, with the row read
+    under it.
+    """
+    if node.publication_chosen_at is None or node.publication_version is not None:
+        node.publication = sent.choice
+        node.publication_version = sent.version
+        node.publication_chosen_at = sent.accepted_at
+
+
 def invalidate() -> None:
-    """Expire policy after a committed registration change.
+    """Expire policy after a committed change to who may be published, and have
+    the live feed built again under the new one.
 
     The next read queries the database so visibility changes take effect
     without waiting for the TTL. Retain the last known set and ``_have_data``:
     a failed refresh uses that warm policy, while a cold failure withholds
     public output.
+
+    The feed is otherwise built only for a public node's frame, so a node that
+    has just left it would stay in it until another one sends.
     """
     global _expires_at
+    # The set folds probation in, so it is no fresher than probation's answer.
+    probation.invalidate()
     # Before the set, so nobody finds a node public while the sites still leave it out.
     node_sites.invalidate()
     with _lock:
         _expires_at = 0.0
+    # Last, so the build this asks for reads the new policy, and one already
+    # running is followed by another. Before the first read nothing was published.
+    if _have_data:
+        state.aircraft_dirty = True
 
 
 def private_node_ids() -> PrivateNodeIds:
     """Node ids whose owner chose not to publish, as of at most _TTL_S ago.
 
-    Membership also covers polled nodes on probation, answered live (see
+    Membership also covers nodes on probation, answered live (see
     ``PrivateNodeIds``).  Otherwise a node absent from ``nodes`` is public:
     registration is what records the choice, and the synthetic fleet and any
     pre-registration node never made one.  The default is public because that
@@ -248,7 +279,7 @@ def public_aircraft_payload(data: dict) -> dict:
     stripped by the per-owner filter as before.
 
     Returns the input object itself when the private set is empty, which it
-    never is while the probation fence is on.
+    never is while a probation fence is on.
     """
     try:
         private = private_node_ids()
@@ -350,7 +381,7 @@ async def registered_private(node_ids: list[str]) -> frozenset[str]:
     """Which of `node_ids` registered private, for the owner's own node list.
 
     Read from the database rather than the cache: ``private_node_ids`` also
-    counts polled nodes on probation, which are held back for another reason.
+    counts nodes on probation, which are held back for another reason.
     """
     if not node_ids:
         return frozenset()

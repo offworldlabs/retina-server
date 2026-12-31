@@ -663,7 +663,7 @@ function SessionRow({ row, busy, onRevoke }: { row: AccountSession; busy: string
 const sameAddress = (typed: string, email: string) => typed.trim().toLowerCase() === email.trim().toLowerCase();
 
 function DeleteCard({ email }: { email: string }) {
-  const { deleteAccount } = useAuth();
+  const { deleteAccount, desktopLinking } = useAuth();
   const navigate = useNavigate();
   const id = useId();
   const inputId = `${id}confirm-address`;
@@ -738,8 +738,9 @@ function DeleteCard({ email }: { email: string }) {
       </div>
       <div className="card-body">
         <p className="account-text">
-          Deleting your account releases your nodes so that anyone can claim them, signs out every browser and removes
-          the account. It cannot be undone.
+          Deleting your account releases your nodes so that anyone can claim them,
+          {desktopLinking && " unlinks the computers you linked,"} signs out every browser and removes the account. It
+          cannot be undone.
         </p>
         <form className="account-form" onSubmit={ask} aria-busy={deleting} noValidate>
           <label className="account-label" htmlFor={inputId}>

@@ -95,12 +95,16 @@ def test_the_part_of_an_address_that_signs_somebody_in_is_masked():
         "/AUTH/Email/",
         "/auth/me/../link/",
         "/v1/aircraft?apikey=",
+        "/link/",
+        "/api/link/",
     ]:
         assert logged(f"GET {path}made-up HTTP/1.1") == f"GET {path}[masked]"
     assert logged("GET /%61uth/l%69nk/made-up HTTP/1.1") == "GET /[masked]"
     for path in (
         "/api/auth/claim/consume",
         "/api/auth/magic-link/code",
+        "/v1/nodes/link/poll",
+        "/v1/nodes/link/register",
         "/api/auth/me/claims/nde1/resend",
         "/login?next=/nodes/nde1",
         "/a%2Fb?q=%D0%BA",
@@ -116,4 +120,5 @@ def test_the_error_log_quotes_no_address_with_a_token_or_a_key():
         for header, body in locations(rendered)
         if "error_log /var/log/nginx/error.log emerg;" in body
     ]
-    assert sorted(quiet) == ["/api/auth/"] * 3 + ["/auth/"] * 3 + ["/ws/"] * 4 + ["^/api/auth/(?!me/)[^/]+/"]
+    everywhere = ["/api/link/", "/ws/"] * 4 + ["/api/auth/", "/auth/", "/link/"] * 3
+    assert sorted(quiet) == sorted([*everywhere, "^/api/auth/(?!me/)[^/]+/"])

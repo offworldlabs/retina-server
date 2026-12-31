@@ -25,6 +25,7 @@ const NodeSitesPage = lazy(() => import("./pages/user/NodeSitesPage"));
 const AnomalyPage = lazy(() => import("./pages/user/AnomalyPage"));
 const RegisterRadarPage = lazy(() => import("./pages/user/RegisterRadarPage"));
 const RadarPage = lazy(() => import("./pages/user/RadarPage"));
+const LinkPage = lazy(() => import("./pages/user/LinkPage"));
 const AccountPage = lazy(() => import("./pages/user/AccountPage"));
 const ApiAccessPage = lazy(() => import("./pages/user/ApiAccessPage"));
 const DeleteAccountPage = lazy(() => import("./pages/user/DeleteAccountPage"));
@@ -107,6 +108,9 @@ const userRoutes = (): ConsoleRoute[] => [
   { path: "/onboarding", to: "/overview" },
   { path: "/radars/new", title: "Add a Radar", element: <RegisterRadarPage /> },
   { path: "/radars/:nodeRef", title: "Your Radar", element: <RadarPage /> },
+  // The RETINA Node app shows a code and opens this page with or without it.
+  { path: "/link", title: "Link a Computer", element: <LinkPage /> },
+  { path: "/link/:code", title: "Link a Computer", element: <LinkPage /> },
   // Reached from the header's account menu rather than the sidebar.
   { path: "/account", title: "Account", element: <AccountPage /> },
   { path: "/api-access", title: "API access", element: <ApiAccessPage /> },

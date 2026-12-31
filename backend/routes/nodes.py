@@ -1,7 +1,7 @@
-"""The v1 node API: prefix, tags, body caps and error taxonomy for the five node
+"""The v1 node API: prefix, tags, body caps and error taxonomy for the node
 endpoints.
 
-The handlers live in four sibling modules mounted below, so that work on one
+The handlers live in the sibling modules mounted below, so that work on one
 endpoint never touches another's lines. This module holds only the wiring.
 
 The exception handlers are here rather than in an endpoint module because only
@@ -24,8 +24,10 @@ from starlette.requests import Request
 from routes.node_claim import router as node_claim_router
 from routes.node_config import router as node_config_router
 from routes.node_contact import router as node_contact_router
+from routes.node_link import router as node_link_router
 from routes.node_register import router as node_register_router
 from routes.node_responses import NODE_BODY_LIMITS as NODE_BODY_LIMITS
+from routes.node_responses import WRONG_MACHINE
 from routes.node_schemas import ErrorBody
 from routes.node_stream import router as node_stream_router
 
@@ -215,7 +217,19 @@ NODE_PATH_PREFIX = "/v1/nodes"
 # refused with a `400` `invalid_body` that names its field, on every operation
 # that takes a body, and that a network can register 500 different nodes a day,
 # past which it gets the `403` every refused registration gets.
-NODE_API_VERSION = "1.8.2"
+#
+# 1.9.0 adds the way in for a node that is a program on its owner's computer: a
+# desktop, whose id starts with `dsk`. Three operations under /v1/nodes/link,
+# with which it asks for a code, polls until its owner has confirmed it on the
+# site, and registers, and a header, `Retina-Machine-Id`, which it sends with
+# its token, with the `403` `wrong_machine` for a token used on another
+# computer. A minor, as 1.3.0 was for the claim: new surface, and nothing that
+# exists moves. A node with a `ret` id registers as it did, leaves the header
+# out and is never answered with that `403`, so a 1.8 node stays conformant.
+#
+# The three answer 404 on a server that has linking switched off, as an older
+# server does, so a computer may ask before servers move.
+NODE_API_VERSION = "1.9.0"
 
 # Unpaired surrogates reach parsed JSON in three ways, and a body with none of
 # these bytes has none: as an escape, as the three bytes from ED on that
@@ -304,13 +318,14 @@ NODE_API_SERVERS = [
 ]
 
 router.include_router(node_register_router)
-router.include_router(node_config_router)
-router.include_router(node_contact_router)
-router.include_router(node_claim_router)
-router.include_router(node_stream_router)
+router.include_router(node_link_router)
+# Every operation here takes a bearer, and any bearer can be refused this way
+# (services/node_auth.py), so it is said once.
+for bearer_router in (node_config_router, node_contact_router, node_claim_router, node_stream_router):
+    router.include_router(bearer_router, responses={403: WRONG_MACHINE})
 
 # NODE_BODY_LIMITS itself is first-class in routes/node_responses.py, where the
-# four endpoint modules above can also reach it without a cycle back through
+# endpoint modules above can also reach it without a cycle back through
 # this module. Imported here (explicit self-alias, so the re-export is not
 # read as an unused import) for main.py's LimitUploadSize middleware and for
 # tests, both of which already know this module as where the node API's wiring
@@ -391,7 +406,7 @@ def _field(exc: RequestValidationError) -> str:
         return "body"
     location = first.get("loc", ())
     # The leading "body" is the same on every one of these and says nothing:
-    # none of the five endpoints declares a query or path parameter.
+    # none of these endpoints declares a query or path parameter.
     if location and location[0] == "body":
         location = location[1:]
     path = ".".join(str(part) for part in location)

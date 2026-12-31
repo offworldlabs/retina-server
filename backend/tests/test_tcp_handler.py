@@ -182,6 +182,16 @@ class TestHandshake:
         assert config["rx_alt_ft"] is None and config["tx_alt_ft"] is None
         assert position_status(config) == "missing_tx"
 
+    def test_a_desktop_id_is_refused(self):
+        """A desktop speaks only the v1 API, with its own token."""
+        for first in (_make_hello("dsk1a2b3c4d"), _make_config("dsk1a2b3c4d")):
+            writer = MockStreamWriter()
+
+            asyncio.run(handle_tcp_client(MockStreamReader([first]), writer))
+
+            assert [m["type"] for m in writer.get_messages()] == ["AUTH_FAIL"]
+            assert "dsk1a2b3c4d" not in state.connected_nodes
+
     def test_config_ack_sent(self):
         """Server replies with CONFIG_ACK after receiving CONFIG."""
         reader = MockStreamReader(

@@ -12,6 +12,7 @@ vi.mock("../api/client", () => ({
     adminChangeUserEmail: vi.fn(),
   },
 }));
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({}) }));
 
 import { api } from "../api/client";
 import UserManagementPage from "../pages/admin/UserManagementPage";

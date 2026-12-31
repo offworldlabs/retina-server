@@ -9,6 +9,7 @@ import NodeManagementPage, { contactName, contactPhone } from "../pages/admin/No
 // an unmocked one throws out of the effect and takes the render with it.
 vi.mock("../api/client", () => ({
   api: {
+    adminDesktops: vi.fn().mockResolvedValue([]),
     nodes: vi.fn(),
     analytics: vi.fn(),
     adminNodeContacts: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("../api/client", () => ({
     setAdminPolledRadarTrust: vi.fn(),
   },
 }));
+vi.mock("../context/AuthContext", () => ({ useAuth: () => ({ desktopLinking: false }) }));
 
 describe("contactName", () => {
   it("joins the names it has", () => {

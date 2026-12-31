@@ -35,7 +35,7 @@ from pydantic import (
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
-from core.node_ids import FLEET, node_id_pattern
+from core.node_ids import DESKTOP, FLEET, node_id_pattern
 from services.node_config import config_json_schema
 
 
@@ -86,6 +86,12 @@ ServerTime = Annotated[
 ]
 # Fleet only: this is the Mender-anchored door, and no other system registers here.
 NodeId = Annotated[str, Field(pattern=node_id_pattern(FLEET))]
+# What the other door, linking a computer to its owner, answers with.
+DesktopNodeId = Annotated[str, Field(pattern=node_id_pattern(DESKTOP))]
+# A computer's hash of its own system id. The id itself never leaves it.
+MachineId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+DesktopDeviceType = Annotated[str, Field(pattern=r"^desktop-(macos|linux|windows)-(arm64|amd64)$")]
+DesktopAppVersion = Annotated[str, Field(pattern=r"^[0-9A-Za-z.+_-]{1,32}$")]
 NodeRef = Annotated[str, Field(pattern=r"^(nde|sim)[0-9a-z]{12}$")]
 BootId = Annotated[str, Field(pattern=r"^[0-9a-z]{8,32}$")]
 
@@ -205,6 +211,73 @@ class RegisterResponse(BaseModel):
     node_ref: NodeRef
     config_version: ConfigVersion
     server_time: ServerTime
+
+
+class LinkStartRequest(_RequestModel):
+    """A computer asking for a code its owner can link it with."""
+
+    machine_id: MachineId
+    device_type: DesktopDeviceType
+    app_version: DesktopAppVersion | None = None
+
+
+class LinkStartResponse(BaseModel):
+    """The two codes of one request, named as in RFC 8628, section 3.2.
+
+    `device_code` is a secret the computer keeps: it polls and registers with
+    it. `user_code` is shown to the owner, who confirms it at
+    `verification_uri` while signed in, or opens `verification_uri_complete`,
+    which has the code in it.
+    """
+
+    device_code: str = Field(min_length=32, max_length=128)
+    user_code: str = Field(max_length=32)
+    verification_uri: str
+    verification_uri_complete: str
+    # Seconds, both. `interval` is the least time between two polls.
+    expires_in: int = Field(ge=1)
+    interval: int = Field(ge=1)
+
+
+class LinkPollRequest(_RequestModel):
+    # Bounded and no more: what is not a code is answered as an unknown one is.
+    device_code: str = Field(max_length=128)
+
+
+class LinkPollResponse(BaseModel):
+    """Where a request stands.
+
+    `slow_down` is a poll that came too soon, and raises the `interval` to keep
+    from then on. `expired` covers a code that is unknown or already used too.
+    """
+
+    status: Literal["pending", "slow_down", "approved", "denied", "expired"]
+    interval: int = Field(ge=1)
+
+
+class LinkAgreements(_RequestModel):
+    """What the owner of a desktop accepts. Nobody manages a desktop remotely,
+    so there is no such record to send."""
+
+    licence: AcceptanceRecord
+    publication: PublicationChoice
+
+
+class LinkRegisterRequest(_RequestModel):
+    device_code: str = Field(max_length=128)
+    # The one the request was made with: a code is good on its own computer only.
+    machine_id: MachineId
+    board_model: str = Field(max_length=64)
+    agreements: LinkAgreements
+    # Untyped, and published all the same, as RegisterRequest's is: a
+    # configuration is looked at only once the grant behind the code is good.
+    config: Annotated[dict[str, Any], WithJsonSchema(config_json_schema())]
+
+
+class LinkRegisterResponse(RegisterResponse):
+    """As a registration's, with the id the server gave the node or kept for it."""
+
+    node_id: DesktopNodeId
 
 
 class AdsbTag(_RequestModel):

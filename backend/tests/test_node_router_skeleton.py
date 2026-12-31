@@ -28,6 +28,9 @@ NODE_METHODS = {
     # The one path here whose operation takes no body. It is capped all the
     # same, so the cap tests exercise it like any other.
     "/v1/nodes/claim/resend": "POST",
+    "/v1/nodes/link": "POST",
+    "/v1/nodes/link/poll": "POST",
+    "/v1/nodes/link/register": "POST",
 }
 
 KIB = 1024
@@ -111,7 +114,7 @@ def test_detection_cap_is_larger_than_the_other_three():
     Same `!= 413` reasoning as above.
     """
     assert NODE_BODY_LIMITS["/v1/nodes/detection"] == 64 * KIB
-    assert set(NODE_BODY_LIMITS.values()) == {2 * KIB, 8 * KIB, 64 * KIB}
+    assert set(NODE_BODY_LIMITS.values()) == {KIB, 2 * KIB, 8 * KIB, 64 * KIB}
     r = _send("/v1/nodes/detection", b"x" * (8 * KIB + 1))
     assert r.status_code != 413
 

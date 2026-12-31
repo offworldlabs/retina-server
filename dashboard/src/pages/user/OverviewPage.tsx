@@ -200,7 +200,7 @@ function NodeName({ node, page }: { node: OwnedNode; page: string | null }) {
 }
 
 export default function OverviewPage() {
-  const { polledRadarRegistration } = useAuth();
+  const { polledRadarRegistration, desktopLinking } = useAuth();
   const chart = useChartTheme();
   // The last claim list that was read, kept for a poll whose read fails.
   const lastClaims = useRef<MyClaim[]>([]);
@@ -234,12 +234,19 @@ export default function OverviewPage() {
   const totalDetections = nodes.reduce((s, n) => s + detectionCount(n.summary), 0);
   const totalTracks = nodes.reduce((s, n) => s + (n.summary?.metrics?.total_tracks || 0), 0);
 
+  const onProbation = nodes.some((n) => n.desktop?.trust_state === "probation");
+
   // A dash would label two unnamed nodes' bars alike.
   const chartData = nodes.map((n, i) => ({
     name: n.name || n.node_ref || `Node ${i + 1}`,
     detections: detectionCount(n.summary),
   }));
 
+  const linkComputer = (
+    <>
+      Running the RETINA Node app on a computer? <Link to="/link">Link a computer</Link> with the code it shows.
+    </>
+  );
   const header = (
     <div className="page-header">
       <h1>My Nodes</h1>
@@ -249,6 +256,7 @@ export default function OverviewPage() {
           Running stock 30hours/blah2? <Link to="/radars/new">Add a stock blah2 radar</Link> by its address.
         </p>
       )}
+      {desktopLinking && <p>{linkComputer}</p>}
     </div>
   );
   if (nothingLoaded(polled)) {
@@ -313,6 +321,12 @@ export default function OverviewPage() {
       <div className="card">
         <div className="card-header">
           <h3>Nodes</h3>
+          {onProbation && (
+            <span className="card-note">
+              On probation, a computer&rsquo;s node is on your list and map, and stays out of the network&rsquo;s solves,
+              the archive and the public map until an administrator has reviewed it.
+            </span>
+          )}
         </div>
         {nodes.length > 0 ? (
           <div className="node-grid">
@@ -322,12 +336,21 @@ export default function OverviewPage() {
                 <div className={page ? "node-card linked" : "node-card unlinked"} key={node.node_id}>
                   <div className="node-name">
                     <StatusBadge status={node.status} />
+                    {node.desktop?.trust_state === "probation" && <span className="badge warning">On probation</span>}
                     <LocationPrivacyBadge isPrivate={node.location_private} />
                     <NodeName node={node} page={page} />
                   </div>
                   {/* The values an owner copies are .selectable: they stay
                       above the card's link, so a drag selects them. */}
                   <div className="node-meta">
+                    {node.desktop && (
+                      <>
+                        <span className="meta-label">System</span>
+                        <span>{node.desktop.system}</span>
+                        <span className="meta-label">App version</span>
+                        <span>{node.desktop.app_version ?? "—"}</span>
+                      </>
+                    )}
                     {/* The handle the map and leaderboard know it by, where the
                         card is titled otherwise: by the owner's label or the
                         node's own name. */}
@@ -365,6 +388,7 @@ export default function OverviewPage() {
         ) : (
           <div className="card-body">
             <ClaimPathNote lead="No nodes on your account yet." />
+            {desktopLinking && <p className="card-note">{linkComputer}</p>}
           </div>
         )}
       </div>

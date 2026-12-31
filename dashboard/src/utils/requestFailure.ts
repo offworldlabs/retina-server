@@ -103,6 +103,12 @@ export function describeFailure(
   };
 }
 
+/** The `code` a refusal carries beside its sentence, or null for an answer without one. */
+export function refusalCode(err: unknown): string | null {
+  const code = (err as { body?: { code?: unknown } | null } | null | undefined)?.body?.code;
+  return typeof code === "string" ? code : null;
+}
+
 /** The least a throttled request waits before it is asked again. */
 export const RETRY_AFTER_MIN_MS = 1_000;
 /** The most it waits, whatever the answer asked for. */

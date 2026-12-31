@@ -1,0 +1,157 @@
+/* What a node on probation has shown, and the tables that carry it. */
+
+/* A width of its own, so the columns around it wrap before it does. It gives
+   up a little of it before the table stops fitting. */
+.probation-evidence {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 192px;
+  max-width: 224px;
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-hint {
+  font-size: 12px;
+}
+
+.evidence-matched {
+  color: var(--text-primary);
+}
+
+.evidence-chance {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+/* A usage bar, thinner, with a mark where chance alone would have filled it. */
+.evidence-bar {
+  position: relative;
+  flex: 1;
+}
+
+.evidence-bar .usage-bar-track {
+  height: 6px;
+}
+
+.evidence-bar .usage-bar-fill {
+  background: var(--accent);
+}
+
+.evidence-tick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text-primary);
+}
+
+/* ── The tables that carry it ────────────────────────────────────────────── */
+
+/* A column more than the console's width comfortably holds: less room between
+   them than a table's usual, and each cell starts at the top of its row. */
+.evidence-table th,
+.evidence-table td {
+  padding-left: 8px;
+  padding-right: 8px;
+  vertical-align: top;
+}
+
+.evidence-table th:first-child,
+.evidence-table td:first-child {
+  padding-left: 16px;
+}
+
+/* An address has no break of its own, and a long one would push the columns
+   after it off the table. */
+.desktops-owner,
+.radar-address {
+  min-width: 128px;
+  overflow-wrap: anywhere;
+}
+
+.desktops-computer,
+.evidence-table .badge {
+  white-space: nowrap;
+}
+
+/* A name, or the address of whoever did something, may be one long word. */
+.desktops-node,
+.desktops-history {
+  overflow-wrap: anywhere;
+}
+
+/* Room for a node's reference, and for a date. */
+.desktops-node {
+  min-width: 116px;
+}
+
+.desktops-history {
+  min-width: 80px;
+}
+
+/* "Return to probation" on two lines where the column is narrow. */
+.evidence-table .btn {
+  white-space: normal;
+  text-align: left;
+}
+
+.evidence-table summary {
+  color: var(--accent-hover);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.evidence-table details ul {
+  list-style: none;
+}
+
+.evidence-table details li {
+  margin-top: 6px;
+}
+
+/* Where a table is wider than its card, the buttons stay at the edge and the
+   rest scrolls under them. A phone's cards have no columns to hold. */
+@media (min-width: 641px) {
+  .evidence-table th:last-child,
+  .evidence-table td:last-child:not(.table-note) {
+    position: sticky;
+    right: 0;
+    background: var(--bg-card);
+    box-shadow: inset 1px 0 0 var(--border);
+  }
+
+  .evidence-table tr:hover td:last-child:not(.table-note) {
+    background: var(--bg-card-hover);
+  }
+}
+
+@media (max-width: 1023.98px) and (pointer: coarse) {
+  .evidence-table summary {
+    padding: 12px 0;
+  }
+}
+
+/* A card gives the evidence its whole width, under the label. */
+@media (max-width: 640px) {
+  .table-wrapper[data-phone="cards"] > table > tbody > tr > td.evidence-cell[data-label] {
+    padding-left: 0;
+  }
+
+  .table-wrapper[data-phone="cards"] > table > tbody > tr > td.evidence-cell[data-label]::before {
+    float: none;
+    display: block;
+    width: auto;
+    margin: 0 0 4px;
+  }
+
+  .table-wrapper[data-phone="cards"] .probation-evidence {
+    min-width: 0;
+    max-width: none;
+  }
+}

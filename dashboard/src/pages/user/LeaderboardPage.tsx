@@ -109,11 +109,12 @@ function rowName(node: { name?: string | null; node_ref: string | null }): strin
 /** Why an owner's node has no place here. The leaderboard ranks only what
  *  /api/radar/analytics publishes, which never includes a node registered
  *  private. Probation is given as a fact rather than the cause: whether it
- *  holds a radar back depends on a server switch the owner's list does not
- *  carry. */
+ *  holds a radar or a desktop back depends on a server switch the owner's list
+ *  does not carry. */
 function whyUnranked(node: OwnedNode): string {
   if (node.location_private) return "Its location is private, so it is not published";
   if (node.polled?.trust_state === "probation") return "Not ranked yet; the radar is still on probation";
+  if (node.desktop?.trust_state === "probation") return "Not ranked yet; the node is still on probation";
   return "Not ranked yet";
 }
 

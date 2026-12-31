@@ -31,11 +31,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from core import state
-from core.node_ids import POLLED_BLAH2, system_of
-from core.nodes import Node, NodeClaim, NodeConfig, NodeEvent, NodeLabel
+from core.node_ids import DESKTOP, POLLED_BLAH2, system_of
+from core.nodes import Desktop, Node, NodeClaim, NodeConfig, NodeEvent, NodeLabel
 from core.timestamps import UTCDateTime
 from core.users import async_session_maker
 from services import blah2_poller, publication
+from services.desktops import system_name
 from services.node_claim_store import claim_addresses
 from services.node_config import canonical_config, carrier_hz, position_status
 from services.node_config_store import config_fields
@@ -130,6 +131,36 @@ async def current_labels(session: AsyncSession, node_ids: Iterable[str]) -> dict
     return dict(rows.tuples().all())
 
 
+async def labels_set_by(session: AsyncSession, user_id: str, node_ids: Iterable[str]) -> dict[str, str]:
+    """The label this account last gave each of these nodes, keyed by node,
+    whoever owns the node now. For a caller that has settled that the node is
+    still the account's to be told about, as a desktop it unlinked is."""
+    rows = await session.execute(
+        select(NodeLabel.node_id, NodeLabel.label).where(
+            NodeLabel.node_id.in_(list(node_ids)), NodeLabel.user_id == user_id
+        )
+    )
+    return dict(rows.tuples().all())
+
+
+async def _desktops(session: AsyncSession, node_ids: list[str]) -> dict[str, dict]:
+    """What an owner is shown of each of these that is a desktop, keyed by node."""
+    if not node_ids:
+        return {}
+    rows = await session.scalars(select(Desktop).where(Desktop.node_id.in_(node_ids)))
+    return {
+        row.node_id: {
+            "trust_state": row.trust_state,
+            "system": system_name(row.device_type),
+            "device_type": row.device_type,
+            "app_version": row.app_version,
+            "linked_at": row.linked_at.isoformat(),
+            "epoch": row.epoch,
+        }
+        for row in rows
+    }
+
+
 async def _stored_configs(session: AsyncSession, node_ids: list[str]) -> dict[str, dict]:
     """Each node's active configuration version, in the shape priming gives it."""
     if not node_ids:
@@ -187,7 +218,8 @@ async def views(node_ids: list[str], owned: list[str]) -> list[dict]:
     handle, which is a node that appears on no public surface either.
 
     `polled` is null but for a polled radar, whose address it carries: the
-    owner's to see, as claimed_with is.
+    owner's to see, as claimed_with is. `desktop` is null but for a node on a
+    computer of the owner's, and says which kind and how far it is trusted.
     """
     with state.connected_nodes_lock:
         live = {nid: dict(state.connected_nodes.get(nid, {})) for nid in node_ids}
@@ -199,6 +231,7 @@ async def views(node_ids: list[str], owned: list[str]) -> list[dict]:
     claimed_with = await claim_addresses(node_ids)
     async with async_session_maker() as session:
         polled = await owner_views(session, [nid for nid in node_ids if system_of(nid) == POLLED_BLAH2])
+        desktop = await _desktops(session, [nid for nid in node_ids if system_of(nid) == DESKTOP])
         stored = await _stored_configs(session, node_ids)
         labels = await current_labels(session, node_ids)
     out = []
@@ -244,6 +277,7 @@ async def views(node_ids: list[str], owned: list[str]) -> list[dict]:
                 "location_private": nid in private,
                 "claimed_with": claimed_with.get(nid),
                 "polled": radar,
+                "desktop": desktop.get(nid),
             }
         )
     return out
@@ -328,9 +362,10 @@ async def _write_publication(
     create_polled_radar): the choice and when it was made, and no version, since
     no versioned text was put to the owner here. That is also how a choice made
     here is told from the node's own record: it stands when the node registers
-    again (routes/node_register.py, _apply_agreements), until an owner chooses
-    otherwise. A choice of public ends with the ownership it was made under too
-    (services/node_claim_store.py, _end_public_choice).
+    again, and however often a desktop is linked again (services/publication.py,
+    take_node_choice), until an owner chooses otherwise. A choice of public ends
+    with the ownership it was made under too (services/node_claim_store.py,
+    _end_public_choice).
 
     So a choice equal to what the row says is recorded too where that is the
     node's own word, or nobody's: it changes nothing now, and stands from here on.

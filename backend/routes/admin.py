@@ -29,7 +29,7 @@ from config.constants import (
 )
 from core import state
 from core.auth import create_magic_link_in, list_node_owners, sweep_magic_links, tenure_start
-from core.node_ids import POLLED_BLAH2, system_of
+from core.node_ids import DESKTOP, POLLED_BLAH2, system_of
 from core.nodes import Node, NodeClaim, NodeClaimChallenge, NodeReregisterApproval
 from core.runtime_config import runtime_path, write_runtime_file
 from core.task_registry import get_stale_tasks
@@ -46,6 +46,7 @@ from core.users import (
 )
 from services import (
     account_email,
+    desktop_unlink,
     fleet_data,
     fleet_history,
     fleet_issue_rules,
@@ -779,6 +780,15 @@ async def admin_set_node_owner(
         # Nothing can claim a polled radar afterwards, and the poller would
         # carry on polling it with nobody to answer for it.
         raise HTTPException(409, f"{node_id} is a polled radar: reassign it, or have its owner remove it")
+    if system_of(node_id) == DESKTOP:
+        # Whatever is decided here, the account that unlinked it cannot take it
+        # back afterwards. First, as a write: its owner cannot link it again
+        # between the check under it and the change.
+        await desktop_unlink.forget_release(session, node_id)
+        await session.refresh(node)
+        if body.user_id is None and node.status == "active":
+            # It would run on with nobody to answer for it.
+            raise HTTPException(409, f"{node_id} is a desktop node: reassign it, or have its owner unlink it")
     user_id = None
     if body.user_id is not None:
         account_id = parse_account_id(body.user_id)
@@ -809,7 +819,8 @@ async def admin_set_node_owner(
 def log_reregistration(node_id: str, *, role: str, by: str, expires_at: datetime | None) -> None:
     """Record that `by`, as the node's owner or an administrator (`role`),
     allowed the node to register again until `expires_at`, or withdrew that
-    approval (None). The owner's routes record theirs here too."""
+    approval (None). The owner's routes record theirs here too. `by` is an
+    owner's account id, or an administrator's Access identity."""
     if expires_at is None:
         message, until = f"Re-registration approval for {node_id} cancelled by {role}", None
     else:
@@ -1072,8 +1083,9 @@ async def admin_retire_stale_nodes(
 @router.get("/events")
 async def list_events(limit: int = 200, user_id: str | None = None, _admin=Depends(require_admin)):
     """The event log, newest first. With `user_id`, only the events about that
-    account: naming it as the account acted on, or as the owner a node had
-    before an assignment. Filtered before `limit` is applied."""
+    account: naming it as the account acted on, as the owner a node had before
+    an assignment, or as the owner who let a node register again or withdrew
+    that. Filtered before `limit` is applied."""
     events = list(_events)
     if user_id is not None:
         # Any spelling of an account's id, as the user routes take; recorded ids are canonical.
@@ -1086,7 +1098,10 @@ async def list_events(limit: int = 200, user_id: str | None = None, _admin=Depen
 
 def _names_account(event: dict, user_id: str) -> bool:
     meta = event.get("meta") or {}
-    return user_id in (meta.get("user_id"), meta.get("previous_user_id"))
+    # The one `by` that is an account (log_reregistration). Any other is an
+    # administrator's Access identity, and the event is not about them.
+    owner = meta.get("by") if meta.get("role") == "owner" else None
+    return user_id in (meta.get("user_id"), meta.get("previous_user_id"), owner)
 
 
 # ── Config ────────────────────────────────────────────────────────────────────

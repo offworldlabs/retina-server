@@ -341,6 +341,28 @@ are in [`arc-display.md`](arc-display.md).
   A retune keeps trust because the operator retuning says nothing about which
   box answers. It also means a wrong `fc` stays in the solve until someone
   notices, which the data-trust layer is meant to catch from ADS-B residuals.
+- **`routes/node_link.py` and `routes/link.py`** — desktop nodes. A computer
+  running the RETINA Node app asks for a code, and its owner types it on the
+  site's `/link` page, while `DESKTOP_LINKING_ENABLED=1`. The server mints the
+  `dsk` id, Mender plays no part, and the token works only with the
+  `Retina-Machine-Id` of the computer it was linked on. A desktop is unvetted
+  too, so each link starts on probation until an administrator graduates it in
+  the Desktops card on the admin Nodes page (`services/probation.py`).
+  Unlinking retires the node until the same account links it again. Two
+  computers sending with one token are both stopped
+  (`services/desktop_twins.py`). See [Desktop nodes](runbook.md#desktop-nodes).
+- **`services/desktop_trust.py`** — a desktop's probation has its own switch,
+  `DESKTOP_PROBATION_ENABLED`, and graduation holds for one epoch. A new
+  configuration starts a new epoch, on probation, when either position moves
+  more than `NODE_FUZZ_SITE_KM` from where the epoch started (so small steps
+  add up), the transmitter's callsign changes or a position is taken away. A
+  retune or a first position keeps the epoch. `node_events` gets at most 20 such
+  moves of a node in an hour; past that, epochs start without a row.
+- **`services/probation_evidence.py`** — while a desktop or a polled radar is
+  on probation, its detections are compared with the server's own ADS-B, per
+  epoch and day, and with a moved prediction that shows what clutter alone
+  would match. The administrator sees a verdict, `fits`, `does_not_fit` or
+  `unclear`. Nothing graduates by itself.
 - **`routes/tracks_archive.py`** — archive routes; `services/track_writer.py`
   stores solves with track key, lane, position sigma, anomaly flags, node kind,
   solve count and the refs their contributors were published under, one row
@@ -423,6 +445,7 @@ gitignored `backend/.env`; unset = the safe default):
 | `PUSH_NOTIFICATIONS_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | a push to the owner's phone when a node goes offline and one when it comes back, sent through Expo (`services/push_config.py`); in Docker it comes from the repo-root `.env` through `docker-compose.yml`. Tuned by `EXPO_PUSH_URL`, `EXPO_PUSH_RECEIPTS_URL`, `EXPO_ACCESS_TOKEN` (never logged), `PUSH_RECEIPT_DELAY_S` (`900`) and `PUSH_OFFLINE_COOLDOWN_S` (`3600`), all in `backend/.env.example` |
 | `ANOMALY_ALERTS_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | a push to an opted-in app user when an anomalous object is predicted to be visible near them (`services/anomaly_alert_config.py`); in Docker it comes from the repo-root `.env` through `docker-compose.yml`; active only with `PUSH_NOTIFICATIONS_ENABLED`. Knobs in `backend/.env.example` |
 | `ANOMALY_ALERTS_INCLUDE_SYNTHETIC` | unset/`1` | unset | unset (pinned `0` in `docker-compose.yml`, absent from the deploy examples) | local test runs only: lets the synthetic fleet's anomalies alert |
+| `DESKTOP_LINKING_ENABLED` | unset/`1` | unset | unset (`0` in every `deploy/env.*.example`) | linking an owner's computer as a node: the `/v1/nodes/link` operations and the site's `/link` page; in Docker it comes from the repo-root `.env` through `docker-compose.yml`. Desktops already linked go on sending while it is off (see [Desktop nodes](runbook.md#desktop-nodes)) |
 | `SKY_AIRCRAFT_ENABLED` | `0/1` | `0` | `0` | aircraft above a signed-in app account's horizon from `POST /api/auth/me/sky/aircraft` (`services/sky_aircraft.py`); set in `docker-compose.yml` from the deploy env file, and shares adsb-service's request budget with the fallback poller |
 | `SKY_SATELLITES_ENABLED` | `0/1` | `0` | `0` | satellite element sets for a signed-in app account from `GET /api/auth/me/sky/satellites` (`services/sky_satellites.py`), fetched from CelesTrak on demand and kept in `provider_snapshots`; set in `docker-compose.yml` from the deploy env file |
 | `SKY_BALLOONS_ENABLED` | `0/1` | `0` | `0` | weather balloons near a signed-in app account's place from `POST /api/auth/me/sky/balloons` (`services/sky_balloons.py`), read from a lazy in-memory mirror of SondeHub's live feed that opens on the first request and closes 10 min after the last; set in `docker-compose.yml` from the deploy env file |

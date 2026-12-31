@@ -14,6 +14,7 @@ import NodeSitesPage from "../pages/user/NodeSitesPage";
 // effect and takes the render with it.
 vi.mock("../api/client", () => ({
   api: {
+    adminDesktops: vi.fn(),
     nodes: vi.fn(),
     analytics: vi.fn(),
     nodeAnalytics: vi.fn(),
@@ -51,6 +52,7 @@ function serve(status: string | null = "active") {
   vi.mocked(api.aircraft).mockResolvedValue({ aircraft: [] });
   vi.mocked(api.fleetDashboard).mockResolvedValue({});
   vi.mocked(api.adminNodeRefs).mockResolvedValue({});
+  vi.mocked(api.adminDesktops).mockResolvedValue([]);
   vi.mocked(api.adminNodeContacts).mockResolvedValue({});
   vi.mocked(api.adminNodeOwners).mockResolvedValue({});
   vi.mocked(api.adminPolledRadars).mockResolvedValue({ probation_enabled: true, polling_enabled: false, radars: [] });

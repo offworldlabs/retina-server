@@ -108,7 +108,9 @@ export default function LoginPage({ message = null, isAdmin = false }: LoginPage
         <LoginBack isAdmin={isAdmin} />
         <div className="logo">◉</div>
         <h1>Retina</h1>
-        <p className="subtitle">Passive Radar Network Dashboard</p>
+        <p className="subtitle">
+          {/^\/link(\/|$)/.test(next) ? "Sign in to link your computer" : "Passive Radar Network Dashboard"}
+        </p>
         {/* About the link that brought the card up, not the one now on its way. */}
         {message && !asked?.request && <p className="login-error">{message}</p>}
         {asked?.request ? (

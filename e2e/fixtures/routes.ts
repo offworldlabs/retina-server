@@ -127,6 +127,8 @@ export const ROUTES: readonly PageRoute[] = [
   { id: "app-onboarding", site: "app", path: "/onboarding", role: "owner" },
   { id: "app-radar-new", site: "app", path: "/radars/new", role: "owner" },
   { id: "app-radar", site: "app", path: "/radars/{POLLED_REF}", role: "owner" },
+  { id: "app-link", site: "app", path: "/link", role: "owner" },
+  { id: "app-link-code", site: "app", path: "/link/BCDF-GHJK", role: "owner" },
   { id: "app-account", site: "app", path: "/account", role: "owner" },
   { id: "app-api-access", site: "app", path: "/api-access", role: "owner" },
   { id: "app-delete-account", site: "app", path: "/delete-account", role: "signedout" },

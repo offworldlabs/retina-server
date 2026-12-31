@@ -88,6 +88,12 @@ server {
         # RETINA_INCLUDE snippets/api.conf
     }
 
+    # The same limit. The address holds the code that links a computer.
+    location /api/link/ {
+        # RETINA_INCLUDE snippets/api.conf
+        # RETINA_INCLUDE snippets/no-error-log.conf
+    }
+
     # mender-auto-accept pushes a whole-fleet snapshot here, up to 2 MiB; the
     # default 1 MiB body cap would cut it off. Same zone and proxy as /api/.
     location = /api/internal/mender/snapshot {
@@ -228,6 +234,12 @@ server {
     location / {
         # RETINA_INCLUDE snippets/api.conf
     }
+
+    # The same limit. The address holds the code that links a computer.
+    location /api/link/ {
+        # RETINA_INCLUDE snippets/api.conf
+        # RETINA_INCLUDE snippets/no-error-log.conf
+    }
 }
 
 # ${HOST_APP} — the consolidated public surface: the console at /, opening on
@@ -260,6 +272,12 @@ server {
     # API requests → FastAPI backend
     location /api/ {
         # RETINA_INCLUDE snippets/api.conf
+    }
+
+    # The same limit. The address holds the code that links a computer.
+    location /api/link/ {
+        # RETINA_INCLUDE snippets/api.conf
+        # RETINA_INCLUDE snippets/no-error-log.conf
     }
 
     # mender-auto-accept pushes a whole-fleet snapshot here, up to 2 MiB; the
@@ -343,6 +361,12 @@ server {
 
     location /api/ {
         # RETINA_INCLUDE snippets/api.conf
+    }
+
+    # The same limit. The address holds the code that links a computer.
+    location /api/link/ {
+        # RETINA_INCLUDE snippets/api.conf
+        # RETINA_INCLUDE snippets/no-error-log.conf
     }
 
     # mender-auto-accept pushes a whole-fleet snapshot here, up to 2 MiB; the

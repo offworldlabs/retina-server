@@ -9,6 +9,7 @@ this module existed, or adopting it would re-fuzz everybody.
 """
 
 import math
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,8 @@ def _clean(monkeypatch, tmp_path):
     # pass or fail on what happens to be installed.
     monkeypatch.setattr(ns, "_NODE_FILES", ())
     monkeypatch.setattr(ns, "_positions_from_db", dict)
-    monkeypatch.delenv("POLLED_RADAR_PROBATION_ENABLED", raising=False)
+    for switch in ("POLLED_RADAR_PROBATION_ENABLED", "DESKTOP_PROBATION_ENABLED"):
+        monkeypatch.delenv(switch, raising=False)
     state.connected_nodes.clear()
     ns._reset_for_tests()
     pl._reset_for_tests()
@@ -611,7 +613,7 @@ class _Fleet:
     def __init__(self, monkeypatch, **metres_north: float):
         self.at: dict[str, tuple[float, float]] = {}
         self.graduated: set[str] = set()
-        monkeypatch.setattr(probation, "_query", lambda: frozenset(self.graduated))
+        monkeypatch.setattr(probation, "_query", lambda system: (frozenset(self.graduated), {}))
         for node_id, metres in metres_north.items():
             self.move(node_id, metres)
         self.restart()
@@ -773,7 +775,7 @@ class TestRemembered:
         assert joined["ret1a2b3c4d"] == alone
         assert joined["bla0a1b2c3d"] == (*alone[:2], 1.15)
         # A read that fails says nothing about who is on probation, so the sites stay.
-        monkeypatch.setattr(probation, "_query", lambda: 1 / 0)
+        monkeypatch.setattr(probation, "_query", lambda system: 1 / 0)
         assert fleet.published() == joined
 
     async def test_a_node_that_sends_a_new_position_is_placed_there_at_once(self, node_session, registered_node):
@@ -794,13 +796,62 @@ class TestRemembered:
         fleet = _Fleet(monkeypatch, ret1a2b3c4d=0, ret0a1b2c3d=2060, bla0a1b2c3d=2000)
         fleet.published()
         read = probation._query
-        monkeypatch.setattr(probation, "_query", lambda: 1 / 0)
+        monkeypatch.setattr(probation, "_query", lambda system: 1 / 0)
         fleet.move("bla1a2b3c4d", 900)
         fleet.move("ret2b3c4d5e", 900)
         fleet.move("ret9f8e7d6c", 2000)  # where one on probation has been all along
         served = fleet.published()
         monkeypatch.setattr(probation, "_query", read)
         assert fleet.published() == served
+
+
+class TestDesktops:
+    """A desktop is on probation until it is approved, and is placed as any node that comes later."""
+
+    def test_one_on_probation_is_at_no_site_from_the_first_start(self, monkeypatch):
+        fleet = _Fleet(monkeypatch, ret1a2b3c4d=0)
+        alone = fleet.published()["ret1a2b3c4d"]
+        for node_id in ("ret1a2b3c4d", "dsk1a2b3c4d"):
+            _claim(node_id, "owner-1")
+        fleet.move("dsk1a2b3c4d", 60)
+        ns._PLACEMENTS_FILE.unlink()
+        fleet.restart()
+        assert fleet.published()["ret1a2b3c4d"] == alone
+        assert fleet.identities() == {"dsk1a2b3c4d": "dsk1a2b3c4d", "ret1a2b3c4d": "ret1a2b3c4d"}
+
+        fleet.graduated = {"dsk1a2b3c4d"}
+        assert fleet.published() == {"ret1a2b3c4d": alone, "dsk1a2b3c4d": (*alone[:2], 1.15)}
+        state.connected_nodes.pop("dsk1a2b3c4d")  # its position is only remembered from here on
+        fleet.graduated = set()
+        assert fleet.published()["ret1a2b3c4d"] == alone
+        assert fleet.identities()["dsk1a2b3c4d"] == "dsk1a2b3c4d"
+
+    def test_an_approved_one_joins_its_owners_nodes_and_the_fleet_stays_where_it_was(self, monkeypatch):
+        fleet = _Fleet(monkeypatch, ret1a2b3c4d=0, ret2b3c4d5e=56)
+        fixed = fleet.published()
+        minted = {"dsk0000000a": 56, "dsk0000000b": -60, "bla0000000c": -60}
+        for node_id, metres in {**minted, "dsk0000000d": 30}.items():
+            fleet.move(node_id, metres)
+            _claim(node_id, "owner-2" if node_id == "dsk0000000d" else "owner-1")
+        _claim("ret1a2b3c4d", "owner-1")
+        fleet.graduated = {*minted, "dsk0000000d"}
+        published = fleet.published()
+        assert {node_id: published[node_id] for node_id in fixed} == fixed
+        assert fleet.identities() == {
+            **dict.fromkeys((*fixed, *minted), "ret1a2b3c4d"),
+            "dsk0000000d": "dsk0000000d",  # another owner's, nearer than any of them
+        }
+
+    def test_a_failed_trust_read_leaves_the_sites_as_they_were(self, monkeypatch):
+        fleet = _Fleet(monkeypatch, ret1a2b3c4d=0, dsk1a2b3c4d=60)
+        for node_id in fleet.at:
+            _claim(node_id, "owner-1")
+        fleet.graduated = {"dsk1a2b3c4d"}
+        joined = fleet.published()
+        assert fleet.identities()["dsk1a2b3c4d"] == "ret1a2b3c4d"
+        monkeypatch.setattr(probation, "_query", lambda system: 1 / 0)
+        assert fleet.published() == joined
+        assert ns._expires_at <= time.monotonic() + ns._ERROR_RETRY_S
 
 
 def test_km_between_is_the_real_distance():

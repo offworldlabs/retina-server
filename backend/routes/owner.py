@@ -242,11 +242,14 @@ async def edit_my_node(owned: Owned, body: NodeEdit):
 
 @router.delete("/nodes/{node_id}/claim")
 async def release_my_node(owned: Owned):
-    """Hand a node back, so its next owner can claim it, or remove a polled radar.
+    """Hand a node back, so its next owner can claim it, remove a polled radar,
+    or unlink a desktop.
 
     Guarded the same way every owner-scoped route here is, so a node somebody
     else owns answers exactly as one that does not exist. A polled radar is
     removed rather than handed back, since nothing can claim one afterwards.
+    A desktop's data stops at once, and only the same account can link it again,
+    to the same id and history.
     Deleting an account hands its nodes back the same way
     (services/accounts.py, release_owned_node).
     """
@@ -289,7 +292,7 @@ async def allow_my_node_reregistration(
     nothing changed, when the key of the held attempt is no longer the
     `held_key` sent."""
     now = datetime.now(UTC)
-    by = mine.user["email"]
+    by = mine.user["id"]
     approval = await reregistration.allow(session, mine.node_id, role="owner", user_id=mine.user["id"], by=by, now=now)
     await _still_verified_owner(session, mine)
     await check_held_key(session, approval, body)
@@ -305,7 +308,7 @@ async def cancel_my_node_reregistration(mine: VerifiedOwned, session: AsyncSessi
     gave it, and answer with its status. With none to withdraw, nothing
     changes."""
     now = datetime.now(UTC)
-    by = mine.user["email"]
+    by = mine.user["id"]
     cancelled = await reregistration.cancel(session, mine.node_id, by=by, now=now)
     await _still_verified_owner(session, mine)
     await session.commit()

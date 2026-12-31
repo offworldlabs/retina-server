@@ -19,6 +19,7 @@ TASK_EXPECTED_INTERVAL_S: dict[str, int] = {
     "reputation_evaluator": 120,
     "prune_synthetic_nodes": 21600,  # Every 6 hours
     "retire_disposable_nodes": 600,  # DISPOSABLE_SWEEP_INTERVAL_S
+    "link_sweep": 600,  # LINK_SWEEP_INTERVAL_S
     # A cycle is 120 s of sleep, plus 300 s more after an OpenSky 429 that cost
     # a region its coverage (86cb9m6wc), plus the fetch itself.  OpenSky is
     # asked once per box and a region straddling the antimeridian is two boxes,
@@ -41,6 +42,7 @@ TASK_EXPECTED_INTERVAL_S: dict[str, int] = {
     # late.  Switched off it never reports, and a task that never reported is not stale.
     "adsb_snapshot": 180,
     "activity_flush": 180,  # flushes every 60 s; alert if >3x late
+    "probation_evidence_flush": 180,  # flushes every 60 s; alert if >3x late
     # Hourly by default (ENTITLEMENT_REFRESH_INTERVAL_S), so stale after 4 h; a
     # longer configured interval needs this raised.
     "entitlement_refresh": 7200,

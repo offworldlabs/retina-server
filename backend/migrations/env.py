@@ -35,6 +35,7 @@ def _target_metadata():
         fleet_mender,
         mail_outbox,
         mender_mirror,
+        node_links,
         nodes,
         provider_snapshots,
         push,

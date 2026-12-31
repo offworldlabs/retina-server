@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Request, Security
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.node_ids import DESKTOP, system_of
 from core.nodes import Node
 from core.users import get_async_session
 from routes.node_responses import (
@@ -28,6 +29,7 @@ from routes.node_responses import (
     UNAUTHORIZED,
 )
 from routes.node_schemas import ConfigResponse, ErrorBody
+from services import desktop_trust, probation, publication
 from services.node_auth import bearer_node, node_bearer_scheme
 from services.node_config import ConfigInvalid, config_json_schema, validate_config
 from services.node_config_store import upsert_config
@@ -152,10 +154,17 @@ async def put_config(
         return _error(400, "invalid_config", exc.field)
 
     version = await upsert_config(session, node_id, config)
-    node = await session.get(Node, node_id)
+    node = await session.get_one(Node, node_id)
     changed = node.active_config_version != version
     node.active_config_version = version
+    left = await desktop_trust.follow_config(session, node_id, config) if system_of(node_id) == DESKTOP else None
     await session.commit()
+    if left is not None:
+        # Before the pipeline has the new geometry, or a frame placed by it would
+        # go out on the trust the old place had earned.
+        probation.invalidate()
+        publication.invalidate()
+        logger.warning("node_api: %s starts a new epoch, on probation (%s)", node_id, left)
 
     # After the commit, so the pipeline is only told what the database has already
     # accepted; registering first and then failing to commit would leave the solver

@@ -169,6 +169,8 @@ sign-ins are its own and are never touched. Not pushed: node tokens, claim
 challenges, polled radars, node contacts and the pre-session JWT cookies'
 retirements (those cookies are signed with production's key and never sign in
 elsewhere; a person who still holds one signs in on production once more).
+Nor are desktops, their link requests or probation evidence, so a mirrored
+desktop stays on probation on the receiver.
 
 A diff goes once a minute; a full push goes at production's start and every six
 hours, and removes rows production no longer has. An edit made on a receiver
@@ -315,6 +317,9 @@ To roll back past a destructive revision, downgrade and then redeploy:
 ssh retina-prod 'cd /opt/retina-server && docker compose exec server \
     sh -c "cd /app/backend && python3 -m alembic downgrade <revision>"'
 ```
+
+Additive is not enough for `0039`: before rolling back past it, see
+[Rolling back past desktop nodes](#rolling-back-past-desktop-nodes).
 
 #### Declaring a revision's rollback safety
 
@@ -786,6 +791,131 @@ An approval does not let in a node whose signed attempt is held and that has
 since gone back to software that does not sign, with the same key: the approval
 is tied to that key. No line is logged for it. The node registers once it runs a
 release that signs.
+
+---
+
+## Desktop nodes
+
+A desktop node is a computer running the RETINA Node app, linked to its owner's
+account with a code typed on the site's `/link` page. Its id starts with `dsk`.
+The server mints it, and Mender plays no part. Its operations are under
+`/v1/nodes/link` in the
+[node API contract](../contracts/nodes-v1.openapi.yaml).
+
+### Switching linking on
+
+Linking is off unless `DESKTOP_LINKING_ENABLED` is exactly `1`.
+`docker-compose.yml` passes it to the server from the repo-root `.env`, so change
+`DESKTOP_LINKING_ENABLED=0` to `1` in that environment's
+`deploy/env.<environment>.example`, which the deploy installs as `.env`. A value
+put in `.env` by hand lasts until the next deploy, and a line in `backend/.env`
+changes nothing. `HOST_APP` must be set too, as the overlays set it: the address
+of the code's page is built from it, and without it asking for a code answers
+503.
+
+Once deployed, computers can ask for codes, signed-in owners have the `/link`
+page, and `/api/auth/me` says `"desktop_linking_enabled": true`. From outside,
+with `API_HOST` as for `tst`:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -A 'Mozilla/5.0' -X POST "https://${API_HOST}/v1/nodes/link"
+# 404 while linking is off, 400 once it is on
+```
+
+### While it is on
+
+- A code is good for 15 minutes. Once the owner confirms it, the computer has 24
+  hours to finish its setup and register.
+- An account can have 10 desktops, counting confirmed ones that have not
+  registered yet.
+- One source (an IPv4 address, or an IPv6 /64) may ask for 20 codes an hour and
+  have 5 waiting. An IPv6 /48 has four times a single source's calls (80 codes
+  an hour) and can have 20 waiting. With 10,000 waiting on the whole server, the
+  answer asks to come back in 30 seconds.
+  Wrong codes on the site are limited to 10 per account and 30 per source in 15
+  minutes.
+- A new desktop is on probation: its data reaches its own analytics and tracker,
+  not the solve, the archive or the public map. An administrator approves it in
+  the Desktops card on the admin Nodes page, once it has sent both its receiver
+  and its transmitter position.
+- It goes back to probation when it is linked again, to the same computer or
+  another, when two computers ran as this node (see "What the computer is told"),
+  and when the receiver or transmitter moves more than 150 m
+  (`NODE_FUZZ_SITE_KM`) from where that probation began, the transmitter's
+  callsign changes, or a position is taken away. A retune or a small correction
+  does none of this.
+
+### Switching linking off
+
+Put the line in `deploy/env.<environment>.example` back to
+`DESKTOP_LINKING_ENABLED=0` and deploy. No new computer can be linked, no
+unlinked one can be linked back, and one confirmed but not yet registered cannot
+finish. Desktops already linked go on sending, their owners can unlink them, and
+administrators can still approve them or return them to probation.
+
+`DESKTOP_PROBATION_ENABLED=0` in `backend/.env` is a different switch: it lifts
+probation from every desktop, approved or not. Don't set it in production.
+
+### Blocking a desktop
+
+The console has no button for it, so change the node's status in the registry.
+Define `node_status` once per shell, in `/opt/retina-server`:
+
+```bash
+node_status() { docker compose exec -T server python3 - "$@" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect("/app/backend/data/users.db")
+with db:
+    for node_id in sys.argv[2:]:
+        done = db.execute("UPDATE nodes SET status = ? WHERE node_id = ?", (sys.argv[1], node_id)).rowcount
+        print(node_id, sys.argv[1] if done else "not found")
+PY
+}
+node_status blocked <node_id>
+```
+
+A blocked node's frames are dropped from the next one on, and the node is told to
+pause. `docker compose restart server` also takes it off the map. It stays
+blocked if its owner unlinks it, it cannot be linked back, and the same account
+cannot link its computer again. `node_status active <node_id>` lifts the block;
+use `retired` instead if its owner has unlinked it.
+
+### Rolling back past desktop nodes
+
+An image from before migration `0039` does not know `dsk` ids and has no
+probation for them, so what a desktop sends would reach the solve, the archive
+and the public map. The migration is additive, so `rollback.sh` reports the
+database as safe. Before rolling back to such an image, or reverting to it on
+`main`, block every desktop that has not been approved, with `node_status` from
+above:
+
+```bash
+ids=$(docker compose exec -T server python3 -c "import sqlite3; print(*(r[0] for r in sqlite3.connect('/app/backend/data/users.db').execute(\"SELECT n.node_id FROM nodes n JOIN desktops d USING (node_id) WHERE n.status = 'active' AND d.trust_state != 'graduated'\")))")
+echo $ids          # keep this list
+node_status blocked $ids
+```
+
+The older image drops a blocked node's frames too. After an automatic rollback,
+run this straight away and then `docker compose restart server`. Once rolled
+forward again, `node_status active` with the list undoes it. Approved desktops
+go on as before, except that on the older image a move no longer sends one back
+to probation.
+
+### What the computer is told
+
+| Answer | What it means |
+|---|---|
+| 403 `wrong_machine` | The node's files are on another computer than the one they were linked on: a copy, a clone or a reinstalled system. Nothing is sent from there, and the original is not affected. The owner links this computer, as a new node or in place of the old one. |
+| 403 `link_invalid` | The confirmation no longer holds: it is over 24 hours old or already used, or the account or the chosen node has changed or been blocked since. The owner gets a new code. |
+| 403 `desktop_limit` | The account has 10 desktops already. The owner unlinks one, and the computer gets in by itself: it tries again every five minutes. |
+
+A computer copied after it was linked, such as a cloned virtual machine, runs as
+the same node as the original. Once both have been running for a few minutes, the
+server stops them both: each gets a 401 and has to be linked again, and the node's
+history says "Two computers ran as this node, both were stopped". The node
+stays its owner's, with its name and history. On the `/link` page the owner links
+one of the computers as this node and, if the other should run too, that one as a
+new node.
 
 ---
 
@@ -2469,9 +2599,10 @@ Partition days are the hourly flush time, so a day near midnight may shift by up
 to an hour. Without object storage only the ~3 days of local raw parts can be
 filled.
 
-**Stale tasks.** `activity_flush` (stale after 6 min) and `entitlement_refresh`
-(stale after 4 h) show in `stale_tasks` of `/api/admin/metrics` like the other
-background tasks. A longer `ENTITLEMENT_REFRESH_INTERVAL_S` needs
-`entitlement_refresh` raised in `backend/core/task_registry.py`.
+**Stale tasks.** `activity_flush` and `probation_evidence_flush` (stale after
+6 min) and `entitlement_refresh` (stale after 4 h) show in `stale_tasks` of
+`/api/admin/metrics` like the other background tasks. A longer
+`ENTITLEMENT_REFRESH_INTERVAL_S` needs `entitlement_refresh` raised in
+`backend/core/task_registry.py`.
 
 ---

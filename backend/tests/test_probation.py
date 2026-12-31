@@ -1,7 +1,7 @@
-"""Tests for the probation fence around polled blah2 radars.
+"""Tests for the probation fence around polled blah2 radars and desktops.
 
-With the fence on, which it is unless POLLED_RADAR_PROBATION_ENABLED is `0`, a
-polled node that has not graduated feeds its own analytics and tracker and
+With the fence on, which it is unless the system's own switch is `0`, a node of
+either that has not graduated feeds its own analytics and tracker and
 nothing else: no solver input, no archive write, no aircraft-feed mark and no
 public payload. These pin the cache that answers the question, the privacy
 boundary it rides on and each cut in the frame path, and that with the fence
@@ -10,6 +10,7 @@ switched off a polled node flows like any other.
 
 import asyncio
 import queue
+import time
 from datetime import UTC, datetime
 
 import orjson
@@ -19,21 +20,25 @@ from sqlalchemy import update
 
 from core import state
 from core.frame_queue import ShardedFrameQueue
-from core.nodes import Node, PolledRadar
+from core.node_ids import DESKTOP
+from core.nodes import Desktop, Node, PolledRadar
 from core.users import async_session_maker
 from pipeline.passive_radar import DEFAULT_NODE_CONFIG, PassiveRadarPipeline
 from services import detection_mirror, frame_processor, node_auth, node_refs, probation, publication
 from services.blah2_poller import CUSTODY_CLASS
 from services.frame_processor import process_one_frame
 from services.publication import is_private, private_node_ids, public_aircraft_payload, public_summaries
-from services.tasks import frame_loop
+from services.tasks import aircraft_flush, frame_loop
 from tests.node_helpers import register_test_node
 
 _FLAG = "POLLED_RADAR_PROBATION_ENABLED"
+_DESKTOP_FLAG = "DESKTOP_PROBATION_ENABLED"
 
 _PROBATION = "bla0a1b2c3d"
 _GRADUATED = "bla1f2e3d4c"
 _UNKNOWN = "blaffff0000"
+_HELD_DESKTOP = "dsk0a1b2c3d"
+_DESKTOP = "dsk1f2e3d4c"
 _FLEET = "ret1a2b3c4d"
 _PEER = "site-b"
 
@@ -53,15 +58,17 @@ _ADSB = [{"hex": "abc123", "lat": 33.9, "lon": -84.6, "alt_baro": 35000}]
 def fence_on(monkeypatch):
     """The default: nothing set."""
     monkeypatch.delenv(_FLAG, raising=False)
+    monkeypatch.delenv(_DESKTOP_FLAG, raising=False)
 
 
 @pytest.fixture()
 def fence_off(monkeypatch):
     monkeypatch.setenv(_FLAG, "0")
+    monkeypatch.setenv(_DESKTOP_FLAG, "0")
 
 
-def _seed_polled(publication_choice: str = "public", **trust: str) -> None:
-    """A nodes row and a polled_radars row per node id, in the given trust state."""
+def _seed_polled(publication_choice: str = "public", status: str = "active", **trust: str) -> None:
+    """A nodes row and its system's own row per node id, in the given trust state."""
 
     async def _go():
         async with async_session_maker() as session:
@@ -72,10 +79,15 @@ def _seed_polled(publication_choice: str = "public", **trust: str) -> None:
                         node_ref=node_auth.mint_node_ref(),
                         board_model="blah2",
                         publication=publication_choice,
+                        status=status,
                     )
                 )
             await session.flush()
             for nid, trust_state in trust.items():
+                if nid.startswith(DESKTOP):
+                    device = {"device_type": "desktop-linux-amd64", "linked_at": _NOW}
+                    session.add(Desktop(node_id=nid, trust_state=trust_state, epoch=3, **device))
+                    continue
                 session.add(
                     PolledRadar(
                         node_id=nid,
@@ -111,8 +123,13 @@ def _set_trust(node_id: str, trust_state: str) -> None:
     asyncio.run(_go())
 
 
-def _failing_query(calls: list):
-    def _query():
+def _failing_query(calls: list, only: str | None = None):
+    """A read that fails, for every system or for `only` one."""
+    read = probation._query
+
+    def _query(system):
+        if only not in (None, system):
+            return read(system)
         calls.append(1)
         raise RuntimeError("database is gone")
 
@@ -128,26 +145,26 @@ def _frame(ts_ms: int = 1_700_000_000_000) -> dict:
     }
 
 
-def _payload() -> dict:
+def _payload(node_id: str = _PROBATION) -> dict:
     return {
         "now": 1.0,
         "messages": 3,
         "aircraft": [
-            {"hex": "AAA111", "lat": 1.0, "lon": 2.0, "node_id": _PROBATION},
+            {"hex": "AAA111", "lat": 1.0, "lon": 2.0, "node_id": node_id},
             {"hex": "BBB222", "lat": 3.0, "lon": 4.0, "node_id": _FLEET},
             {
                 "hex": "mnCCC333",
                 "lat": 5.0,
                 "lon": 6.0,
                 "multinode": True,
-                "contributing_node_ids": [_PROBATION, _FLEET],
+                "contributing_node_ids": [node_id, _FLEET],
             },
         ],
         "detection_arcs": [
-            {"hex": "AAA111", "node_id": _PROBATION, "ambiguity_arc": [[1.0, 2.0], [1.1, 2.1]]},
+            {"hex": "AAA111", "node_id": node_id, "ambiguity_arc": [[1.0, 2.0], [1.1, 2.1]]},
             {"hex": "BBB222", "node_id": _FLEET, "ambiguity_arc": [[3.0, 4.0], [3.1, 4.1]]},
         ],
-        "detecting_nodes": {"AAA111": [_PROBATION], "BBB222": [_FLEET], "mnCCC333": [_PROBATION, _FLEET]},
+        "detecting_nodes": {"AAA111": [node_id], "BBB222": [_FLEET], "mnCCC333": [node_id, _FLEET]},
     }
 
 
@@ -216,11 +233,20 @@ class TestInProbation:
         assert probation.in_probation(_GRADUATED)
 
     def test_the_cache_expires_on_its_own(self, monkeypatch):
+        monkeypatch.setattr(probation, "_TTL_S", 0.0)
         _seed_polled(**{_GRADUATED: "graduated"})
         assert not probation.in_probation(_GRADUATED)
         _set_trust(_GRADUATED, "probation")
-        monkeypatch.setattr(probation, "_expires_at", 0.0)
         assert probation.in_probation(_GRADUATED)
+
+    def test_a_graduated_desktop_whose_node_is_retired_is_gated(self):
+        _seed_polled(status="retired", **{_DESKTOP: "graduated"})
+        assert probation.in_probation(_DESKTOP)
+
+    def test_held_epoch_names_the_epoch_of_a_node_on_probation_only(self):
+        _seed_polled(**{_HELD_DESKTOP: "probation", _PROBATION: "probation", _DESKTOP: "graduated"})
+        assert (probation.held_epoch(_HELD_DESKTOP), probation.held_epoch(_PROBATION)) == (3, 1)
+        assert {probation.held_epoch(nid) for nid in (_DESKTOP, _FLEET, _UNKNOWN)} == {None}
 
 
 # ── The privacy boundary ─────────────────────────────────────────────────────
@@ -349,7 +375,7 @@ class _FrameFence:
         state.aircraft_dirty = False
         self.default = PassiveRadarPipeline(DEFAULT_NODE_CONFIG)
         yield
-        for nid in (_PROBATION, _GRADUATED, _UNKNOWN, _FLEET):
+        for nid in (_PROBATION, _GRADUATED, _UNKNOWN, _FLEET, _HELD_DESKTOP, _DESKTOP):
             state.connected_nodes.pop(nid, None)
             state.node_pipelines.pop(nid, None)
             state.node_associator.unregister_node(nid)
@@ -452,6 +478,43 @@ class TestFrameGate(_FrameFence):
         assert _FLEET in self.rounds
         assert self.solver_queue.empty()
 
+    def test_a_desktop_on_probation_feeds_nothing_shared_or_public(self):
+        _seed_polled(**{_HELD_DESKTOP: "probation"})
+        self._process(_HELD_DESKTOP, adsb=_ADSB)
+        self._assert_fed_nothing_shared(_HELD_DESKTOP)
+        assert "abc123" not in state.adsb_aircraft
+        assert _mirrored(_HELD_DESKTOP) == []
+        assert _HELD_DESKTOP not in orjson.dumps(public_aircraft_payload(_payload(_HELD_DESKTOP))).decode()
+
+    def test_a_graduated_desktop_flows_like_a_fleet_node(self):
+        _seed_polled(**{_DESKTOP: "graduated"})
+        self._process(_DESKTOP, adsb=_ADSB)
+        self._assert_flowed(_DESKTOP)
+        assert "abc123" in state.adsb_aircraft
+        assert _mirrored(_DESKTOP) == [_DESKTOP]
+        assert public_aircraft_payload(_payload(_DESKTOP)) == _payload(_DESKTOP)
+
+    def test_a_failed_read_of_the_desktops_gates_no_polled_radar(self, monkeypatch):
+        _seed_polled(**{_GRADUATED: "graduated", _DESKTOP: "graduated"})
+        monkeypatch.setattr(probation, "_query", _failing_query([], only=DESKTOP))
+        self._process(_DESKTOP)
+        self._assert_fed_nothing_shared(_DESKTOP)
+        self._process(_GRADUATED)
+        self._assert_flowed(_GRADUATED)
+
+    @pytest.mark.parametrize(
+        ("flag", "freed", "held"), [(_FLAG, _PROBATION, _HELD_DESKTOP), (_DESKTOP_FLAG, _HELD_DESKTOP, _PROBATION)]
+    )
+    def test_each_switch_frees_its_own_system_only(self, monkeypatch, flag, freed, held):
+        monkeypatch.setenv(flag, "0")
+        # Before either has a row, the set names nobody and only the fence speaks.
+        assert held not in orjson.dumps(public_aircraft_payload(_payload(held))).decode()
+        _seed_polled(**{_PROBATION: "probation", _HELD_DESKTOP: "probation"})
+        self._process(held)
+        self._assert_fed_nothing_shared(held)
+        self._process(freed)
+        self._assert_flowed(freed)
+
 
 async def _drain_one(monkeypatch, node_id: str) -> None:
     """Run one frame through a frame worker, with process_one_frame stubbed out."""
@@ -487,6 +550,32 @@ class TestFrameLoop:
     async def test_a_fleet_frame_still_does(self, monkeypatch):
         await _drain_one(monkeypatch, _FLEET)
         assert state.aircraft_dirty is True
+
+
+def test_a_node_sent_back_leaves_the_live_feed_while_nobody_sends(client, fence_on, monkeypatch):
+    monkeypatch.setattr(aircraft_flush, "AIRCRAFT_FLUSH_INTERVAL_S", 0.05)
+
+    def shown(expected: bool) -> bool:
+        """Whether the feed has the node's arcs, once it is as expected or 3 s are up."""
+        for _ in range(60):
+            feed = client.get("/api/radar/data/aircraft-live.json", params={"bbox": "33,-85,35,-83"}).json()
+            if bool(feed["detection_arcs"]) is expected:
+                break
+            time.sleep(0.05)
+        return bool(feed["detection_arcs"])
+
+    _seed_polled(**{_DESKTOP: "graduated"})
+    register_test_node(_DESKTOP, _PLACED_CFG)
+    for second in range(5):
+        process_one_frame(
+            _DESKTOP, _frame(1_700_000_000_000 + second * 1000), PassiveRadarPipeline(DEFAULT_NODE_CONFIG)
+        )
+    state.aircraft_dirty = True  # As the frame worker leaves it.
+    assert shown(True)
+
+    decision = {"trust_state": "probation", "epoch": 3}
+    assert client.put(f"/api/admin/desktops/{_DESKTOP}/trust", json=decision).status_code == 200
+    assert not shown(False)
 
 
 def _mirrored(node_id: str) -> list[str]:
@@ -615,4 +704,5 @@ class TestHealthReportsTheSwitch:
 
     def test_off_when_switched_off(self, client, monkeypatch):
         monkeypatch.setenv(_FLAG, "0")
-        assert client.get("/api/health").json()["polled_radar_probation"] is False
+        body = client.get("/api/health").json()
+        assert (body["polled_radar_probation"], body["desktop_probation"]) == (False, True)

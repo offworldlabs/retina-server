@@ -31,6 +31,7 @@ export function ownedNode(overrides: Partial<OwnedNode> = {}): OwnedNode {
     location_private: false,
     claimed_with: null,
     polled: null,
+    desktop: null,
     ...overrides,
   };
 }

@@ -8,6 +8,7 @@ import { RelativeTime } from "../../../components/RelativeTime";
 import { useFetch } from "../../../hooks/usePolling";
 import type { AdminClaim, AdminClaimChallenge } from "../../../types";
 import { DASH } from "../../../utils/format";
+import { isDesktopId } from "../../../utils/nodeKind";
 import { ReregistrationCard } from "../../user/nodeDetail/ReregistrationCard";
 import { challengeExpired, claimBadge, describeChallenge } from "./claimState";
 import { OwnerReassignDialog, type OwnerChange, type OwnerDialogMode } from "./OwnerReassignDialog";
@@ -257,7 +258,7 @@ export default function ClaimCard({ name }: { name: string }) {
         )}
       </section>
       {/* Keyed on the owner too: an owner's approval lapses when the node changes hands. */}
-      {claim && (
+      {claim && !isDesktopId(claim.node_id) && (
         <ReregistrationCard key={`${claim.node_id}:${claim.owner?.user_id}`} nodeId={claim.node_id} surface="admin" />
       )}
     </>

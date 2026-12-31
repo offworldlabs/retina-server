@@ -200,8 +200,8 @@ issued_at
 revoked_at
 revoked_reason
 last_used_at
-# node_reregister_approvals' record of who allowed or cancelled: written, read
-# by nobody in code.
+# node_reregister_approvals' record of who allowed or cancelled: written, and
+# matched only to be rewritten when an account is deleted.
 _.granted_by
 _.cancelled_by
 
@@ -393,3 +393,25 @@ pad_name
 pad_lat
 pad_lon
 location_name
+
+
+# ── routes/node_schemas.py, LinkStartResponse ─────────────────────────────────
+# Fields only the serialiser reads, on their way to the computer that asked.
+verification_uri
+verification_uri_complete
+
+# ── services/node_linking.py ──────────────────────────────────────────────────
+# SQLAlchemy reads it when it writes an error out: it keeps the statement's
+# parameters, codes' hashes among them, out of the text.
+_.hide_parameters
+
+
+# ── core/nodes.py, ProbationEvidence ──────────────────────────────────────────
+# Columns of the evidence for polled radars and desktops, which
+# services/probation_evidence.py reads and writes by name.
+_.minutes_online
+_.chance_matches
+_.delay_error_sum
+_.delay_error_sq_sum
+_.doppler_error_sum
+_.doppler_error_sq_sum

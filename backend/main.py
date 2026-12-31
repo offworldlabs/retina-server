@@ -92,6 +92,7 @@ from pipeline.passive_radar import DEFAULT_NODE_CONFIG, PassiveRadarPipeline
 from routes.account import router as account_router
 from routes.admin import router as admin_router
 from routes.admin_access import router as admin_access_router
+from routes.admin_desktops import router as admin_desktops_router
 from routes.admin_infrastructure import router as admin_infrastructure_router
 from routes.admin_polled_radars import router as admin_polled_radars_router
 from routes.adsb_archive import router as adsb_archive_router
@@ -106,6 +107,8 @@ from routes.data_v1 import router as data_v1_router
 from routes.detections_archive import router as detections_archive_router
 from routes.fleet_mender_sync import router as fleet_mender_sync_router
 from routes.health import router as health_router
+from routes.link import LinkCodeLogFilter
+from routes.link import router as link_router
 from routes.map_nodes import router as map_nodes_router
 from routes.mender_sync import router as mender_sync_router
 from routes.node_responses import API_DESCRIPTION
@@ -136,6 +139,7 @@ from services import (
     mail_outbox,
     node_activity,
     performance_store,
+    probation_evidence,
     publication,
     push_config,
     push_watcher,
@@ -175,6 +179,7 @@ from services.tasks.aircraft_db_refresh import aircraft_db_refresh_task
 from services.tasks.entitlement_refresh import entitlement_refresh_task
 from services.tasks.executor import task_executor, unfinished_task_executors
 from services.tasks.fleet_history import fleet_history_task
+from services.tasks.link_sweep import link_sweep_task
 from services.tasks.mender_token_check import mender_token_check_task
 from services.tasks.performance_refresh import performance_refresh_task
 from services.tasks.solver import solver_workers_stopping
@@ -190,6 +195,9 @@ if _owns_logging:
 # handshake, a denial response it sent whole; see RefusedUpgradeLogFilter. On
 # its logger, whoever configured logging, since that error is uvicorn's own.
 logging.getLogger("uvicorn.error").addFilter(RefusedUpgradeLogFilter())
+# And its access log prints each request's path, which on the link page's routes
+# holds the code that links a computer.
+logging.getLogger("uvicorn.access").addFilter(LinkCodeLogFilter())
 
 log_destination()
 
@@ -371,7 +379,9 @@ async def lifespan(app: FastAPI):
                 adsb_snapshot_task,
                 archive_lifecycle_task,
                 users_backup_task,
+                link_sweep_task,
                 node_activity.activity_flush_task,
+                probation_evidence.evidence_flush_task,
                 entitlement_refresh_task,
                 # Returns at once when AIRCRAFT_DB_ENABLED=0.
                 aircraft_db_refresh_task,
@@ -433,6 +443,10 @@ async def lifespan(app: FastAPI):
                 await node_activity.flush_activity()
             except Exception:
                 logging.exception("Final activity flush failed")
+            try:
+                await probation_evidence.flush_evidence()
+            except Exception:
+                logging.exception("Final probation evidence flush failed")
             await server.wait_closed()
             workers_stopped = await asyncio.to_thread(stop_solver_workers)
             unfinished = unfinished_task_executors()
@@ -655,7 +669,9 @@ for router in (
     admin_access_router,
     admin_infrastructure_router,
     admin_polled_radars_router,
+    admin_desktops_router,
     polled_radar_registration_router,
+    link_router,
     output_router,
     data_v1_router,
     data_stream_router,

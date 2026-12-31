@@ -13,9 +13,9 @@ from sqlalchemy import update
 
 from core import sessions
 from core.auth import get_user_nodes
-from core.node_ids import POLLED_BLAH2, system_of
+from core.node_ids import DESKTOP, POLLED_BLAH2, system_of
 from core.users import User, async_session_maker, parse_account_id
-from services import polled_registration
+from services import desktop_unlink, polled_registration
 from services.node_claiming import release_node
 from services.polled_radars import remove_polled_radar
 
@@ -74,14 +74,19 @@ async def rename(user_id: uuid.UUID, name: str) -> User | None:
 
 
 async def release_owned_node(node_id: str, user_id: str) -> bool:
-    """Hand one of `user_id`'s nodes back, or remove it if it is a polled radar.
+    """Hand one of `user_id`'s nodes back, or remove it if it is a polled radar,
+    or unlink it if it is a desktop.
 
     False, changing nothing, when they do not own it. A polled radar is removed
     rather than handed back, since nothing can claim one afterwards
     (services/polled_radars.py, retire_polled_radar), and the poller lets go of
-    it once that has committed.
+    it once that has committed. A desktop stops being a node until the same
+    account links it again (services/desktop_unlink.py).
     """
-    if system_of(node_id) != POLLED_BLAH2:
+    system = system_of(node_id)
+    if system == DESKTOP:
+        return await desktop_unlink.unlink(node_id, user_id)
+    if system != POLLED_BLAH2:
         return await release_node(node_id, user_id)
     async with async_session_maker() as session:
         async with session.begin():

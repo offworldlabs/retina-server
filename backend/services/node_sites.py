@@ -81,7 +81,9 @@ every known position at once (``_cluster``), by the same two rules without the
 owners: exact groups first, then each lone node to the nearest anchor within the
 radius, over node ids in sorted order.  That is how every node was published
 before placements were remembered, so remembering them moves nobody, and those
-sites stay as they are whoever owns their members.
+sites stay as they are whoever owns their members.  No desktop was published
+then, so desktops take no part in it: they are placed after it, as nodes that
+are new to where they stand.
 
 **Where it is kept.**  In ``node_sites.json`` in the runtime directory, beside
 the fuzz salt, written before the new placements are served.  Only the server
@@ -135,7 +137,7 @@ from typing import NamedTuple
 
 from config.constants import node_fuzz_site_km
 from core import state
-from core.node_ids import MINTED_SYSTEMS, system_of
+from core.node_ids import DESKTOP, MINTED_SYSTEMS, system_of
 from core.runtime_config import runtime_path, write_runtime_file
 from services.geo import KM_PER_DEG_LAT, haversine_km
 
@@ -823,10 +825,11 @@ def _refresh_locked() -> bool:
     there = _sites.placements or known
     absent = {n for n, answer in on_probation.items() if answer or (answer is None and n not in there)}
 
-    if _remembered is None:
-        placed = _first_placements(positions, absent, owners, node_fuzz_site_km())
-    else:
-        placed = _placed(_remembered, positions, absent, owners, node_fuzz_site_km(), claims=settled)
+    before = _remembered
+    if before is None:
+        others = {node_id: position for node_id, position in positions.items() if system_of(node_id) != DESKTOP}
+        before = _first_placements(others, absent, owners, node_fuzz_site_km())
+    placed = _placed(before, positions, absent, owners, node_fuzz_site_km(), claims=settled)
     complete = settled
     if settled:
         _unsaved = _unsaved or placed != _remembered

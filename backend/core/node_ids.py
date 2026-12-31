@@ -18,9 +18,13 @@ FLEET = "ret"
 # Stock 30hours/blah2 radars the server polls. The box exposes nothing intrinsic
 # to derive an id from, and the address is not an identity, so the server mints.
 POLLED_BLAH2 = "bla"
+# A computer its owner registered by confirming a code. Whatever it could derive
+# an id from comes along when its disk or virtual machine is copied, and two
+# copies are two nodes, so the server mints.
+DESKTOP = "dsk"
 
-SYSTEMS = (FLEET, POLLED_BLAH2)
-MINTED_SYSTEMS = (POLLED_BLAH2,)
+SYSTEMS = (FLEET, POLLED_BLAH2, DESKTOP)
+MINTED_SYSTEMS = (POLLED_BLAH2, DESKTOP)
 
 MINT_ATTEMPTS = 5
 

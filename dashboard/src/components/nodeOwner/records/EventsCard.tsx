@@ -19,6 +19,14 @@ const KIND_LABEL = new Map([
   ["renamed", "Label changed"],
   ["made_private", "Location made private"],
   ["made_public", "Location made public"],
+  ["linked", "Linked"],
+  ["linked_again", "Linked again"],
+  ["replaced", "Moved to another computer"],
+  ["unlinked", "Unlinked"],
+  ["moved", "Receiver moved, probation starts again"],
+  ["transmitter_changed", "Transmitter changed, probation starts again"],
+  ["position_removed", "Position removed, probation starts again"],
+  ["two_computers", "Two computers ran as this node, both were stopped"],
 ]);
 
 /** The dot's tone: what took a node off the network, back towards it, or onto
@@ -28,6 +36,14 @@ const KIND_TONE = new Map([
   ["graduated", "success"],
   ["returned_to_probation", "warning"],
   ["removed", "error"],
+  ["linked", "accent"],
+  ["linked_again", "accent"],
+  ["replaced", "accent"],
+  ["moved", "warning"],
+  ["transmitter_changed", "warning"],
+  ["position_removed", "warning"],
+  ["two_computers", "warning"],
+  ["unlinked", "error"],
 ]);
 
 /** Whose side a decision came from. The route never says who, since the stored
