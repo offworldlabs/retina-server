@@ -10,9 +10,11 @@ the published point. What a node has been observed to cover takes no part.
 
 The analytics refresh calls ``rebuild`` on its own thread. A pair's grid is
 computed again only when the published point or the declared geometry of one of
-its nodes has changed, and only its summary is kept.
+its nodes has changed, and only its summary is kept. A pair whose grid cannot be
+computed is logged and left out until one of its nodes changes.
 """
 
+import logging
 from collections.abc import Iterable
 from dataclasses import replace
 from itertools import combinations
@@ -23,6 +25,8 @@ from core import state
 from services.geo import resolve_beam_azimuth_deg
 from services.node_config import position_status
 from services.public_location import public_latlon
+
+logger = logging.getLogger(__name__)
 
 # node_id -> the geometry its zones were built with, and the zones by their two
 # node ids. Replaced whole, together, by each rebuild; the routes read the zones
@@ -51,9 +55,12 @@ def rebuild(node_ids: Iterable[str]) -> int:
     for pair in combinations(geometries, 2):
         a, b = sorted(pair)
         if a in changed or b in changed:
-            built[a, b] = _summary(geometries[a], geometries[b])
             computed += 1
-        else:
+            try:
+                built[a, b] = _summary(geometries[a], geometries[b])
+            except Exception:
+                logger.exception("No overlap zone for %s and %s", a, b)
+        elif (a, b) in _zones:
             built[a, b] = _zones[a, b]
     _geometries, _zones = geometries, built
     return computed
