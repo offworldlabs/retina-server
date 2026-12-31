@@ -491,6 +491,9 @@ def resolve_altitudes(cfg: dict) -> dict:
     return resolved
 
 
+_DECLARED_RANGES = ("max_range_km", "max_bistatic_range_km")
+
+
 def _finite_float(value: Any) -> float | None:
     """The value as a float, or None when it cannot be one.
 
@@ -519,6 +522,9 @@ def canonical_config(raw: Any) -> dict[str, Any]:
     - ``rx_alt_ft`` and ``tx_alt_ft`` are each a float or None, always present.
       None is the honest answer and is left standing here; geometry resolves it
       through ``resolve_altitudes`` at the three doors that cannot take a null.
+    - ``max_range_km`` and ``max_bistatic_range_km`` are each a positive float or
+      absent. Absent is how a node declares no range, and each reader has its own
+      answer to that; a null would reach their arithmetic.
     - the legacy flat ``lat``/``lon`` fold into ``rx_lat``/``rx_lon`` and are
       gone from the result.
     - every other key passes through unchanged.
@@ -556,6 +562,11 @@ def canonical_config(raw: Any) -> dict[str, Any]:
 
     for field in ALTITUDE_DEFAULT_FT:
         config[field] = _finite_float(config.get(field))
+
+    for field in _DECLARED_RANGES:
+        declared = _finite_float(config.pop(field, None))
+        if declared is not None and declared > 0:
+            config[field] = declared
 
     return config
 

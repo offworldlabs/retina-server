@@ -468,9 +468,7 @@ def public_cross_node(cross_node: dict) -> dict:
     recommendation.
 
     The other two keys stay.  ``pair_overlaps`` is node ids plus delay-bin
-    statistics with no coordinates (the same argument routes/analytics.py's
-    overlaps docstring makes at length), and ``blocked_nodes`` is a list of
-    node ids.
+    statistics with no coordinates, and ``blocked_nodes`` is a list of node ids.
 
     Nothing in the frontend reads the suggestions today, so this costs the
     product nothing now.  They exist for network planning, which is an

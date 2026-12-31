@@ -19,10 +19,10 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.nodes import NodeConfig
+from core.nodes import Node, NodeConfig
 
 # The fifteen fields the contract requires: the geometry, the radio and the
 # association tolerances.
@@ -127,7 +127,21 @@ async def upsert_config(session: AsyncSession, node_id: str, config: dict[str, A
     included so the weekly refresh keeps its schedule, when the illuminator's
     callsign, frequency and position are unchanged, and starts unmatched
     otherwise.
+
+    Two uploads for one node at the same moment take turns. The second is
+    compared with the version the first left, so it returns that version when
+    the two are the same and mints the next one when they differ.
     """
+    # First, and changing nothing: the UPDATE takes SQLite's write lock, which a
+    # SELECT does not (the driver opens no transaction for one). So the reads
+    # below hold until the caller commits, and another upload waits here for
+    # that, no longer than the connection's busy timeout.
+    await session.execute(
+        update(Node)
+        .where(Node.node_id == node_id)
+        .values(active_config_version=Node.active_config_version)
+        .execution_options(synchronize_session=False)
+    )
     active = await active_config(session, node_id)
 
     if active is not None and all(getattr(active, field) == config[field] for field in _CONFIG_FIELDS):

@@ -489,3 +489,45 @@ class TestNodeRefInPublicPayloads:
             nodes = orjson.loads(raw)["nodes"]
             assert nodes
             assert all(entry["node_ref"] == ref for ref, entry in nodes.items())
+
+
+# ── Declared ranges and the public zones ─────────────────────────────────────
+
+
+def _refreshed_with(ranges: dict[str, object]) -> list[tuple[str, str]]:
+    """Connect a real node per declared range, a few km apart, refresh, and return the pairs with a public zone."""
+    from core import state
+    from services import public_overlaps
+    from services.node_config import canonical_config
+    from services.node_registration import register_node_blocking
+    from services.tasks.analytics_refresh import _refresh_analytics_and_nodes
+
+    for i, (node_id, declared) in enumerate(ranges.items()):
+        config = canonical_config(
+            {"rx_lat": 34.0 + i / 20, "rx_lon": -82.0, "tx_lat": 33.9, "tx_lon": -82.2, "max_range_km": declared}
+        )
+        state.connected_nodes[node_id] = {"is_synthetic": False, "status": "active", "config": config}
+        register_node_blocking(node_id, config)
+    _refresh_analytics_and_nodes()
+    return [(zone["node_a"], zone["node_b"]) for zone in public_overlaps.zones()]
+
+
+def test_a_range_is_read_as_a_number_or_left_undeclared():
+    pairs = _refreshed_with({"retpub00001": 60.0, "retpub00002": "60", "retpub00003": None})
+    assert len(pairs) == 3
+
+
+def test_a_pair_without_a_zone_leaves_the_others(monkeypatch):
+    from services import public_overlaps
+
+    compute = public_overlaps.compute_overlap_zone
+
+    def _refuses_c(geo_a, geo_b, **gates):
+        if "retpub00003" in (geo_a.node_id, geo_b.node_id):
+            raise ValueError("no grid")
+        return compute(geo_a, geo_b, **gates)
+
+    monkeypatch.setattr(public_overlaps, "compute_overlap_zone", _refuses_c)
+    ranges = {"retpub00001": 60.0, "retpub00002": 60.0, "retpub00003": 60.0}
+    assert _refreshed_with(ranges) == [("retpub00001", "retpub00002")]
+    assert public_overlaps.rebuild(ranges) == 0

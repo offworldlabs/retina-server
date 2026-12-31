@@ -348,24 +348,19 @@ paths:
       description: |-
         Which node pairs have an overlapping detection zone, and how big it is.
 
-        Serves no geometry, so nothing here is fuzzed and it stays public.  The
-        overlap zones are computed FROM node positions, but
-        ``NodeAssociator.get_overlap_summary()`` emits only the two node ids, a
-        grid-point count, the delay/Doppler gates and a has_overlap flag — no
-        coordinates, no grid, no extent.  Both ids are published as node_refs, as
-        is every entry of ``registered_nodes``; the same is true of the copy
-        ``/api/radar/association/status`` serves, which must stay in ref space or
-        the two payloads join on a shared pair to give the mapping away.  A node
-        registered private is in neither: no zone that names it, no entry in
-        ``registered_nodes`` (services/tasks/analytics_refresh.py).
-        A pair count and a gate width constrain the inter-node distance far too
-        loosely to locate either node, so admin-gating this would cost the map its
-        coverage layer and buy nothing.  If this payload ever grows a lat/lon (a
-        zone centroid, a bounding box, the grid itself), it has to be rebuilt from
-        published positions or moved behind require_admin before it ships.
+        One entry per overlapping pair: its two nodes, the number of grid points
+        that lie in both footprints, the delay and Doppler gates and a has_overlap
+        flag. ``registered_nodes`` lists every node the service holds a geometry
+        for. Nodes are named by ref, here and in the copy
+        ``/api/radar/association/status`` serves. A node registered private is in
+        neither: no zone that names it, no entry in ``registered_nodes``.
 
         A key or a session is shown the real nodes alone: no zone naming another
-        node, and no other node among ``registered_nodes``.
+        node, and no other node among ``registered_nodes``. Its zones are computed
+        from the point each node is published at, as ``/api/radar/nodes`` lists it,
+        and from the transmitter, range and beam the node declares
+        (services/public_overlaps.py). Internal access is shown the zones
+        association pairs detections with.
       operationId: association_overlaps_api_radar_association_overlaps_get
       responses:
         '200':
@@ -435,15 +430,18 @@ paths:
         looking like live telemetry.  They are replaced by the counters that do
         move on the path in use.
 
-        Unauthenticated, and its sibling ``/api/radar/association/overlaps``
-        publishes the same pair list under refs, so every identifier here is a ref
-        too: one payload naming a pair by id beside another naming it by ref is a
-        join on a shared key, and the mapping comes out of it.
+        Every node is named by its ref, as in its sibling
+        ``/api/radar/association/overlaps``. ``overlaps`` lists the same zones and
+        the pairs that do not overlap, and ``overlap_zones`` counts both. For a key
+        or a session they too are computed from the points the nodes are published
+        at.
 
         A node registered private is left out as it is from the overlaps payload:
-        no pending_tracks entry, no zone naming it, and not in the two counts,
-        which would otherwise say how many there are. For a key or a session so
-        is every node that is not real; the counters are process-wide and stay.
+        no pending_tracks entry, no zone naming it, and not in the two counts. For
+        a key or a session so is every node that is not real. The counters are
+        process-wide: they say what association has done since boot, for no node in
+        particular. ``pending_tracks`` is how many confirmed tracks a node last
+        submitted, whatever its position.
       operationId: association_status_api_radar_association_status_get
       responses:
         '200':

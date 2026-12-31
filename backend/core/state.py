@@ -684,6 +684,8 @@ latest_analytics_real_bytes: bytes = (
 )
 latest_nodes_bytes: bytes = b'{"nodes":{},"connected":0,"total":0,"synthetic":0}'
 latest_overlaps_bytes: bytes = b'{"overlaps":[],"registered_nodes":[]}'
+# The real nodes alone, over the zones of services/public_overlaps.py.
+latest_overlaps_real_bytes: bytes = b'{"overlaps":[],"registered_nodes":[]}'
 
 # ── Async frame queue (TCP → processor) ──────────────────────────────────────
 _FRAME_QUEUE_SIZE = int(os.getenv("FRAME_QUEUE_SIZE", "10000"))
@@ -1397,7 +1399,7 @@ def _reset_for_tests() -> None:
     global aircraft_dirty, latest_aircraft_json, latest_aircraft_json_bytes
     global latest_aircraft_json_public
     global latest_real_aircraft_json_bytes, latest_analytics_bytes
-    global latest_analytics_real_bytes, latest_nodes_bytes, latest_overlaps_bytes
+    global latest_analytics_real_bytes, latest_nodes_bytes, latest_overlaps_bytes, latest_overlaps_real_bytes
     global latest_accuracy_bytes
     global latest_mlat_accuracy_bytes, latest_mlat_verification_bytes
     global latest_storage_bytes, simulation_config
@@ -1466,6 +1468,7 @@ def _reset_for_tests() -> None:
     latest_analytics_real_bytes = latest_analytics_bytes
     latest_nodes_bytes = b'{"nodes":{},"connected":0,"total":0,"synthetic":0}'
     latest_overlaps_bytes = b'{"overlaps":[],"registered_nodes":[]}'
+    latest_overlaps_real_bytes = latest_overlaps_bytes
     latest_accuracy_bytes = b"{}"
     latest_node_verification_bytes.clear()
     latest_mlat_accuracy_bytes = b"{}"

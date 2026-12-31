@@ -309,6 +309,7 @@ def test_a_key_is_shown_no_synthetic_node_nor_the_simulation(client):
     registered = ["test-real-1", "test-real-2", "synth-node-1"]
     zones = [zone, {**zone, "node_b": "synth-node-1"}]
     state.latest_overlaps_bytes = orjson.dumps({"overlaps": zones, "registered_nodes": registered})
+    state.latest_overlaps_real_bytes = orjson.dumps({"overlaps": [zone], "registered_nodes": registered[:2]})
     state.anomaly_log.append({"ts": 1.0, "hex": "SIM001", "reason": "anomalous_behavior"})
     state.anomaly_hexes.update({"SIM001", "SYNTH01"})
     flagged = {"is_anomalous": True, "anomaly_types": ["supersonic"]}

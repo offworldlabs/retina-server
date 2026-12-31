@@ -10,14 +10,20 @@ off objects the handler left attached, per node_client's docstring: the handler
 runs on its own loop and thread.
 """
 
+import asyncio
+import contextlib
 import json
 
+import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from core import state
 from core.nodes import Node, NodeConfig
-from services import node_auth
+from core.users import get_async_session
+from main import app
+from services import node_auth, node_config_store
 from services.node_rate_limits import TokenRateLimiter, token_rate_limiter
 
 # The geometry the registered_node fixture seeds as version 1, as a wire payload.
@@ -90,6 +96,41 @@ async def test_an_unchanged_resend_returns_the_active_version(registered_node, n
     assert (first.status_code, second.status_code) == (200, 200)
     assert first.json() == second.json() == {"config_version": 1}
     assert [(r.version, r.superseded_at) for r in await _versions(node_session, node_id)] == [(1, None)]
+
+
+async def test_two_uploads_at_the_same_moment_both_answer(registered_node, node_client, node_session, monkeypatch):
+    """The same configuration twice is one version, two different ones are two, and one is active."""
+    token, node_id = registered_node
+    sessions = async_sessionmaker(node_session.bind, expire_on_commit=False)
+    read, both_read = node_config_store.active_config, asyncio.Barrier(2)
+
+    async def _own_session():
+        async with sessions() as session:
+            yield session
+
+    async def _read_together(session, node):
+        row = await read(session, node)
+        # Neither writes until both have read, unless the other is kept from reading.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(both_read.wait(), 0.3)
+        return row
+
+    monkeypatch.setitem(app.dependency_overrides, get_async_session, _own_session)
+    monkeypatch.setattr(node_config_store, "active_config", _read_together)
+
+    async def _put(*latitudes: float) -> list[tuple[int, str]]:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=_auth(token)) as client:
+            uploads = (client.put("/v1/nodes/config", json=dict(CONFIG, rx_lat=lat)) for lat in latitudes)
+            return sorted((r.status_code, r.text) for r in await asyncio.gather(*uploads))
+
+    assert await _put(51.50, 51.50) == [(200, '{"config_version":2}')] * 2
+    assert await _put(51.51, 51.52) == [(200, '{"config_version":3}'), (200, '{"config_version":4}')]
+
+    rows = await _versions(node_session, node_id)
+    assert [(r.version, r.superseded_at is None) for r in rows] == [(1, False), (2, False), (3, False), (4, True)]
+    assert (await node_session.get(Node, node_id)).active_config_version == 4
+    assert state.connected_nodes[node_id]["config"]["rx_lat"] == rows[-1].rx_lat
 
 
 async def test_a_resend_with_both_antenna_fields_null_is_not_a_change(registered_node, node_client, node_session):
