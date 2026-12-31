@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from tests.nginx_helpers import VALUES, block, locations, render
+from tests.nginx_helpers import VALUES, locations, render, servers
 
 #: Every vhost that carries a `location /api/auth/` at all: HOST_MAIN, HOST_API
 #: and HOST_APP. HOST_ADMIN has only a blanket `location /api/` (the HTTP
@@ -27,16 +27,6 @@ _OWNER_SKY = "/api/auth/me/sky"
 
 def _bodies(rendered: str, prefix: str) -> list[str]:
     return [body for header, body in locations(rendered) if header.split()[-1] == prefix]
-
-
-def _servers(rendered: str) -> list[str]:
-    """Every top-level `server { ... }` block, in order."""
-    found, start = [], 0
-    while (at := rendered.find("\nserver {", start)) != -1:
-        server = block(rendered[at + 1 :], "server {")
-        found.append(server)
-        start = at + 1 + len(server)
-    return found
 
 
 def _auth_location_bodies() -> list[str]:
@@ -136,11 +126,11 @@ def test_the_owners_archive_sits_beside_every_session_location(tls):
     fall back to the session zone there alone. Both renders, since TLS decides
     how many server blocks there are."""
     rendered = render({**VALUES, "TLS_ENABLED": tls})
-    servers = _servers(rendered)
+    blocks = servers(rendered)
     # Every block the render opens, so none is left out of the check below.
-    assert len(servers) == len(re.findall(r"^server \{", rendered, re.MULTILINE))
+    assert len(blocks) == len(re.findall(r"^server \{", rendered, re.MULTILINE))
     with_session = 0
-    for server in servers:
+    for server in blocks:
         prefixes = {header.split()[-1] for header, _ in locations(server)}
         assert ("/api/auth/me" in prefixes) == (_OWNER_ARCHIVE in prefixes), server.splitlines()[:6]
         assert ("/api/auth/me" in prefixes) == (_OWNER_SKY in prefixes), server.splitlines()[:6]

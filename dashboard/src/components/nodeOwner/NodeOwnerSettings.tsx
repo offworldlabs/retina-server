@@ -216,16 +216,12 @@ function Settings({ node, onSaved, onGone }: Props) {
 
   async function savePrivacy() {
     if (saving) return;
-    const makePrivate = choice === "private";
-    if (makePrivate === current.location_private) {
-      closePrivacy();
-      return;
-    }
     setPrivacySaving(true);
     setPrivacyFailure(null);
     let updated: OwnedNode;
     try {
-      updated = await api.updateMyNode(current.node_id, { location_private: makePrivate });
+      // Sent when it is what the page shows, too: the server records it as the owner's choice.
+      updated = await api.updateMyNode(current.node_id, { location_private: choice === "private" });
     } catch (e) {
       if (!alive.current) return;
       setPrivacySaving(false);

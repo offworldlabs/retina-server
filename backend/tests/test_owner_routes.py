@@ -724,7 +724,7 @@ def limiter():
     registration_limiter.reset()
 
 
-def _register(client):
+def _register(client, choice="public"):
     record = {"version": "2026-07-01", "accepted_at": "2026-07-31T09:12:00Z"}
     body = {
         "node_id": MINE,
@@ -732,7 +732,7 @@ def _register(client):
         "agreements": {
             "licence": record,
             "remote_management": record,
-            "publication": record | {"choice": "public"},
+            "publication": record | {"choice": choice},
         },
         "config": CONFIG,
     }
@@ -741,26 +741,38 @@ def _register(client):
 
 class TestReregistration:
     """A reflash registers again and carries the node's own publication record,
-    which replaces whatever was chosen before it, a console choice included,
-    as it replaces any earlier registration's (routes/node_register.py)."""
+    which is not applied once its owner has chosen here
+    (routes/node_register.py)."""
 
-    def test_the_nodes_own_record_replaces_the_owners_choice(
-        self, client, mine, ada, accepted_in_mender, alerts, limiter
-    ):
+    def test_the_owners_choice_and_label_stand(self, client, mine, ada, accepted_in_mender, alerts, limiter):
         _patch(client, {"name": "Shed", "location_private": True})
         assert publication.is_private(MINE) is True
+        chosen = _node_row().publication_chosen_at
         accepted_in_mender(MINE)
 
         assert _register(client).status_code == 200
 
         row = _node_row()
-        assert (row.publication, row.publication_version) == ("public", "2026-07-01")
-        assert row.publication_chosen_at == datetime(2026, 7, 31, 9, 12, tzinfo=UTC)
-        assert publication.is_private(MINE) is False
+        assert (row.publication, row.publication_version, row.publication_chosen_at) == ("private", None, chosen)
+        assert publication.is_private(MINE) is True
         node = client.get(f"/api/auth/me/nodes/{MINE}").json()
         # The owner keeps the node and the label: a registration touches neither.
-        assert (node["location_private"], node["label"]) == (False, "Shed")
+        assert (node["location_private"], node["label"]) == (True, "Shed")
         assert [event[0] for event in _events()] == ["renamed", "made_private"]
+
+    def test_an_owners_choice_equal_to_the_nodes_own_stands_too(
+        self, client, confirmed, accepted_in_mender, alerts, limiter
+    ):
+        accepted_in_mender(MINE)
+        client.post(AGAIN)
+        assert _register(client, "private").status_code == 200
+        _patch(client, {"location_private": True})
+        client.post(AGAIN)
+
+        assert _register(client).status_code == 200
+
+        assert publication.is_private(MINE) is True
+        assert _events() == []
 
 
 # ── Letting a node register again ────────────────────────────────────────────

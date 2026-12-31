@@ -1,11 +1,12 @@
 """The per-address limit on the map's archive reads.
 
 The archive routes answer anyone, and every answer is file work: Parquet
-footers and row groups for the map's tracks, availability, detections and
-ADS-B traffic. main.py puts those routers, and whatever later ones it adds to
-that tuple, behind `limit_archive_read`, so all of them spend one budget per
-client address. The address is the one services/client_source.py derives, the
-transport peer after uvicorn's trusted-proxy handling, never a forwarding
+footers and row groups for the map's tracks, availability, detections and ADS-B
+traffic. main.py puts those routers, and whatever later ones it adds to that
+tuple, behind `limit_archive_read`, so all of them spend one budget per client
+address. An IPv6 /64 is one address, and the /64s of one /48 have eight such
+budgets between them. The address is the one services/client_source.py derives,
+the transport peer after uvicorn's trusted-proxy handling, never a forwarding
 header, so a caller cannot widen its budget by naming somebody else. The Data
 Explorer's listing and downloads are not counted here: its scans and download
 scripts read in bursts, so they stay behind nginx's per-IP `api` zone alone.
@@ -32,8 +33,10 @@ way registration's are, because the key is something a caller can manufacture
 (a /64 costs next to nothing): a full map refuses only the sources it does not
 already hold, and never evicts a live counter, since evicting one would clear
 that source's limit. The bound is MAX_ARCHIVE_SOURCES sources, a counter per
-window each; reclaiming expired counters runs at most once a second, and only
-while the map is full, so a request costs a dict lookup or two.
+window each, and a /48 can take no more of it than its reads in a minute, 960
+at the defaults. The /48s are counted in a map of their own, to the same bound.
+Reclaiming expired counters runs at most once a second, and only while a map is
+full, so a request costs a few dict lookups.
 """
 
 import math
@@ -44,7 +47,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from config.constants import archive_rate_limits
-from services.client_source import client_source
+from services.client_source import client_source, ipv6_48
 from services.node_rate_limits import Clock, FixedWindowCounters
 
 BURST_WINDOW_S = 10
@@ -52,15 +55,14 @@ MINUTE_WINDOW_S = 60
 
 # Sources, not counters: the map holds up to this many addresses (an IPv6 /64
 # counting as one), each with a counter per window turned on, so 100,000
-# counters at the defaults. Full of IPv6 /64 sources, the longest keys, that
-# measured 22 MB under tracemalloc on CPython 3.12. The bound is a security parameter
-# rather than a traffic estimate, as MAX_REGISTRATION_KEYS's is: it is what a
-# caller with many addresses has to get admitted inside one window (a minute
-# at the defaults) before addresses the map does not hold are refused until
-# counters expire, and real readers are far fewer. A source already held is always admitted to its own
-# budget, which can carry the map a little past the bound (see
+# counters at the defaults. When it is reached, addresses the map does not hold
+# are refused until counters expire. A source it already holds is not refused
+# for that, which can carry the map a little past the bound (see
 # FixedWindowCounters.admit).
 MAX_ARCHIVE_SOURCES = 50_000
+
+# The sources of one IPv6 /48 get this many times as much between them.
+_IPV6_48_FACTOR = 8
 
 _MAP_LABEL = "archive rate limit map"
 
@@ -81,10 +83,10 @@ class ArchiveRateLimiter:
             for limit, window_s in ((burst, BURST_WINDOW_S), (per_minute, MINUTE_WINDOW_S))
             if limit > 0
         )
-        self._counters = (
-            FixedWindowCounters(clock, max_sources * len(self._windows), refuse_when_full=True, label=_MAP_LABEL)
-            if self._windows
-            else None
+        max_tracked = max_sources * len(self._windows)
+        self._counters = FixedWindowCounters(clock, max_tracked, refuse_when_full=True, label=_MAP_LABEL)
+        self._ipv6_48s = FixedWindowCounters(
+            clock, max_tracked, refuse_when_full=True, label=f"{_MAP_LABEL} of IPv6 /48s"
         )
 
     @classmethod
@@ -95,7 +97,7 @@ class ArchiveRateLimiter:
 
     @property
     def tracked_counters(self) -> int:
-        return 0 if self._counters is None else self._counters.tracked_counters
+        return self._counters.tracked_counters
 
     def admit(self, source: str) -> int | None:
         """Spend one read for this source, or return the Retry-After in whole
@@ -103,12 +105,24 @@ class ArchiveRateLimiter:
 
         None means the read is admitted and spent; call this once per request,
         not as a predicate to poll.
+
+        The /48 is asked first, so a read it is refused for takes no room among
+        the sources. A read its own source is refused for costs the /48 nothing.
         """
-        if self._counters is None:
+        if not self._windows:
             return None
+        around = ipv6_48(source)
+        if around is not None:
+            wait_s = self._ipv6_48s.admit(
+                [((around, window_s), _IPV6_48_FACTOR * limit, window_s) for limit, window_s in self._windows]
+            )
+            if wait_s is not None:
+                return max(1, math.ceil(wait_s))
         wait_s = self._counters.admit([((source, window_s), limit, window_s) for limit, window_s in self._windows])
         if wait_s is None:
             return None
+        if around is not None:
+            self._ipv6_48s.give_back([(around, window_s) for _limit, window_s in self._windows])
         return max(1, math.ceil(wait_s))
 
 
@@ -157,7 +171,8 @@ async def limit_archive_read(request: Request) -> None:
 RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
     429: {
         "description": "Too many archive requests from this address. The map's archive routes spend "
-        "from one budget per client address, counted over 10 seconds and over a minute. Wait "
+        "from one budget per client address, counted over 10 seconds and over a minute. An IPv6 /64 is "
+        "one address, and the addresses of one /48 have eight budgets between them. Wait "
         "`Retry-After` seconds, then ask again.",
         "headers": {
             "Retry-After": {

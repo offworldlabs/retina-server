@@ -53,7 +53,7 @@ from core.users import (
 from routes.sim_ingest import synthetic_fleet_enabled
 from services import account_email, claim_resend, mail, mail_outbox, mail_templates, polled_registration
 from services.claim_resend import Result
-from services.client_source import client_source
+from services.client_source import client_source, ipv6_48
 from services.node_claiming import (
     ClaimOutcome,
     complete_claim,
@@ -124,36 +124,60 @@ async def _exchange_legacy_cookie(
 # matters lives here rather than only at the edge.
 _MAGIC_LINK_WINDOW_S = 60.0
 _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE = 5
+# The sources of one IPv6 /48 get this many times as much between them.
+_IPV6_48_FACTOR = 8
 # Distinct sources tracked at once: without a bound, a flood from many addresses
 # is a way to grow this dict until the process dies. Full, no further source is
 # admitted, so sign-in stops for the length of one window — which is the better
 # of the two failures.
+#
+# The sources of one IPv6 /48 hold at most 40 of them, and the /48s are tracked
+# apart, to the same bound.
 _MAX_MAGIC_LINK_SOURCES = 4096
 
 _magic_link_requests: dict[str, list[float]] = {}
+_magic_link_ipv6_48s: dict[str, list[float]] = {}
 _magic_link_lock = threading.Lock()
 
 
 def _magic_link_quota_available(source: str) -> bool:
-    """Whether this source may ask for another link, recording it if so."""
+    """Whether this source may ask for another link, recording it if so.
+
+    The /48 is asked first, so a request it is refused for takes no room among
+    the sources. A request its own source is refused for costs the /48 nothing.
+    """
     with _magic_link_lock:
         now = monotonic()
-        for key, times in list(_magic_link_requests.items()):
-            fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
-            if fresh:
-                _magic_link_requests[key] = fresh
-            else:
-                del _magic_link_requests[key]
-        recent = _magic_link_requests.get(source)
-        if recent is None:
-            if len(_magic_link_requests) >= _MAX_MAGIC_LINK_SOURCES:
-                logger.warning("Magic-link source table is full; refusing new sources")
-                return False
-            recent = _magic_link_requests.setdefault(source, [])
-        if len(recent) >= _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE:
+        limit = _MAX_MAGIC_LINK_REQUESTS_PER_SOURCE
+        around = ipv6_48(source)
+        if around is not None and not _admitted(_magic_link_ipv6_48s, around, _IPV6_48_FACTOR * limit, now):
             return False
-        recent.append(now)
-        return True
+        if _admitted(_magic_link_requests, source, limit, now):
+            return True
+        if around is not None:
+            _magic_link_ipv6_48s[around].pop()
+        return False
+
+
+def _admitted(requests: dict[str, list[float]], key: str, limit: int, now: float) -> bool:
+    """Whether `key` has made fewer than `limit` of these requests in the last
+    window, recording one more if so. The caller holds the lock."""
+    for tracked, times in list(requests.items()):
+        fresh = [t for t in times if t > now - _MAGIC_LINK_WINDOW_S]
+        if fresh:
+            requests[tracked] = fresh
+        else:
+            del requests[tracked]
+    recent = requests.get(key)
+    if recent is None:
+        if len(requests) >= _MAX_MAGIC_LINK_SOURCES:
+            logger.warning("Magic-link source table is full; refusing new sources")
+            return False
+        recent = requests.setdefault(key, [])
+    if len(recent) >= limit:
+        return False
+    recent.append(now)
+    return True
 
 
 #: Where the mailed link lands: the console's own route (AuthLinkPage), at the

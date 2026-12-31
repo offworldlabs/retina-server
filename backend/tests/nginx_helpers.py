@@ -59,3 +59,13 @@ def block(text: str, opener: str) -> str:
             if depth == 0:
                 return text[start : i + 1]
     raise AssertionError(f"unbalanced braces after {opener!r}")
+
+
+def servers(rendered: str) -> list[str]:
+    """Every top-level `server { ... }` block, in order."""
+    found, start = [], 0
+    while (at := rendered.find("\nserver {", start)) != -1:
+        server = block(rendered[at + 1 :], "server {")
+        found.append(server)
+        start = at + 1 + len(server)
+    return found
