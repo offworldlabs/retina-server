@@ -22,7 +22,7 @@ import os
 from datetime import UTC, datetime, timedelta
 
 import core.users
-from services import fleet_data, fleet_history
+from services import fleet_history
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +77,13 @@ async def record_today(now: datetime) -> None:
 
 
 async def catch_up(now: datetime) -> bool:
-    """After a boot: record the day that ended if it has no record and it ended
+    """After a boot: record the day that ended if it was not closed and it ended
     within CATCH_UP_S. True when it recorded."""
     now = now.astimezone(UTC)
-    since_midnight = (now - now.replace(hour=0, minute=0, second=0, microsecond=0)).total_seconds()
-    if since_midnight > CATCH_UP_S:
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if (now - midnight).total_seconds() > CATCH_UP_S:
         return False
-    if fleet_history.ended_day(now) in await asyncio.to_thread(fleet_data.recorded_dates):
+    if await asyncio.to_thread(fleet_history.day_closed, fleet_history.ended_day(now), midnight.timestamp()):
         return False
     await record_ended_day(now)
     return True

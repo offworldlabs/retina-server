@@ -270,11 +270,6 @@ def import_history(document: Any) -> dict[str, int]:
         return {"days_added": added, "days_merged": merged}
 
 
-def recorded_dates() -> set[str]:
-    """The days the history has a record for."""
-    return {str(day["date"]) for day in history()["days"]}
-
-
 # ── Issues ───────────────────────────────────────────────────────────────────
 #
 # What went wrong on each node and what was done about it, as the fleet check
