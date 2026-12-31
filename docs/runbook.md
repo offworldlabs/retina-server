@@ -2116,9 +2116,11 @@ write to the next, because the server holds only each node's last 64
 (`ERRORS_KEPT`); where a write found all 64 to be new, more may have come and
 gone unseen, and `errors_day_floor` marks the count as a least.
 
-**When it misses a day.** A boot within six hours after midnight records the day
-that ended if it has no record. Later than that the day is left out, since the
-rolling 24 hours no longer stand for it, and the page shows it as having no data.
+**When it misses a day.** A boot within six hours after midnight closes the day
+that ended, issue check included, if nothing has since it ended. Later than that
+the rolling 24 hours no longer stand for it: the day keeps what its last hourly
+write left, its issues unchecked, and one with no write at all shows as having no
+data.
 An hour that fails is made up by the next. A failed write of the day that ended
 is retried three times, fifteen minutes apart, with the reason in
 the server log (`docker compose logs server | grep -i "fleet history"`).

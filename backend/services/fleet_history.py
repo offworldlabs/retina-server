@@ -175,6 +175,17 @@ def ended_day(now: datetime) -> str:
     return (now.astimezone(UTC) - timedelta(days=1)).date().isoformat()
 
 
+def day_closed(date: str, ended: float) -> bool:
+    """Whether this UTC day, which `ended` then (epoch seconds), has its last
+    record. One written before that is an hourly one, its issues unchecked. A
+    day that does not say when it was written was imported, and stands."""
+    day = next((d for d in fleet_data.history()["days"] if d["date"] == date), None)
+    if day is None:
+        return False
+    written = _seconds(day.get("recorded_at"))
+    return written is None or written >= ended
+
+
 def check_issues(
     date: str,
     records: dict[str, dict[str, Any]],

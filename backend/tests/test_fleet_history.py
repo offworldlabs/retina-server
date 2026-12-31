@@ -192,6 +192,10 @@ class TestDayRecords:
         assert fleet_history.ended_day(NOW) == "2026-12-07"
 
 
+def recorded_dates():
+    return {day["date"] for day in fleet_data.history()["days"]}
+
+
 class TestRecordDay:
     def test_adds_a_day_in_date_order_and_keeps_the_rest(self, tmp_path):
         kept = {"releases": [{"date": "2026-12-01", "label": "OS 20"}], "first_online": {UP: "2026-08-01"}}
@@ -213,7 +217,7 @@ class TestRecordDay:
         day = fleet_data.history()["days"][0]
         assert day["nodes"][UP] == {"state": "ok", "tracks_4h": 40, "tracks": 1200}
         assert day["nodes"][QUIET] == {"state": "down"}
-        assert fleet_data.recorded_dates() == {"2026-12-06"}
+        assert recorded_dates() == {"2026-12-06"}
 
     def test_will_not_write_over_a_file_it_cannot_read(self, tmp_path):
         (tmp_path / fleet_data.HISTORY_FILE_NAME).write_text("{not json")
@@ -251,7 +255,7 @@ class TestTask:
         late = datetime(2026, 12, 8, 15, 0, tzinfo=UTC)
 
         assert asyncio.run(task.catch_up(late)) is False
-        assert fleet_data.recorded_dates() == set()
+        assert recorded_dates() == set()
 
     def test_a_boot_soon_after_midnight_leaves_a_day_already_recorded(self):
         fleet_data.record_day("2026-12-07", {UP: {"state": "ok"}})
@@ -289,7 +293,7 @@ class TestTaskRecords:
     async def test_an_hour_in_the_day_updates_the_day_in_progress_only(self, _on_the_test_database):
         await task.run_once(datetime(2026, 12, 8, 14, 1, tzinfo=UTC))
 
-        assert fleet_data.recorded_dates() == {"2026-12-08"}
+        assert recorded_dates() == {"2026-12-08"}
 
     async def test_each_hour_writes_over_the_one_before(self, node_session, _on_the_test_database, monkeypatch):
         node = Node(node_id=UP, node_ref=node_auth.mint_node_ref())
@@ -307,7 +311,7 @@ class TestTaskRecords:
     async def test_the_first_hour_of_a_day_closes_the_day_before_and_opens_the_new_one(self, _on_the_test_database):
         await task.run_once(NOW)
 
-        assert fleet_data.recorded_dates() == {"2026-12-07", "2026-12-08"}
+        assert recorded_dates() == {"2026-12-07", "2026-12-08"}
 
     async def test_an_hour_that_fails_is_left_for_the_next(self, _on_the_test_database, tmp_path):
         (tmp_path / fleet_data.HISTORY_FILE_NAME).write_text("{not json")
@@ -329,14 +333,14 @@ class TestTaskRecords:
 
     async def test_a_boot_soon_after_midnight_records_a_day_that_is_missing(self, _on_the_test_database):
         assert await task.catch_up(NOW) is True
-        assert fleet_data.recorded_dates() == {"2026-12-07"}
+        assert recorded_dates() == {"2026-12-07"}
 
     async def test_analytics_that_cannot_be_read_do_not_stop_the_record(self, _on_the_test_database, monkeypatch):
         monkeypatch.setattr(state, "latest_analytics_bytes", b"not json")
 
         await task.record_ended_day(NOW)
 
-        assert fleet_data.recorded_dates() == {"2026-12-07"}
+        assert recorded_dates() == {"2026-12-07"}
 
 
 class TestIssueCheck:
@@ -403,13 +407,20 @@ class TestIssueCheck:
 
         assert fleet_data.issues()["issues"] == []
 
+    async def test_a_boot_soon_after_midnight_checks_a_day_only_its_hours_have_written(self, silent):
+        await task.record_today(NOW - timedelta(hours=1))
+
+        assert await task.catch_up(NOW + timedelta(minutes=3)) is True
+        assert [issue["issue"] for issue in fleet_data.issues()["issues"]] == ["Offline"]
+        assert await task.catch_up(NOW + timedelta(minutes=9)) is False
+
     async def test_switched_off_the_day_is_recorded_without_the_check(self, silent, monkeypatch):
         monkeypatch.setenv("FLEET_ISSUES_ENABLED", "0")
 
         await task.record_ended_day(NOW)
 
         assert fleet_data.issues()["issues"] == []
-        assert fleet_data.recorded_dates() == {"2026-12-07"}
+        assert recorded_dates() == {"2026-12-07"}
 
     async def test_issues_that_cannot_be_read_do_not_stop_the_record(self, silent, tmp_path, monkeypatch):
         def unreadable(*_args, **_kwargs):
@@ -419,7 +430,7 @@ class TestIssueCheck:
 
         await task.record_ended_day(NOW)
 
-        assert fleet_data.recorded_dates() == {"2026-12-07"}
+        assert recorded_dates() == {"2026-12-07"}
 
     async def test_a_day_with_no_output_opens_a_tracker_issue(self, node_session, monkeypatch):
         node = Node(node_id=UP, node_ref=node_auth.mint_node_ref(), first_seen_at=NOW - timedelta(days=60))
@@ -481,4 +492,4 @@ class TestRoute:
         assert r.status_code == 200, r.text
         today = datetime.now(UTC).date().isoformat()
         assert r.json() == {"date": today, "nodes": 0}
-        assert fleet_data.recorded_dates() == {today}
+        assert recorded_dates() == {today}
